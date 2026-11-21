@@ -11,40 +11,37 @@
 			</AppSection>
 
 			<template v-else>
-				<AppSection title="收款登记">
+				<AppSection class="entry-section" @keydown="onEntryButtonKeydown" :title="isEditing ? '修改收款登记' : '收款登记'">
 					<view v-if="writeFeatureDisabled && !isEditing" class="feature-note">{{ createAvailabilityKnown ? '新登记当前暂停；历史查询、导出及服务器允许的更正仍可使用。' : '正在核对新登记开关；历史查询、导出及更正仍可使用。' }}</view>
-					<view v-if="operation || actionIssue" class="operation-card" :class="operationCardClass">
+					<view v-if="showOperationNotice" class="operation-card" :class="operationCardClass">
 						<view class="operation-card__content">
 							<text class="operation-card__title">{{ operationTitle }}</text>
-							<text v-if="operation" class="operation-card__meta">操作号 {{ operation.operation_id }}</text>
+							<text v-if="(operationNeedsQuery || restoredReview || operation?.status === 'retryable') && operation?.frozen_draft" class="notice-summary">{{ operation.frozen_draft.customer_name }} · {{ reviewMoney(operation.frozen_draft) }}</text>
+							<text v-if="operationNeedsQuery || operation?.status === 'retryable'" class="operation-card__meta">操作号 {{ operation.operation_id }}</text>
 							<text v-if="actionIssue" class="operation-card__message">{{ actionIssue }}</text>
 						</view>
 						<view class="operation-card__actions">
-							<AppButton v-if="operationNeedsQuery" size="sm" kind="neutral" :loading="queryLoading" :disabled="writeBusy" @click="querySavedOperation">查询保存结果</AppButton>
-							<AppButton v-if="operation?.status === 'retryable'" size="sm" kind="primary" :loading="actionLoading" :disabled="queryLoading || !preparedWriteAllowed(operation)" @click="retryPreparedOperation">使用原操作号重试</AppButton>
-							<AppButton v-if="canDiscardOperation" size="sm" kind="ghost" @click="discardPreparedOperation">取消本次预览</AppButton>
+							<AppButton role="button" tabindex="0" v-if="!storageReady" size="sm" kind="neutral" :disabled="writeBusy" @click="retryLocalStorage">重试本机存储</AppButton>
+							<AppButton role="button" tabindex="0" v-if="operationNeedsQuery" size="sm" kind="neutral" :loading="queryLoading" :disabled="writeBusy" @click="querySavedOperation">查询保存结果</AppButton>
+							<AppButton role="button" tabindex="0" v-if="operation?.status === 'retryable'" size="sm" kind="primary" :loading="actionLoading" :disabled="queryLoading || !preparedWriteAllowed(operation)" @click="retryPreparedOperation">使用原操作号重试</AppButton>
+							<AppButton role="button" tabindex="0" v-if="restoredReview" size="sm" kind="primary" :disabled="!canConfirmPrepared" @click="openPreparedReview">继续核对</AppButton>
+							<AppButton role="button" tabindex="0" v-if="canDiscardOperation && (operation?.status === 'rejected' || restoredReview)" size="sm" kind="ghost" @click="discardPreparedOperation">{{ operation?.command === 'void' ? '取消作废' : '返回填写' }}</AppButton>
 						</view>
 					</view>
 
-					<view v-if="operation?.status === 'previewed'" class="preview-card">
-						<text class="preview-card__title">{{ operation.command === 'void' ? '作废预览' : (operation.command === 'update' ? '修改预览' : '新增预览') }}</text>
-						<text class="preview-card__line">原记录：{{ previewSummaryText(operation.before, '无（新增）') }}</text>
-						<text class="preview-card__line">保存后：{{ previewSummaryText(operation.after, operation.command === 'void' ? '已作废' : '待核') }}</text>
-						<text v-if="previewStale" class="preview-card__warning">表单内容已经变化，请重新生成预览。</text>
-						<view class="form-actions">
-							<AppButton size="sm" kind="ghost" :disabled="writeBusy" @click="discardPreparedOperation">取消预览</AppButton>
-							<AppButton size="sm" :kind="operation.command === 'void' ? 'outline' : 'primary'" :loading="actionLoading" :disabled="!canConfirmPrepared" @click="confirmPreparedOperation">
-								{{ operation.command === 'void' ? '确认作废' : '确认保存' }}
-							</AppButton>
-						</view>
-					</view>
-
-					<view class="intake-main-grid">
-						<view class="form-item customer-field intake-customer" :class="{ 'field-popover-open': showIntakeSuggestions }">
-							<AppInput
+					<view class="entry-grid identity-grid">
+						<view class="form-item customer-field intake-customer" :class="{ 'field-popover-open': showIntakeSuggestions }" @keydown="onCustomerKeydown">
+							<template v-if="selectedIntakeCustomerId">
+								<text class="customer-label">结算客户</text>
+								<button role="button" tabindex="0" class="selected-customer" :disabled="fieldsLocked" @click="changeIntakeCustomer">
+									<text>{{ selectedIntakeCustomerLabel }}</text><text class="customer-change">更换</text>
+								</button>
+							</template>
+							<AppInput v-else
+								:focus="focusCustomerSearch"
 								:model-value="intakeCustomerKeyword"
-								label="录入客户"
-								placeholder="输入关键字搜索"
+								label="结算客户"
+								placeholder="输入客户名、电话或送达地点"
 								prefix-icon="user"
 								size="sm"
 								confirm-type="search"
@@ -54,60 +51,87 @@
 								@focus="onIntakeCustomerFocus"
 								@blur="onIntakeCustomerBlur"
 							/>
-							<scroll-view v-if="showIntakeSuggestions && intakeCustomerOptions.length > SUGGESTION_SCROLL_THRESHOLD" scroll-y class="suggestions suggestions--scroll">
-								<view class="suggest-list"><view v-for="item in intakeCustomerOptions" :key="`intake:${item.value}`" class="suggest-item" @mousedown.stop.prevent="guardSuggestionPick('intake', item)" @tap.stop="guardSuggestionPick('intake', item)" @click.stop="guardSuggestionPick('intake', item)"><view class="suggest-info"><text class="suggest-name">{{ item.name }}</text><text v-if="item.phone" class="suggest-sub">{{ item.phone }}</text><text v-if="item.settlementHint" class="suggest-sub suggest-sub--settlement">{{ item.settlementHint }}</text></view><AppIcon name="plus" size="24rpx" color="#94a3b8" /></view></view>
+							<scroll-view v-if="showIntakeSuggestions && intakeCustomerOptions.length > SUGGESTION_SCROLL_THRESHOLD" scroll-y :scroll-into-view="activeSuggestion >= 0 ? 'cashier-option-' + activeSuggestion : ''" class="suggestions suggestions--scroll">
+								<view class="suggest-list"><view v-for="(item, index) in intakeCustomerOptions" :key="`intake:${item.value}`" class="suggest-item" :class="{ 'suggest-item--active': index === activeSuggestion }" :id="'cashier-option-' + index" @mousedown.stop.prevent="guardSuggestionPick('intake', item)" @tap.stop="guardSuggestionPick('intake', item)" @click.stop="guardSuggestionPick('intake', item)"><view class="suggest-info"><text class="suggest-name">{{ item.name }}</text><text v-if="item.phone" class="suggest-sub">{{ item.phone }}</text><text v-if="item.settlementHint" class="suggest-sub suggest-sub--settlement">{{ item.settlementHint }}</text></view><AppIcon name="plus" size="24rpx" color="#94a3b8" /></view></view>
 							</scroll-view>
 							<view v-else-if="showIntakeSuggestions" class="suggestions">
-								<view v-if="intakeCustomerOptions.length" class="suggest-list"><view v-for="item in intakeCustomerOptions" :key="`intake:inline:${item.value}`" class="suggest-item" @mousedown.stop.prevent="guardSuggestionPick('intake', item)" @tap.stop="guardSuggestionPick('intake', item)" @click.stop="guardSuggestionPick('intake', item)"><view class="suggest-info"><text class="suggest-name">{{ item.name }}</text><text v-if="item.phone" class="suggest-sub">{{ item.phone }}</text><text v-if="item.settlementHint" class="suggest-sub suggest-sub--settlement">{{ item.settlementHint }}</text></view><AppIcon name="plus" size="24rpx" color="#94a3b8" /></view></view>
-								<view v-else class="suggest-empty">未找到匹配客户</view>
+								<view v-if="intakeCustomerOptions.length" class="suggest-list"><view v-for="(item, index) in intakeCustomerOptions" :key="`intake:inline:${item.value}`" class="suggest-item" :class="{ 'suggest-item--active': index === activeSuggestion }" :id="'cashier-option-' + index" @mousedown.stop.prevent="guardSuggestionPick('intake', item)" @tap.stop="guardSuggestionPick('intake', item)" @click.stop="guardSuggestionPick('intake', item)"><view class="suggest-info"><text class="suggest-name">{{ item.name }}</text><text v-if="item.phone" class="suggest-sub">{{ item.phone }}</text><text v-if="item.settlementHint" class="suggest-sub suggest-sub--settlement">{{ item.settlementHint }}</text></view><AppIcon name="plus" size="24rpx" color="#94a3b8" /></view></view>
+								<view v-else class="suggest-empty">{{ intakeCustomerLoading ? '正在查找客户…' : '未找到匹配客户' }}</view>
 							</view>
 						</view>
 
-						<picker class="picker-block" mode="date" :disabled="fieldsLocked" @change="onBizDateChange">
+						<picker role="button" tabindex="0" class="picker-block" mode="date" fields="day" :aria-label="`业务日期 ${form.bizDate}`" :value="form.bizDate" :disabled="fieldsLocked" @change="onBizDateChange">
 							<AppInput v-model="form.bizDate" label="业务日期" readonly size="sm" :disabled="fieldsLocked" />
 						</picker>
-						<picker class="picker-block" mode="selector" :range="kindOptions" range-key="label" :value="kindIndex" :disabled="fieldsLocked" @change="onKindChange">
-							<AppInput :model-value="kindOptions[kindIndex]?.label || '气款'" label="资金类型" readonly size="sm" :disabled="fieldsLocked" />
-						</picker>
-						<picker class="picker-block" mode="selector" :range="paymentMethodOptions" range-key="label" :value="paymentMethodIndex" :disabled="fieldsLocked" @change="onPaymentMethodChange">
+						<picker role="button" tabindex="0" class="picker-block" mode="selector" :aria-label="`收款渠道 ${paymentMethodOptions[paymentMethodIndex].label}`" :range="paymentMethodOptions" range-key="label" :value="paymentMethodIndex" :disabled="fieldsLocked" @change="onPaymentMethodChange">
 							<AppInput :model-value="paymentMethodOptions[paymentMethodIndex]?.label || '微信'" label="收款渠道" readonly size="sm" :disabled="fieldsLocked" />
 						</picker>
-						<AppInput v-model="form.amount" :label="`到账总额（${form.kind === 'deposit' ? 2 : selectedIntakeMoneyScale}位小数）`" :type="moneyInputType" inputmode="decimal" placeholder="按到账凭证填写" size="sm" :disabled="fieldsLocked" />
+					</view>
+					<text v-if="selectedIntakeCustomerHint" class="settlement-hint">{{ selectedIntakeCustomerHint }}</text>
+
+					<view class="entry-grid money-grid">
+						<picker role="button" tabindex="0" class="picker-block" mode="selector" :aria-label="`资金类型 ${kindOptions[kindIndex].label}`" :range="kindOptions" range-key="label" :value="kindIndex" :disabled="fieldsLocked" @change="onKindChange">
+							<AppInput :model-value="kindOptions[kindIndex]?.label || '气款'" label="资金类型" readonly size="sm" :disabled="fieldsLocked" />
+						</picker>
+						<AppInput class="amount-field" v-model="form.amount" :label="`到账总额（${form.kind === 'deposit' ? 2 : selectedIntakeMoneyScale}位小数）`" :type="moneyInputType" inputmode="decimal" placeholder="按到账凭证填写" size="sm" :disabled="fieldsLocked" />
 						<AppInput v-if="form.kind === 'mixed'" v-model="form.gasAmount" :label="`其中气款（${selectedIntakeMoneyScale}位小数）`" :type="moneyInputType" inputmode="decimal" placeholder="请输入正数" size="sm" :disabled="fieldsLocked" />
 						<AppInput v-if="form.kind === 'mixed'" v-model="form.depositAmount" label="其中押金（2位小数）" :type="moneyInputType" inputmode="decimal" placeholder="请输入正数" size="sm" :disabled="fieldsLocked" />
-						<picker v-if="form.kind !== 'deposit'" class="picker-block" mode="selector" :range="purposeOptions" range-key="label" :value="purposeIndex" :disabled="fieldsLocked" @change="onPurposeChange">
+						<text v-if="amountPrecisionError" class="split-hint entry-warning">{{ amountPrecisionError }}</text>
+						<text v-if="form.kind === 'mixed'" class="split-hint" :class="{ 'entry-warning': splitTotal && !currentAmounts }">{{ splitHint }}</text>
+						<picker role="button" tabindex="0" v-if="form.kind !== 'deposit'" class="picker-block" mode="selector" :aria-label="`气款用途 ${purposeText(form.purpose, form.kind)}`" :range="purposeOptions" range-key="label" :value="purposeIndex" :disabled="fieldsLocked" @change="onPurposeChange">
 							<AppInput :model-value="purposeOptions.find(item => item.value === form.purpose)?.label || '用途待核，请选择'" label="气款用途" readonly size="sm" :disabled="fieldsLocked" />
 						</picker>
 						<AppInput v-model="form.note" label="备注（可选）" placeholder="可填写收据号或说明" size="sm" :disabled="fieldsLocked" />
-						<AppInput v-if="isEditing" v-model="form.reason" label="修改原因（必填）" placeholder="请说明修改依据" size="sm" :disabled="fieldsLocked" />
+						<AppInput v-if="isEditing" class="reason-field" v-model="form.reason" label="修改原因（必填）" placeholder="请说明修改依据" size="sm" :disabled="fieldsLocked" />
 					</view>
 
-					<view class="picker-row">
-						<view class="picker-row__text-group">
-							<text class="picker-row__text">{{ selectedIntakeCustomerId ? `已选结算客户：${selectedIntakeCustomerLabel}` : '请从下拉候选中点选客户' }}</text>
-							<text v-if="selectedIntakeCustomerHint" class="picker-row__hint">{{ selectedIntakeCustomerHint }}</text>
-							<text class="picker-row__total">到账总额：{{ normalizeCashierText(form.amount) ? `¥${form.amount}` : '待填写' }}{{ form.kind === 'mixed' ? (currentAmounts ? `（已核对：气款 ¥${currentAmounts.gas_amount} + 押金 ¥${currentAmounts.deposit_amount}）` : '（须等于气款与押金之和）') : '' }}</text>
+					<view class="entry-footer">
+						<view class="proof-header">
+							<text class="proof-title">收款凭证</text>
+							<text class="proof-hint">{{ proofImages.length ? `已选 ${proofImages.length}/${PROOF_IMAGE_LIMIT} 张` : '必填，1 至 9 张' }}</text>
+							<AppButton role="button" tabindex="0" size="sm" kind="neutral" :disabled="fieldsLocked || !canCreateOrUpdate || proofImages.length >= PROOF_IMAGE_LIMIT" @click="chooseProofImages">
+								{{ proofImages.length ? '添加图片' : '选择图片' }}
+							</AppButton>
 						</view>
-						<AppButton size="sm" kind="ghost" :disabled="!selectedIntakeCustomerId || fieldsLocked" @click="clearIntakeCustomer">清空客户</AppButton>
-					</view>
-
-					<view class="proof-card">
-						<view class="proof-card__header"><view class="proof-card__meta"><text class="proof-card__title">收款凭证</text><text class="proof-card__hint">至少 1 张，最多 {{ PROOF_IMAGE_LIMIT }} 张；预览前统一上传</text></view><AppButton size="sm" kind="primary" :disabled="fieldsLocked || !canCreateOrUpdate || proofImages.length >= PROOF_IMAGE_LIMIT" @click="chooseProofImages">选择图片（{{ proofImages.length }}/{{ PROOF_IMAGE_LIMIT }}）</AppButton></view>
 						<view v-if="proofImages.length" class="proof-list">
 							<view v-for="(item, index) in proofImages" :key="item.draftKey || item.fileId || index" class="proof-item">
-								<image class="proof-item__image" :src="resolveProofPreview(item)" mode="aspectFill" @click="previewDraftProof(index)" />
-								<view class="proof-item__actions"><text class="proof-item__status">{{ item.fileId ? '已上传' : '待上传' }}</text><AppButton size="sm" kind="neutral" @click="previewDraftProof(index)">预览</AppButton><AppButton size="sm" kind="outline" :disabled="fieldsLocked" @click="removeProofImage(index)">移除</AppButton></view>
+								<button role="button" tabindex="0" class="proof-open" :aria-label="`查看第 ${index + 1} 张凭证`" @click="previewDraftProof(index)">
+									<image v-if="resolveProofPreview(item)" class="proof-image" :src="resolveProofPreview(item)" mode="aspectFit" />
+									<text v-else class="proof-placeholder">凭证 {{ index + 1 }}</text>
+								</button>
+								<view class="proof-caption">
+									<text>{{ item.fileId ? '已上传' : '待上传' }}</text>
+									<button role="button" tabindex="0" class="proof-remove" :aria-label="`移除第 ${index + 1} 张凭证`" :disabled="fieldsLocked" @click="removeProofImage(index)">移除</button>
+								</view>
 							</view>
 						</view>
-						<view v-else class="proof-card__empty"><text class="proof-card__empty-title">未选择收款凭证</text><text class="proof-card__empty-text">至少选择 1 张后才能生成保存预览。</text></view>
+						<view class="entry-actions">
+							<text v-if="entryError" class="entry-warning" role="alert">{{ entryError }}</text>
+							<view class="entry-buttons">
+								<AppButton role="button" tabindex="0" v-if="isEditing" size="sm" kind="ghost" :disabled="fieldsLocked" @click="cancelEditing">取消编辑</AppButton>
+								<AppButton role="button" tabindex="0" v-else size="sm" kind="ghost" :disabled="fieldsLocked" @click="resetForm">重填本笔</AppButton>
+								<AppButton role="button" tabindex="0" size="sm" kind="primary" :disabled="!canPreviewCurrent" @click="saveCurrentEntry">{{ saveButtonText }}</AppButton>
+							</view>
+						</view>
 					</view>
-
-					<view class="form-actions">
-						<AppButton size="sm" kind="ghost" :disabled="fieldsLocked" @click="resetForm">重置金额</AppButton>
-						<AppButton v-if="isEditing" size="sm" kind="outline" :disabled="fieldsLocked" @click="cancelEditing">取消编辑</AppButton>
-						<AppButton size="sm" kind="primary" :loading="writeBusy" :disabled="!canPreviewCurrent" @click="previewCurrentOperation">{{ isEditing ? '预览修改' : '预览登记' }}</AppButton>
-					</view>
-					<text class="section-hint">气款或混合收款中的气款部分可指定为预付款或结算款；纯押金用途固定为未注明。登记后分配仍在客户对账页完成。</text>
+					<AppModal :model-value="reviewOpen" :title="reviewTitle" @update:modelValue="closeReview">
+						<view v-if="operation?.after" class="receipt-review">
+							<text class="review-label">{{ operation.command === 'void' ? '作废金额' : '到账总额' }}</text>
+							<text class="review-amount">{{ reviewMoney(operation.after) }}</text>
+							<view v-for="line in reviewLines" :key="line.label" class="review-row" :class="{ 'review-owner': line.label === '结算客户' }">
+								<text class="review-label">{{ line.label }}</text><text class="review-value">{{ line.value }}</text>
+							</view>
+							<view v-if="operation.command === 'update' && reviewChanges.length" class="review-changes">
+								<text class="review-subtitle">本次修改</text>
+								<text v-for="change in reviewChanges" :key="change">{{ change }}</text>
+							</view>
+							<text v-if="operation.command === 'void'" class="entry-warning">作废后，这笔收款将从有效到账合计中扣除。</text>
+							<view class="review-actions">
+								<AppButton role="button" tabindex="0" size="sm" kind="neutral" @click="closeReview">{{ operation.command === 'void' ? '取消作废' : '返回修改' }}</AppButton>
+								<AppButton role="button" tabindex="0" size="sm" kind="primary" :class="{ 'void-confirm': operation.command === 'void' }" :disabled="!canConfirmPrepared" @click="confirmPreparedOperation">{{ operation.command === 'void' ? '确认作废' : '确认保存' }}</AppButton>
+							</view>
+						</view>
+					</AppModal>
 				</AppSection>
 
 				<AppSection title="最近登记">
@@ -117,8 +141,8 @@
 							<scroll-view v-if="showFilterSuggestions && filterCustomerOptions.length > SUGGESTION_SCROLL_THRESHOLD" scroll-y class="suggestions suggestions--scroll"><view class="suggest-list"><view v-for="item in filterCustomerOptions" :key="`filter:${item.value}`" class="suggest-item" @mousedown.stop.prevent="guardSuggestionPick('filter', item)" @tap.stop="guardSuggestionPick('filter', item)" @click.stop="guardSuggestionPick('filter', item)"><view class="suggest-info"><text class="suggest-name">{{ item.name }}</text><text v-if="item.phone" class="suggest-sub">{{ item.phone }}</text><text v-if="item.settlementHint" class="suggest-sub suggest-sub--settlement">{{ item.settlementHint }}</text></view><AppIcon name="plus" size="24rpx" color="#94a3b8" /></view></view></scroll-view>
 							<view v-else-if="showFilterSuggestions" class="suggestions"><view v-if="filterCustomerOptions.length" class="suggest-list"><view v-for="item in filterCustomerOptions" :key="`filter:inline:${item.value}`" class="suggest-item" @mousedown.stop.prevent="guardSuggestionPick('filter', item)" @tap.stop="guardSuggestionPick('filter', item)" @click.stop="guardSuggestionPick('filter', item)"><view class="suggest-info"><text class="suggest-name">{{ item.name }}</text><text v-if="item.phone" class="suggest-sub">{{ item.phone }}</text><text v-if="item.settlementHint" class="suggest-sub suggest-sub--settlement">{{ item.settlementHint }}</text></view><AppIcon name="plus" size="24rpx" color="#94a3b8" /></view></view><view v-else class="suggest-empty">未找到匹配客户</view></view>
 						</view>
-						<picker class="picker-block" mode="date" :disabled="rowsLoading || exporting" @change="listFilter.dateFrom = normalizeCashierText($event.detail.value)"><AppInput :model-value="listFilter.dateFrom" label="开始日期" placeholder="不限" readonly size="sm" :disabled="rowsLoading || exporting" /></picker>
-						<picker class="picker-block" mode="date" :disabled="rowsLoading || exporting" @change="listFilter.dateTo = normalizeCashierText($event.detail.value)"><AppInput :model-value="listFilter.dateTo" label="结束日期" placeholder="不限" readonly size="sm" :disabled="rowsLoading || exporting" /></picker>
+						<picker class="picker-block" mode="date" fields="day" :value="listFilter.dateFrom || todayYmd()" :disabled="rowsLoading || exporting" @change="listFilter.dateFrom = normalizeCashierText($event.detail.value)"><AppInput :model-value="listFilter.dateFrom" label="开始日期" placeholder="不限" readonly size="sm" :disabled="rowsLoading || exporting" /></picker>
+						<picker class="picker-block" mode="date" fields="day" :value="listFilter.dateTo || todayYmd()" :disabled="rowsLoading || exporting" @change="listFilter.dateTo = normalizeCashierText($event.detail.value)"><AppInput :model-value="listFilter.dateTo" label="结束日期" placeholder="不限" readonly size="sm" :disabled="rowsLoading || exporting" /></picker>
 						<picker class="picker-block" mode="selector" :range="kindFilterOptions" range-key="label" :value="kindFilterIndex" :disabled="rowsLoading || exporting" @change="onKindFilterChange"><AppInput :model-value="kindFilterOptions[kindFilterIndex]?.label || '全部'" label="资金类型" readonly size="sm" :disabled="rowsLoading || exporting" /></picker>
 						<picker class="picker-block" mode="selector" :range="purposeFilterOptions" range-key="label" :value="purposeFilterIndex" :disabled="rowsLoading || exporting" @change="onPurposeFilterChange"><AppInput :model-value="purposeFilterOptions[purposeFilterIndex]?.label || '全部'" label="气款用途" readonly size="sm" :disabled="rowsLoading || exporting" /></picker>
 					</view>
@@ -165,6 +189,7 @@
 <script setup>
 import { computed, reactive, ref } from 'vue'
 import { onShow } from '@dcloudio/uni-app'
+import AppModal from '@/components/base/AppModal.vue'
 import AppPage from '@/components/base/AppPage.vue'
 import AppSection from '@/components/base/AppSection.vue'
 import AppInput from '@/components/base/AppInput.vue'
@@ -190,8 +215,11 @@ import {
 	voidReceiptIntakeV2
 } from '@/services/api/cashierIntake'
 import {
+	addCashierMoney,
 	buildCashierAmounts,
 	cashierDraftFingerprint,
+	cashierMoneyToMinor,
+	cashierMinorToMoney,
 	normalizeCashierKind,
 	normalizeCashierMoney,
 	normalizeCashierMoneyScale,
@@ -243,6 +271,11 @@ const editingVersion = ref(0)
 const operation = ref(null)
 const actionIssue = ref('')
 const actionLoading = ref(false)
+const reviewOpen = ref(false)
+const restoredReview = ref(false)
+const validationAttempted = ref(false)
+const activeSuggestion = ref(-1)
+const focusCustomerSearch = ref(false)
 const queryLoading = ref(false)
 const storageReady = ref(true)
 const writeFeatureDisabled = ref(true)
@@ -281,8 +314,8 @@ const paymentMethodIndex = computed(() => Math.max(paymentMethodOptions.findInde
 const currentAmounts = computed(() => buildCashierAmounts({ kind: form.kind, amount: form.amount, gas_amount: form.gasAmount, deposit_amount: form.depositAmount, money_scale: selectedIntakeMoneyScale.value }))
 const writeBusy = computed(() => actionLoading.value || ['uploading', 'previewing', 'saving'].includes(operation.value?.status))
 const operationNeedsQuery = computed(() => ['unknown'].includes(operation.value?.status))
-const fieldsLocked = computed(() => writeBusy.value || ['unknown', 'retryable'].includes(operation.value?.status) || (operation.value?.command === 'void' && operation.value?.status === 'previewed'))
-const canDiscardOperation = computed(() => Boolean(operation.value) && !writeBusy.value && !['unknown', 'retryable'].includes(operation.value?.status))
+const fieldsLocked = computed(() => !storageReady.value || reviewOpen.value || writeBusy.value || ['unknown', 'retryable'].includes(operation.value?.status) || (operation.value?.command === 'void' && operation.value?.status === 'previewed'))
+const canDiscardOperation = computed(() => storageReady.value && Boolean(operation.value) && !writeBusy.value && !['unknown', 'retryable'].includes(operation.value?.status))
 const canPreviewCurrent = computed(() => canCreateOrUpdate.value && storageReady.value && (isEditing.value || !writeFeatureDisabled.value) && !fieldsLocked.value)
 const previewStale = computed(() => operation.value?.command !== 'void' && operation.value?.status === 'previewed' && operation.value.fingerprint !== currentDraftFingerprint())
 const canConfirmPrepared = computed(() => Boolean(operation.value?.submission) && operation.value?.status === 'previewed' && !previewStale.value && !writeBusy.value && storageReady.value && preparedWriteAllowed(operation.value))
@@ -290,12 +323,40 @@ const operationTitle = computed(() => {
 	const status = operation.value?.status
 	if (status === 'unknown') return '保存结果待确认'
 	if (status === 'retryable') return '可按原内容安全重试'
-	if (status === 'previewed') return '服务器预览已就绪'
+	if (status === 'previewed') return '上次核对尚未确认'
 	if (status === 'saving') return '正在保存'
 	if (status === 'uploading') return '正在上传冻结的凭证'
 	if (status === 'previewing') return '正在生成服务器预览'
 	if (status === 'rejected') return '本次操作未保存'
 	return actionIssue.value ? '操作提示' : '登记操作'
+})
+const showOperationNotice = computed(() => !reviewOpen.value && Boolean(actionIssue.value || restoredReview.value || operationNeedsQuery.value || operation.value?.status === 'retryable'))
+const saveButtonText = computed(() => {
+	if (actionLoading.value || writeBusy.value) {
+		if (operation.value?.status === 'uploading') return '正在上传凭证…'
+		if (operation.value?.status === 'saving') return '正在保存…'
+		return '正在核对…'
+	}
+	return isEditing.value ? '保存修改' : '保存登记'
+})
+const entryError = computed(() => validationAttempted.value ? validateCurrentDraft().error : '')
+const amountPrecisionError = computed(() => {
+	const scale = form.kind === 'deposit' ? 2 : selectedIntakeMoneyScale.value
+	const fraction = String(form.amount).split('.')[1]
+	return fraction?.length > scale ? `到账总额最多保留 ${scale} 位小数，请修改金额。` : ''
+})
+const splitTotal = computed(() => addCashierMoney(form.gasAmount, selectedIntakeMoneyScale.value, form.depositAmount, 2))
+const splitHint = computed(() => {
+	if (!splitTotal.value) return '气款和押金均须大于零，两项之和须等于到账总额。'
+	if (currentAmounts.value) return `分项合计 ¥${splitTotal.value}，与到账总额一致`
+	const scale = selectedIntakeMoneyScale.value
+	const total = cashierMoneyToMinor(form.amount, scale)
+	const sum = cashierMoneyToMinor(splitTotal.value, scale)
+	if (total && sum && [total, sum].every(value => Number.isSafeInteger(Number(value)))) {
+		const delta = Number(total) - Number(sum)
+		if (delta) return `分项合计 ¥${splitTotal.value}，${delta > 0 ? '还差' : '超出'} ¥${cashierMinorToMoney(String(Math.abs(delta)), scale)}`
+	}
+	return `分项合计 ¥${splitTotal.value}，请核对到账总额及两项金额`
 })
 const operationCardClass = computed(() => ({ 'operation-card--warning': ['unknown', 'retryable'].includes(operation.value?.status), 'operation-card--danger': operation.value?.status === 'rejected' }))
 
@@ -325,14 +386,25 @@ function persistOperation() {
 		return true
 	} catch (_) {
 		storageReady.value = false
-		actionIssue.value = '设备未能保存本次操作号，暂不能提交。请检查存储后重新预览。'
+		actionIssue.value = '设备存储失败，请检查可用空间后重新核对。'
 		return false
+	}
+}
+
+function retryLocalStorage() {
+	if (writeBusy.value) return
+	if (!operation.value) { restoreOperation(); return }
+	if (persistOperation()) {
+		actionIssue.value = ''
+		restoredReview.value = operation.value.status === 'previewed'
 	}
 }
 
 function restoreOperation() {
 	try {
 		const saved = uni.getStorageSync(operationStorageKey())
+		storageReady.value = true
+		actionIssue.value = ''
 		if (!saved?.operation?.operation_id || saved.account_id !== accountId()) return
 		operation.value = saved.operation
 		const op = operation.value
@@ -357,8 +429,15 @@ function restoreOperation() {
 			persistOperation()
 		} else if (['uploading', 'previewing'].includes(op.status)) {
 			op.status = 'rejected'
-			actionIssue.value = '上次预览在保存前中断，可继续使用原操作号重新预览。'
+			actionIssue.value = '上次核对中断，请检查本笔内容后再次保存。'
 			persistOperation()
+		} else if (op.status === 'previewed') {
+			if (validPreparedReview(op, op)) restoredReview.value = true
+			else {
+				op.status = 'rejected'
+				actionIssue.value = '上次核对信息不完整，请重新核对后保存。'
+				persistOperation()
+			}
 		} else if (op.status === 'unknown') {
 			actionIssue.value = '保存结果仍待确认。请先查询原操作号。'
 		} else if (op.status === 'retryable') {
@@ -371,6 +450,9 @@ function restoreOperation() {
 }
 
 function clearOperation() {
+	reviewOpen.value = false
+	restoredReview.value = false
+	validationAttempted.value = false
 	operation.value = null
 	actionIssue.value = ''
 	persistOperation()
@@ -466,6 +548,7 @@ function applyFrozenDraft(draft = {}) {
 	form.note = normalizeCashierText(draft.note)
 	form.reason = normalizeCashierText(draft.reason)
 	proofImages.value = normalizeProofItems(draft.proof_images)
+	void loadDraftProofUrls()
 }
 
 function resetAmountsAndProofs() {
@@ -487,10 +570,7 @@ function cancelEditing() {
 }
 
 function discardPreparedOperation() {
-	if (!canDiscardOperation.value) return
-	const wasVoid = operation.value?.command === 'void'
-	clearOperation()
-	if (wasVoid) actionIssue.value = ''
+	if (canDiscardOperation.value) clearOperation()
 }
 
 function customerMatchesKeyword(row = {}, keyword = '') {
@@ -549,9 +629,17 @@ async function searchCustomerOptions(scope, keyword) {
 	} finally { if (serial === customerSearchSerial[scope]) loadingRef.value = false }
 }
 
+function changeIntakeCustomer() {
+	if (fieldsLocked.value) return
+	onIntakeCustomerInput('')
+	focusCustomerSearch.value = true
+}
+
 function onIntakeCustomerInput(value) {
 	if (fieldsLocked.value) return
 	intakeCustomerKeyword.value = normalizeCashierText(value)
+	activeSuggestion.value = -1
+	intakeCustomerOptions.value = []
 	selectedIntakeCustomerId.value = ''
 	selectedIntakeCustomerName.value = ''
 	selectedIntakeMatchedDeliveryName.value = ''
@@ -571,10 +659,35 @@ function onFilterCustomerInput(value) {
 
 function onIntakeCustomerFocus() { if (intakeCustomerKeyword.value && !fieldsLocked.value) { showIntakeSuggestions.value = true; queueCustomerSearch('intake', intakeCustomerKeyword.value) } }
 function onFilterCustomerFocus() { if (filterCustomerKeyword.value) { showFilterSuggestions.value = true; queueCustomerSearch('filter', filterCustomerKeyword.value) } }
-function onIntakeCustomerConfirm() { if (intakeCustomerKeyword.value) queueCustomerSearch('intake', intakeCustomerKeyword.value) }
+function onIntakeCustomerConfirm() { if (activeSuggestion.value < 0 && !selectedIntakeCustomerId.value && intakeCustomerKeyword.value) queueCustomerSearch('intake', intakeCustomerKeyword.value) }
 function onFilterCustomerConfirm() { if (filterCustomerKeyword.value) queueCustomerSearch('filter', filterCustomerKeyword.value) }
 function onIntakeCustomerBlur() { setTimeout(() => { showIntakeSuggestions.value = false }, SUGGESTION_BLUR_DELAY_MS) }
 function onFilterCustomerBlur() { setTimeout(() => { showFilterSuggestions.value = false }, SUGGESTION_BLUR_DELAY_MS) }
+
+// H5 renders uni-button as a custom element. Activate its existing click handler for keyboard users.
+function onEntryButtonKeydown(event) {
+	// #ifdef H5
+	if (event.key !== 'Enter' && event.key !== ' ') return
+	const button = event.target
+	if (!['UNI-BUTTON', 'UNI-PICKER'].includes(button?.tagName) || !button.hasAttribute('tabindex')) return
+	event.preventDefault()
+	if (event.repeat || button.hasAttribute('disabled')) return
+	button.click()
+	// #endif
+}
+
+function onCustomerKeydown(event) {
+	if (!showIntakeSuggestions.value || fieldsLocked.value || event.isComposing || event.keyCode === 229) return
+	const options = intakeCustomerOptions.value
+	if (event.key === 'Escape') {
+		showIntakeSuggestions.value = false
+	} else if ((event.key === 'ArrowDown' || event.key === 'ArrowUp') && options.length) {
+		activeSuggestion.value = Math.max(0, Math.min(options.length - 1, activeSuggestion.value + (event.key === 'ArrowDown' ? 1 : -1)))
+	} else if (event.key === 'Enter' && options[activeSuggestion.value]) {
+		guardSuggestionPick('intake', options[activeSuggestion.value])
+	} else return
+	event.preventDefault()
+}
 
 function guardSuggestionPick(scope, item) {
 	const key = `${scope}:${normalizeCashierText(item?.value)}`
@@ -587,12 +700,17 @@ function guardSuggestionPick(scope, item) {
 
 function pickIntakeCustomer(item) {
 	if (fieldsLocked.value) return
+	focusCustomerSearch.value = false
 	selectedIntakeCustomerId.value = normalizeCashierText(item.value)
 	selectedIntakeCustomerName.value = normalizeCashierText(item.name)
 	selectedIntakeMatchedDeliveryName.value = normalizeCashierText(item.matchedDeliveryName)
 	selectedIntakeMoneyScale.value = normalizeCashierMoneyScale(item.moneyScale)
 	intakeCustomerKeyword.value = selectedIntakeCustomerName.value
 	showIntakeSuggestions.value = false
+	activeSuggestion.value = -1
+	customerSearchSerial.intake++
+	clearTimeout(intakeCustomerTimer.value)
+	intakeCustomerLoading.value = false
 }
 
 async function pickFilterCustomer(item) {
@@ -602,16 +720,6 @@ async function pickFilterCustomer(item) {
 	filterCustomerKeyword.value = selectedFilterCustomerName.value
 	showFilterSuggestions.value = false
 	await loadRows(true)
-}
-
-function clearIntakeCustomer() {
-	if (fieldsLocked.value) return
-	selectedIntakeCustomerId.value = ''
-	selectedIntakeCustomerName.value = ''
-	selectedIntakeMatchedDeliveryName.value = ''
-	selectedIntakeMoneyScale.value = 2
-	intakeCustomerKeyword.value = ''
-	intakeCustomerOptions.value = []
 }
 
 function onBizDateChange(event) { if (!fieldsLocked.value) form.bizDate = normalizeCashierText(event?.detail?.value) || todayYmd() }
@@ -640,8 +748,26 @@ async function chooseProofImages() {
 	})
 }
 
-function resolveProofPreview(item = {}) { return normalizeCashierText(item.previewUrl || item.localPath || item.fileId) }
-function previewDraftProof(index) { const urls = proofImages.value.map(resolveProofPreview).filter(Boolean); if (urls.length) uni.previewImage({ urls, current: resolveProofPreview(proofImages.value[index]) || urls[0] }) }
+function resolveProofPreview(item = {}) {
+	const source = normalizeCashierText(item.previewUrl || item.localPath)
+	return source.startsWith('cloud://') ? '' : source
+}
+
+async function loadDraftProofUrls() {
+	const saved = proofImages.value.filter(item => item.fileId && !item.localPath)
+	if (!saved.length) return
+	const urls = await resolveProofUrls(saved)
+	const byFile = new Map(saved.map((item, index) => [item.fileId, urls[index]]))
+	proofImages.value = proofImages.value.map(item => byFile.has(item.fileId) ? { ...item, previewUrl: byFile.get(item.fileId) } : item)
+}
+
+async function previewDraftProof(index) {
+	const key = proofImages.value[index]?.draftKey
+	if (!resolveProofPreview(proofImages.value[index])) await loadDraftProofUrls()
+	const current = resolveProofPreview(proofImages.value.find(item => item.draftKey === key))
+	if (!current) { uni.showToast({ title: '凭证图片暂时无法打开，请重试', icon: 'none' }); return }
+	uni.previewImage({ urls: proofImages.value.map(resolveProofPreview).filter(Boolean), current })
+}
 function removeProofImage(index) { if (!fieldsLocked.value) proofImages.value = proofImages.value.filter((_, itemIndex) => itemIndex !== index) }
 
 function uploadExtension(path) {
@@ -723,8 +849,30 @@ function buildPreviewPayload(op, proofFileIds = []) {
 	}
 }
 
+async function saveCurrentEntry() {
+	if (!canPreviewCurrent.value) return
+	if (canConfirmPrepared.value && operation.value.command !== 'void') {
+		openPreparedReview()
+		return
+	}
+	await previewCurrentOperation()
+}
+
+function openPreparedReview() {
+	if (!canConfirmPrepared.value) return
+	restoredReview.value = false
+	reviewOpen.value = true
+}
+
+function closeReview() {
+	if (!reviewOpen.value) return
+	reviewOpen.value = false
+	if (operation.value?.command === 'void') discardPreparedOperation()
+}
+
 async function previewCurrentOperation() {
 	if (!canPreviewCurrent.value) return
+	validationAttempted.value = true
 	const checked = validateCurrentDraft()
 	if (checked.error) { uni.showToast({ title: checked.error, icon: 'none' }); return }
 	const op = ensureOperation(checked.draft)
@@ -732,17 +880,26 @@ async function previewCurrentOperation() {
 	await previewFrozenOperation(op, true)
 }
 
+function validPreparedReview(op, { submission, before, after }) {
+	if (!after || !submission?.expected_snapshot || (op.command === 'update' && !before)) return false
+	return submission.operation_id === op.operation_id && submission.command === op.command
+		&& Number(submission.expected_version) === Number(op.expected_version)
+		&& submission.customer_id === op.frozen_draft?.customer_id && after.customer_id === submission.customer_id
+		&& Boolean(normalizeCashierText(after.customer_name) && normalizeCashierMoney(after.amount, rowAmountScale(after), { allowZero: false }))
+}
+
 async function previewFrozenOperation(op, needsUpload) {
 	actionLoading.value = true
+	restoredReview.value = false
 	actionIssue.value = ''
 	try {
 		op.status = needsUpload ? 'uploading' : 'previewing'
 		op.updated_at = Date.now()
-		if (!persistOperation()) return
+		if (!persistOperation()) { op.status = 'rejected'; return }
 		const proofFileIds = needsUpload ? await uploadFrozenProofs(op) : (op.frozen_draft?.proof_images || []).map((item) => normalizeProofFileId(item)).filter(Boolean)
 		op.input = buildPreviewPayload(op, proofFileIds)
 		op.status = 'previewing'
-		persistOperation()
+		if (!persistOperation()) { op.status = 'rejected'; return }
 		const result = await previewReceiptIntakeV2(op.input)
 		if (operation.value !== op) return
 		if (result?.data?.committed === true && committedResultMatches(op, result.data.result)) { await markCommitted(op, result.data.result); return }
@@ -750,10 +907,9 @@ async function previewFrozenOperation(op, needsUpload) {
 		if (result?.code !== 0) { markExplicitRejection(op, result); return }
 		const data = result.data || {}
 		const submission = data.submission
-		const hasSnapshot = submission && Object.prototype.hasOwnProperty.call(submission, 'expected_snapshot')
-		if (!submission || normalizeCashierText(submission.operation_id) !== op.operation_id || Number(submission.expected_version) !== Number(op.expected_version) || !hasSnapshot) {
+		if (!validPreparedReview(op, data)) {
 			op.status = 'rejected'
-			actionIssue.value = '服务器预览缺少操作号、版本或快照，暂不能保存。'
+			actionIssue.value = '服务器返回的核对信息不完整，请重新核对后保存。'
 			persistOperation()
 			return
 		}
@@ -762,12 +918,11 @@ async function previewFrozenOperation(op, needsUpload) {
 		op.after = deepClone(data.after)
 		op.status = 'previewed'
 		op.updated_at = Date.now()
-		actionIssue.value = '请核对预览后确认保存；保存将使用服务器准备的同一版本和快照。'
-		persistOperation()
+		if (persistOperation()) reviewOpen.value = true
 	} catch (error) {
 		if (operation.value !== op) return
 		op.status = 'rejected'
-		actionIssue.value = normalizeCashierText(error?.message) || '预览未完成，可继续使用原操作号重试。'
+		actionIssue.value = normalizeCashierText(error?.message) || '收款信息核对失败，请重试。'
 		persistOperation()
 	} finally { actionLoading.value = false }
 }
@@ -800,19 +955,19 @@ function committedResultMatches(op, result) {
 }
 
 async function confirmPreparedOperation() {
-	if (!canConfirmPrepared.value) return
-	const op = operation.value
-	const confirmed = await new Promise((resolve) => uni.showModal({ title: op.command === 'void' ? '确认作废登记' : '确认保存登记', content: previewSummaryText(op.after, op.command === 'void' ? '作废后保留留痕' : '请确认金额、客户和日期'), confirmText: op.command === 'void' ? '确认作废' : '确认保存', success: (result) => resolve(Boolean(result.confirm)), fail: () => resolve(false) }))
-	if (!confirmed || operation.value !== op || !canConfirmPrepared.value) return
-	await submitPreparedOperation(op)
+	if (!reviewOpen.value || !canConfirmPrepared.value) return
+	reviewOpen.value = false
+	await submitPreparedOperation(operation.value)
 }
 
 async function submitPreparedOperation(op) {
-	if (!op?.submission || operation.value !== op) return
+	if (!op?.submission || operation.value !== op || !['previewed', 'retryable'].includes(op.status) || writeBusy.value || queryLoading.value) return
 	if (!preparedWriteAllowed(op)) { actionIssue.value = '新登记开关尚未启用或权限已变化；可继续查询原操作号。'; return }
+	reviewOpen.value = false
+	const priorStatus = op.status
 	op.status = 'saving'
 	op.updated_at = Date.now()
-	if (!persistOperation()) { op.status = 'previewed'; return }
+	if (!persistOperation()) { op.status = priorStatus; restoredReview.value = priorStatus === 'previewed'; return }
 	actionLoading.value = true
 	actionIssue.value = ''
 	try {
@@ -858,7 +1013,7 @@ async function recoverOperation(op) {
 			actionIssue.value = '未找到已保存结果。现在可用冻结的服务器提交内容和原操作号安全重试。'
 		} else {
 			op.status = 'rejected'
-			actionIssue.value = '未找到已保存结果，请使用原操作号重新生成预览。'
+			actionIssue.value = '未找到保存结果，请重新核对本笔登记。'
 		}
 		persistOperation()
 		return
@@ -911,19 +1066,57 @@ function sourceText(row = {}) { const explicit = normalizeCashierText(row.source
 function rowStatusText(row = {}) { return normalizeCashierText(row.status) === 'void' ? '已作废' : (normalizeCashierText(row.allocation_status_text) || normalizeCashierText(row.allocation_status) || '待分配') }
 function rowStatusKind(row = {}) { if (normalizeCashierText(row.status) === 'void') return 'danger'; const value = normalizeCashierText(row.allocation_status); return value === 'allocated' ? 'success' : (value === 'partial' ? 'warning' : 'info') }
 
-function previewSummaryText(value, fallback = '') {
-	if (!value) return fallback
-	if (typeof value === 'string') return value
-	const parts = []
-	if (value.customer_name) parts.push(normalizeCashierText(value.customer_name))
-	if (value.biz_date) parts.push(normalizeCashierText(value.biz_date))
-	if (value.kind) parts.push(kindText(value.kind))
-	if (value.amount != null) parts.push(`合计 ¥${normalizeCashierMoney(value.amount, value.kind === 'deposit' ? 2 : normalizeCashierMoneyScale(value.money_scale)) || value.amount}`)
-	if (value.gas_amount != null) parts.push(`气款 ¥${normalizeCashierMoney(value.gas_amount, normalizeCashierMoneyScale(value.money_scale)) || value.gas_amount}`)
-	if (value.deposit_amount != null) parts.push(`押金 ¥${normalizeCashierMoney(value.deposit_amount, 2) || value.deposit_amount}`)
-	if (value.status) parts.push(normalizeCashierText(value.status) === 'void' ? '已作废' : normalizeCashierText(value.status))
-	return parts.join(' · ') || fallback
+const reviewTitle = computed(() => ({ create: '确认保存登记', update: '确认修改登记', void: '确认作废登记' })[operation.value?.command] || '核对收款')
+function reviewMoney(row) {
+	const amount = moneyText(row.amount, rowAmountScale(row))
+	const [integer, fraction] = amount.split('.')
+	return fraction == null ? amount : `¥${integer.replace(/\B(?=(\d{3})+(?!\d))/g, ',')}.${fraction}`
 }
+
+function receiptFacts(row) {
+	const facts = {
+		结算客户: row.customer_name || '客户待核',
+		业务日期: row.biz_date || '日期待核',
+		收款渠道: paymentMethodText(row.payment_method),
+		资金类型: kindText(row.kind)
+	}
+	if (row.kind === 'mixed') {
+		facts.其中气款 = `¥${moneyText(row.gas_amount, row.money_scale)}`
+		facts.其中押金 = `¥${moneyText(row.deposit_amount, 2)}`
+	}
+	if (row.kind !== 'deposit') facts.气款用途 = purposeText(row.purpose, row.kind)
+	if (row.note) facts.备注 = row.note
+	return facts
+}
+const reviewLines = computed(() => {
+	const op = operation.value
+	if (!op?.after) return []
+	const facts = receiptFacts(op.after)
+	const lines = [{ label: '结算客户', value: facts.结算客户 }]
+	if (op.frozen_draft?.matched_delivery_name) lines.push({ label: '匹配送达地点', value: op.frozen_draft.matched_delivery_name })
+	delete facts.结算客户
+	for (const [label, value] of Object.entries(facts)) lines.push({ label, value })
+	const count = op.after.proof_images_count ?? op.submission?.proof_images?.length
+	if (count != null) lines.push({ label: '收款凭证', value: `${count} 张` })
+	if (op.command !== 'create') lines.push({ label: op.command === 'void' ? '作废原因' : '修改原因', value: op.submission.reason })
+	return lines
+})
+const reviewChanges = computed(() => {
+	const op = operation.value
+	if (!op?.before || !op.after || op.command !== 'update') return []
+	const before = { 到账总额: reviewMoney(op.before), ...receiptFacts(op.before) }
+	const after = { 到账总额: reviewMoney(op.after), ...receiptFacts(op.after) }
+	const changed = []
+	for (const label of new Set([...Object.keys(before), ...Object.keys(after)])) {
+		if (before[label] !== after[label]) changed.push(`${label}：${before[label] || '无'} → ${after[label] || '无'}`)
+	}
+	const original = op.before.proof_images
+	const replacement = op.submission.proof_images
+	if (Array.isArray(original) && Array.isArray(replacement) && JSON.stringify(original) !== JSON.stringify(replacement)) {
+		changed.push(`收款凭证已更换（原 ${original.length} 张，现 ${replacement.length} 张）`)
+	}
+	return changed
+})
 
 function depositEntryId(entry = {}) {
 	return normalizeCashierText(entry._id || entry.entry_id || entry.deposit_entry_id)
@@ -1039,6 +1232,7 @@ async function onEdit(row) {
 	form.note = normalizeCashierText(receipt.note)
 	form.reason = ''
 	proofImages.value = normalizeProofItems(detail.proof_images)
+	void loadDraftProofUrls()
 	uni.pageScrollTo?.({ scrollTop: 0, duration: 200 })
 	uni.showToast({ title: '已加载完整登记，请填写修改原因', icon: 'none' })
 }
@@ -1178,17 +1372,62 @@ onShow(() => {
 .cashier-wrap { display: flex; flex-direction: column; gap: var(--crm-gap-lg); }
 .cashier-wrap :deep(.section), .cashier-wrap :deep(.section__body) { overflow: visible; }
 .feature-note { margin-bottom: 16rpx; padding: 16rpx 20rpx; border: 1rpx solid #f59e0b; border-radius: var(--crm-radius-sm); background: #fffbeb; color: #92400e; font-size: 23rpx; }
-.operation-card, .preview-card { margin-bottom: 20rpx; padding: 20rpx; border: 1rpx solid #bfdbfe; border-radius: var(--crm-radius-sm); background: #eff6ff; display: flex; gap: 16rpx; justify-content: space-between; align-items: center; }
+.operation-card { margin-bottom: 12px; padding: 10px 12px; border: 1px solid #bfdbfe; border-radius: var(--crm-radius-sm); background: #eff6ff; display: flex; gap: 12px; justify-content: space-between; align-items: center; }
 .operation-card--warning { border-color: #f59e0b; background: #fffbeb; }
 .operation-card--danger { border-color: #fecaca; background: #fef2f2; }
-.operation-card__content, .preview-card { flex-direction: column; align-items: stretch; }
-.operation-card__content { display: flex; flex-direction: column; gap: 6rpx; min-width: 0; }
-.operation-card__title, .preview-card__title { font-size: 26rpx; font-weight: 700; color: var(--crm-text); }
-.operation-card__meta, .operation-card__message, .preview-card__line { font-size: 22rpx; color: var(--crm-text-muted); overflow-wrap: anywhere; }
-.operation-card__actions, .form-actions, .pager-actions, .row-actions { display: flex; gap: 10rpx; flex-wrap: wrap; justify-content: flex-end; }
-.preview-card__warning, .row-detail--warning { color: #b45309; font-weight: 600; }
-.intake-main-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 16rpx; align-items: end; overflow: visible; }
+.operation-card__content { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
+.operation-card__title, .notice-summary { font-size: 15px; font-weight: 600; color: var(--crm-text); }
+.operation-card__meta, .operation-card__message { font-size: 14px; color: var(--crm-text-secondary, #435469); overflow-wrap: anywhere; }
+.operation-card__actions, .pager-actions, .row-actions { display: flex; gap: 10rpx; flex-wrap: wrap; justify-content: flex-end; }
+.row-detail--warning { color: #92400e; font-weight: 600; }
+.entry-section { width: 100%; box-sizing: border-box; font-family: system-ui, -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif; }
+.entry-section :deep(input), .entry-section :deep(button) { font-family: inherit; }
+.entry-section :deep(.app-modal) { width: 440px; }
+.entry-section :deep(.app-modal__body) { padding: 14px 18px; }
+.entry-section :deep(.app-modal__heading) { padding: 12px 18px; }
+.entry-section :deep(.app-modal__heading .btn) { display: none; }
+.entry-section :deep([tabindex="0"]:focus-visible) { outline: 2px solid var(--crm-primary); outline-offset: 2px; }
+.entry-section :deep(.section__body) { padding: 12px 16px; }
+.entry-section :deep(.section__title) { font-size: 17px; }
+.entry-grid { display: grid; gap: 9px 14px; grid-template-columns: repeat(4, minmax(0, 1fr)); align-items: start; }
+.entry-grid > * { min-width: 0; }
+.entry-grid :deep(.field) { gap: 4px; }
+.customer-label, .entry-grid :deep(.field__label), .proof-title { font-size: 14px; font-weight: 600; color: var(--crm-text-secondary, #435469); line-height: 1.4; }
+.entry-grid :deep(.field__control) { height: 38px; box-sizing: border-box; padding: 0 10px; }
+.entry-grid :deep(.field__input) { font-size: 16px; }
+.entry-grid :deep(.amount-field .field__input) { font-size: 20px; font-weight: 650; font-variant-numeric: tabular-nums; }
 .intake-customer { grid-column: span 2; }
+.selected-customer { display: flex; align-items: center; justify-content: space-between; gap: 10px; width: 100%; min-height: 38px; margin: 4px 0 0; padding: 5px 10px; border: 1px solid var(--crm-border); border-radius: var(--crm-radius-sm); background: #fff; color: var(--crm-text); font-size: 16px; line-height: 1.4; text-align: left; overflow-wrap: anywhere; }
+.selected-customer::after { border: 0; }
+.customer-change { flex: none; color: var(--crm-primary); font-size: 14px; }
+.money-grid { margin-top: 10px; }
+.reason-field, .split-hint { grid-column: 1 / -1; }
+.split-hint, .settlement-hint { font-size: 14px; line-height: 1.45; color: var(--crm-text-secondary, #435469); }
+.settlement-hint { display: block; margin-top: 5px; color: #0f695c; font-weight: 600; overflow-wrap: anywhere; }
+.entry-section .entry-warning { color: #982f19; font-size: 14px; line-height: 1.45; }
+.entry-footer { display: grid; grid-template-columns: auto minmax(0,1fr) auto; align-items: center; gap: 8px 16px; border-top: 1px solid var(--crm-border); margin-top: 14px; padding-top: 10px; }
+.proof-header, .entry-buttons, .review-actions, .entry-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+.proof-hint, .proof-caption { color: var(--crm-text-secondary, #435469); font-size: 13px; }
+.entry-actions { grid-area: 1 / 3; justify-content: flex-end; }
+.proof-list { grid-area: 1 / 2; display: flex; flex-wrap: wrap; gap: 8px; }
+.proof-item { width: 90px; border: 1px solid var(--crm-border); border-radius: var(--crm-radius-sm); overflow: hidden; }
+.proof-open, .proof-remove { margin: 0; padding: 0; border: 0; border-radius: 0; background: transparent; }
+.proof-open::after, .proof-remove::after { border: 0; }
+.proof-open, .proof-image { display: block; width: 100%; height: 52px; background: #f3f6fa; }
+.proof-placeholder { display: block; font-size: 14px; color: var(--crm-text-muted); }
+.proof-caption { display: flex; justify-content: space-between; align-items: center; padding-left: 5px; }
+.proof-remove { color: var(--crm-primary); font-size: 13px; line-height: 30px; min-width: 40px; }
+.entry-section :deep(.btn--sm) { font-size: 14px; min-height: 36px; height: auto; line-height: 1.4; }
+.receipt-review { display: flex; flex-direction: column; gap: 7px; font-size: 16px; line-height: 1.45; color: var(--crm-text); }
+.review-label { color: var(--crm-text-secondary, #435469); font-size: 14px; }
+.review-amount { font-size: 30px; font-weight: 700; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+.review-row { display: grid; grid-template-columns: 94px minmax(0, 1fr); align-items: baseline; gap: 8px; }
+.review-value { overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
+.review-owner .review-value { font-weight: 600; }
+.review-subtitle { font-weight: 600; }
+.review-changes { border-top: 1px solid var(--crm-border); padding-top: 8px; display: flex; flex-direction: column; gap: 4px; font-size: 14px; overflow-wrap: anywhere; }
+.review-actions { justify-content: flex-end; border-top: 1px solid var(--crm-border); margin-top: 4px; padding-top: 12px; }
+.review-actions :deep(.void-confirm) { background: #a43121; border-color: #a43121; }
 .form-item { display: flex; flex-direction: column; overflow: visible; }
 .customer-field { position: relative; }
 .field-popover-open { z-index: 120; }
@@ -1199,27 +1438,12 @@ onShow(() => {
 .suggest-info { display: flex; flex-direction: column; gap: 4rpx; min-width: 0; }
 .suggest-name { font-size: 24rpx; font-weight: 700; color: var(--crm-text); }
 .suggest-sub, .suggest-empty { font-size: 20rpx; color: var(--crm-text-muted); }
+.entry-section .suggest-name { font-size: 16px; }
+.entry-section .suggest-sub, .entry-section .suggest-empty { font-size: 14px; }
+.suggest-item--active { background: var(--crm-primary-weak); }
 .suggest-sub--settlement { color: #0f766e; font-weight: 600; }
 .suggest-empty { padding: 32rpx; text-align: center; }
 .picker-block { display: block; }
-.picker-row { margin-top: 16rpx; display: flex; align-items: center; justify-content: space-between; gap: 12rpx; flex-wrap: wrap; }
-.picker-row__text-group { display: flex; flex-direction: column; gap: 4rpx; flex: 1; min-width: 0; }
-.picker-row__text, .picker-row__hint { font-size: 22rpx; color: var(--crm-text-muted); }
-.picker-row__hint { color: #0f766e; font-weight: 600; }
-.picker-row__total { font-size: 24rpx; color: var(--crm-text); font-weight: 700; }
-.proof-card { margin-top: 16rpx; padding: 18rpx; border-radius: var(--crm-radius-sm); border: 1rpx solid var(--crm-border); background: #fff; display: flex; flex-direction: column; gap: 14rpx; }
-.proof-card__header { display: flex; align-items: center; justify-content: space-between; gap: 16rpx; }
-.proof-card__meta { display: flex; flex-direction: column; gap: 4rpx; }
-.proof-card__title { font-size: 26rpx; font-weight: 700; color: var(--crm-text); }
-.proof-card__hint, .proof-item__status { font-size: 22rpx; color: var(--crm-text-muted); }
-.proof-card__empty { padding: 20rpx; border-radius: 10rpx; background: #f8fafc; border: 1rpx dashed #cbd5e1; display: flex; flex-direction: column; gap: 8rpx; }
-.proof-card__empty-title { font-size: 24rpx; font-weight: 600; color: var(--crm-text); }
-.proof-card__empty-text { font-size: 22rpx; color: var(--crm-text-muted); }
-.proof-list { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12rpx; }
-.proof-item { border: 1rpx solid var(--crm-border); border-radius: 10rpx; padding: 10rpx; display: flex; flex-direction: column; gap: 10rpx; background: #fff; }
-.proof-item__image { width: 100%; height: 180rpx; border-radius: 8rpx; background: #f1f5f9; }
-.proof-item__actions { display: flex; flex-wrap: wrap; gap: 8rpx; align-items: center; }
-.form-actions { margin-top: 16rpx; }
 .section-hint { display: block; font-size: 22rpx; color: var(--crm-text-muted); }
 .recent-filter-inline { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 16rpx; align-items: end; }
 .filter-customer { grid-column: span 2; }
@@ -1231,27 +1455,32 @@ onShow(() => {
 .detail-panel { display: flex; flex-direction: column; gap: 7rpx; }
 .detail-panel { margin-top: 14rpx; padding: 16rpx; background: #f8fafc; border-radius: 10rpx; }
 .detail-title { margin-top: 6rpx; font-size: 23rpx; font-weight: 700; color: var(--crm-text); }
-.row-detail { font-size: 23rpx; color: var(--crm-text-secondary); }
+.row-detail { font-size: 23rpx; color: var(--crm-text-secondary, #435469); }
 .row-detail--muted { color: var(--crm-text-muted); }
 
+@media (min-width: 1100px) {
+	.cashier-wrap { max-width: 1160px; margin: 0 auto; }
+}
 @media (max-width: 900px) {
-	.intake-main-grid, .recent-filter-inline { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-	.intake-customer, .filter-customer { grid-column: span 2; }
+	.recent-filter-inline { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+	.filter-customer { grid-column: span 2; }
 }
-@media (max-width: 640px) {
-	.intake-main-grid, .recent-filter-inline { grid-template-columns: minmax(0, 1fr); }
-	.intake-customer, .filter-customer { grid-column: span 1; }
-	.proof-list { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-	.operation-card, .proof-card__header, .list-actions, .cursor-footer { flex-direction: column; align-items: stretch; }
-	.mini-amounts { align-items: flex-start; }
-}
-
-/* H5 mobile layout; keep desktop and native layouts intact. */
-/* #ifdef H5 */
 @media (max-width: 767px) {
- .filter-customer, .intake-customer { grid-column:1 / -1; }
- .intake-main-grid, .recent-filter-inline { grid-template-columns:minmax(0,1fr); min-width:0; }
- .row-actions { flex-wrap:wrap; min-width:0; max-width:100%; gap:8px; }
+	.entry-section :deep(.section__body) { padding: 10px 12px; }
+	.entry-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+	.intake-customer { grid-column: 1 / -1; }
+	.entry-grid :deep(.field__control), .entry-section :deep(.btn--sm), .proof-remove, .selected-customer, .entry-section .suggest-item { min-height: 44px; box-sizing: border-box; }
+	.proof-remove { min-width: 44px; }
+	.entry-footer { grid-template-columns: minmax(0,1fr); }
+	.proof-list, .entry-actions { grid-area: auto; }
+	.entry-buttons { margin-left: auto; }
+	.entry-grid :deep(.amount-field .field__input) { font-size: 18px; }
+	.review-row { grid-template-columns: 84px minmax(0,1fr); }
+	.review-amount { font-size: 26px; }
+	.recent-filter-inline { grid-template-columns: minmax(0, 1fr); }
+	.filter-customer { grid-column: 1 / -1; }
+	.operation-card, .list-actions, .cursor-footer { flex-direction: column; align-items: stretch; }
+	.mini-amounts { align-items: flex-start; }
+	.row-actions { flex-wrap: wrap; min-width: 0; max-width: 100%; gap: 8px; }
 }
-/* #endif */
 </style>
