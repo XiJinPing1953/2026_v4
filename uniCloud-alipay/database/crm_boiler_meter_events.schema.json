@@ -1,0 +1,54 @@
+{
+  "bsonType": "object",
+  "description": "站内锅炉总表的晨读与换表。固定文档 ID 保证同表每日晨读唯一。数值以万分之一立方米保存。",
+  "permission": {
+    "read": false,
+    "create": false,
+    "update": false,
+    "delete": false
+  },
+  "required": [
+    "kind",
+    "day",
+    "value",
+    "version"
+  ],
+  "properties": {
+    "_id": {
+      "bsonType": "string"
+    },
+    "kind": {
+      "bsonType": "string"
+    },
+    "day": {
+      "bsonType": "string"
+    },
+    "value": {
+      "bsonType": "number"
+    },
+    "closing": {
+      "bsonType": [
+        "number",
+        "null"
+      ]
+    },
+    "time": {
+      "bsonType": "string"
+    },
+    "side": {
+      "bsonType": "string"
+    },
+    "reason": {
+      "bsonType": "string"
+    },
+    "version": {
+      "bsonType": "number"
+    },
+    "updatedAt": {
+      "bsonType": "number"
+    },
+    "actor": {
+      "bsonType": "string"
+    }
+  }
+}

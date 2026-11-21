@@ -4,6 +4,8 @@ const { inventoryTon, kgToTon } = require('./gasInventoryPrecisionLocal')
 
 const db = uniCloud.database()
 const dbCmd = db.command
+const boiler = require('./boilerService')
+const boilerAction = boiler.service(db)
 
 const users = db.collection('crm_users')
 const logs = db.collection('crm_operation_logs')
@@ -39,6 +41,7 @@ const CYCLE_SCAN_LIMIT = 120000
 const REBUILD_ALLOWED_ROLES = new Set(['superadmin', 'admin'])
 const FLOW_TYPES = ['back', 'fill', 'out']
 const PAGE_ACTION_RULES = {
+	...boiler.acl,
 	listV1: [{ pagePath: '/pages/gas-in/list', action: 'view' }],
 	getCurrentInventoryV1: [{ pagePath: '/pages/gas-in/list', action: 'view' }],
 	getV1: [
@@ -2284,6 +2287,17 @@ exports.main = async (event, context) => {
 		})
 		if (!acl.ok) return { code: acl.code || 403, msg: acl.msg || '无权限执行该操作' }
 
+		if (Object.prototype.hasOwnProperty.call(boiler.acl, action)) {
+			const view = await ensureActionAcl(user, 'boilerSummary', boiler.acl)
+			if (!view.ok) return { code: 403, msg: '无权查看锅炉台账' }
+			try {
+				return { code: 0, data: await boilerAction(action, data, user) }
+			} catch (error) {
+				if (error.boilerCode) return { code: error.boilerCode, msg: error.message }
+				console.error('[crm-gas-in] 锅炉台账请求失败', action, requestId, error)
+				return { code: 503, msg: '锅炉台账服务暂未完成请求，请重试查询' }
+			}
+		}
 		if (action === 'listV1') return await listV1(user, data)
 		if (action === 'getCurrentInventoryV1') return await getCurrentInventoryV1(user, data)
 		if (action === 'getTankConfigV1') return getTankConfigV1(user, data)

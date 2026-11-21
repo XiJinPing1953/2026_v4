@@ -1,0 +1,39 @@
+{
+  "bsonType": "object",
+  "description": "锅炉总表事务版本与不可变的操作回执，保留更正前后值。",
+  "permission": {
+    "read": false,
+    "create": false,
+    "update": false,
+    "delete": false
+  },
+  "required": [
+    "_id"
+  ],
+  "properties": {
+    "_id": {
+      "bsonType": "string"
+    },
+    "version": {
+      "bsonType": "number"
+    },
+    "fingerprint": {
+      "bsonType": "string"
+    },
+    "actorId": {
+      "bsonType": "string"
+    },
+    "at": {
+      "bsonType": "number"
+    },
+    "before": {
+      "bsonType": [
+        "object",
+        "null"
+      ]
+    },
+    "result": {
+      "bsonType": "object"
+    }
+  }
+}
