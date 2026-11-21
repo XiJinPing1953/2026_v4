@@ -198,6 +198,8 @@
 					</view>
 
 
+					<BoilerGasCard :activation="boilerActivation" v-if="canView('/pages/boiler/ledger')" @ledger="go('/pages/boiler/ledger')" />
+
 					<AppSection class="dashboard-card" title="业务管理">
 						<view class="nav-grid">
 							<view v-if="canView('/pages/pda/sale-create') && canAction('/pages/pda/sale-create', 'create')" class="nav-grid-item" @click="go('/pages/pda/sale-create')">
@@ -416,6 +418,7 @@
 </template>
 
 <script setup>
+import BoilerGasCard from '@/components/domain/boiler/BoilerGasCard.vue'
 import { onShow, onHide } from '@dcloudio/uni-app'
 import { computed, onBeforeUnmount, onMounted, reactive, ref } from 'vue'
 import AppPage from '@/components/base/AppPage.vue'
@@ -653,7 +656,8 @@ function onVisibilityChange() {
 	if (typeof document !== 'undefined' && document.hidden) stopDashboardPolling()
 	else startDashboardPolling()
 }
-onShow(() => { pageVisible = true; startDashboardPolling() })
+const boilerActivation = ref(0)
+onShow(() => { boilerActivation.value++; pageVisible = true; startDashboardPolling() })
 onHide(() => { pageVisible = false; stopDashboardPolling() })
 onMounted(() => {
 	pageVisible = true

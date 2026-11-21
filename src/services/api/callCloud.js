@@ -67,7 +67,7 @@ let readEpoch = 0
 const READ_ACTIONS = new Set(['getCustomerStatementV1', 'listCustomerStatementRowsV1',
  'getCustomerStatementAnalysisV1', 'previewAllocationV1', 'listOffsetCreditPoolV1',
  'listReceiptIntakeV1', 'listReceiptIntakeV2', 'getReceiptIntakeDetailV2', 'getReceiptIntakeOperationV2', 'listReceiptAllocationTargetsV1', 'listV1', 'listV2', 'searchV1',
- 'summaryV1', 'quickStatusV1'])
+ 'summaryV1', 'quickStatusV1', 'boilerSummary', 'boilerMonth', 'boilerPreview', 'boilerReceipt'])
 function stableKey(value) {
  if (Array.isArray(value)) return value.map(stableKey)
  if (value && typeof value === 'object') return Object.fromEntries(Object.keys(value).sort().map(key => [key, stableKey(value[key])]))

@@ -6,48 +6,117 @@
   },
   "products": {
     "web": {
-      "version": "2026.11.21-cashier-entry.1",
+      "version": "2026.11.21-boiler-ledger.1",
       "output": "dist/build/web",
-      "acceptance": "出纳登记紧凑录入、单次确认；复核正式页面小屏操作、金额精度与保存结果恢复。",
+      "acceptance": "首页锅炉登记与独立台账；云端读数、权限、事务回执和月统计。",
       "deploymentScope": {
-        "baseCommit": "c356927a47c2e2ce7069d3f5d52d82b69944559f",
+        "baseCommit": "ee629ade0ae97003c9d94a97aea6336666a38a95",
         "sourceFiles": [
-          "src/components/domain/customer/CashierReceiptIntakeView.vue"
+          "src/components/domain/boiler/BoilerGasCard.vue",
+          "src/components/domain/boiler/BoilerLedger.vue",
+          "src/components/domain/boiler/BoilerReadingForm.vue",
+          "src/components/domain/dashboard/DashboardHome.vue",
+          "src/pages.json",
+          "src/pages/boiler/ledger.vue",
+          "src/services/api/boiler.js",
+          "src/services/api/callCloud.js",
+          "src/services/pageAclRegistry.js",
+          "uniCloud-alipay/cloudfunctions/common/pageAclRegistry.js",
+          "uniCloud-alipay/cloudfunctions/crm-auth/pageAclRegistry.js",
+          "uniCloud-alipay/cloudfunctions/crm-auth/pageAclRegistryLocal.js",
+          "uniCloud-alipay/cloudfunctions/crm-gas-in/boilerMeter.js",
+          "uniCloud-alipay/cloudfunctions/crm-gas-in/boilerService.js",
+          "uniCloud-alipay/cloudfunctions/crm-gas-in/index.js",
+          "uniCloud-alipay/cloudfunctions/crm-gas-in/pageAclRegistry.js",
+          "uniCloud-alipay/cloudfunctions/crm-gas-in/pageAclRegistryLocal.js",
+          "uniCloud-alipay/cloudfunctions/crm-user/pageAclRegistry.js",
+          "uniCloud-alipay/cloudfunctions/crm-user/pageAclRegistryLocal.js",
+          "uniCloud-alipay/database/crm_boiler_meter_events.index.json",
+          "uniCloud-alipay/database/crm_boiler_meter_events.schema.json",
+          "uniCloud-alipay/database/crm_boiler_meter_operations.schema.json"
         ],
-        "functions": [],
-        "databaseFiles": []
+        "functions": [
+          "crm-gas-in",
+          "crm-auth",
+          "crm-user"
+        ],
+        "databaseFiles": [
+          "crm_boiler_meter_events.index.json",
+          "crm_boiler_meter_events.schema.json",
+          "crm_boiler_meter_operations.schema.json"
+        ],
+        "aclCanonicalRevisions": {
+          "crm-gas-in": {
+            "registry": {
+              "commit": "7e1a84f8ce9c13f2ea3be23140b2ca88854569ea",
+              "sha256": "09a7fe30ed13f1250c286d4aa258fbb21d93cb29c8f0ec30c567f803c75aca3d"
+            }
+          }
+        },
+        "contractCanonicalRevisions": {
+          "uniCloud-alipay/cloudfunctions/crm-gas-in/tankTelemetryLocal.js": {
+            "source": "uniCloud-alipay/cloudfunctions/common/tankTelemetry.js",
+            "commit": "e7814cfe26dc1c974d95928f4e105a482d2a4b5d",
+            "sha256": "0c8e0bbf931ce2e6a37195ee95178cea6bc8779f8b8b2c288685596620a8fa6a"
+          }
+        }
       },
       "integrityScope": "deployment"
     },
     "cloud": {
-      "version": "2026.11.20-fleet-dispatch.1",
+      "version": "2026.11.21-boiler-ledger.1",
       "output": "release/cloud",
-      "acceptance": "车辆调度和新单人员刷新；旧单和草稿保留。",
+      "acceptance": "首页锅炉登记与独立台账；云端读数、权限、事务回执和月统计。",
       "integrityScope": "deployment",
       "deploymentScope": {
-        "baseCommit": "caef890a1e5ab846ed3241eab546ce7e09091749",
+        "baseCommit": "ee629ade0ae97003c9d94a97aea6336666a38a95",
         "sourceFiles": [
-          "src/components/domain/sale/SaleBottleLinesCard.vue",
-          "src/components/domain/sale/SaleDetailView.vue",
-          "src/components/domain/sale/SaleEditView.vue",
-          "src/services/models/sale.js",
-          "src/services/pda/location.js",
-          "src/services/sale.js"
+          "src/components/domain/boiler/BoilerGasCard.vue",
+          "src/components/domain/boiler/BoilerLedger.vue",
+          "src/components/domain/boiler/BoilerReadingForm.vue",
+          "src/components/domain/dashboard/DashboardHome.vue",
+          "src/pages.json",
+          "src/pages/boiler/ledger.vue",
+          "src/services/api/boiler.js",
+          "src/services/api/callCloud.js",
+          "src/services/pageAclRegistry.js",
+          "uniCloud-alipay/cloudfunctions/common/pageAclRegistry.js",
+          "uniCloud-alipay/cloudfunctions/crm-auth/pageAclRegistry.js",
+          "uniCloud-alipay/cloudfunctions/crm-auth/pageAclRegistryLocal.js",
+          "uniCloud-alipay/cloudfunctions/crm-gas-in/boilerMeter.js",
+          "uniCloud-alipay/cloudfunctions/crm-gas-in/boilerService.js",
+          "uniCloud-alipay/cloudfunctions/crm-gas-in/index.js",
+          "uniCloud-alipay/cloudfunctions/crm-gas-in/pageAclRegistry.js",
+          "uniCloud-alipay/cloudfunctions/crm-gas-in/pageAclRegistryLocal.js",
+          "uniCloud-alipay/cloudfunctions/crm-user/pageAclRegistry.js",
+          "uniCloud-alipay/cloudfunctions/crm-user/pageAclRegistryLocal.js",
+          "uniCloud-alipay/database/crm_boiler_meter_events.index.json",
+          "uniCloud-alipay/database/crm_boiler_meter_events.schema.json",
+          "uniCloud-alipay/database/crm_boiler_meter_operations.schema.json"
         ],
         "functions": [
-          "crm-sale"
+          "crm-gas-in",
+          "crm-auth",
+          "crm-user"
         ],
-        "databaseFiles": [],
+        "databaseFiles": [
+          "crm_boiler_meter_events.index.json",
+          "crm_boiler_meter_events.schema.json",
+          "crm_boiler_meter_operations.schema.json"
+        ],
         "aclCanonicalRevisions": {
-          "crm-sale": {
-            "helper": {
-              "commit": "e162288e34345b0bf223a46d5c898c303feb16dd",
-              "sha256": "2b7c980403ffb09218bd751f43999e12e82d8e263e060bfa47c4266a70ce0edb"
-            },
+          "crm-gas-in": {
             "registry": {
-              "commit": "e162288e34345b0bf223a46d5c898c303feb16dd",
-              "sha256": "c5414274da0b0eab175341df8e9ecfa3c219e61860df64613aff1599dd7dd641"
+              "commit": "7e1a84f8ce9c13f2ea3be23140b2ca88854569ea",
+              "sha256": "09a7fe30ed13f1250c286d4aa258fbb21d93cb29c8f0ec30c567f803c75aca3d"
             }
+          }
+        },
+        "contractCanonicalRevisions": {
+          "uniCloud-alipay/cloudfunctions/crm-gas-in/tankTelemetryLocal.js": {
+            "source": "uniCloud-alipay/cloudfunctions/common/tankTelemetry.js",
+            "commit": "e7814cfe26dc1c974d95928f4e105a482d2a4b5d",
+            "sha256": "0c8e0bbf931ce2e6a37195ee95178cea6bc8779f8b8b2c288685596620a8fa6a"
           }
         }
       }

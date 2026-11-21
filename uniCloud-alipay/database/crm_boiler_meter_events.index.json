@@ -1,0 +1,21 @@
+[
+  {
+    "IndexName": "idx_boiler_kind_order",
+    "MgoKeySchema": {
+      "MgoIndexKeys": [
+        {
+          "Name": "kind",
+          "Direction": "1",
+          "Type": "varchar"
+        },
+        {
+          "Name": "_id",
+          "Direction": "1",
+          "Type": "varchar"
+        }
+      ],
+      "MgoIsUnique": false,
+      "MgoIsSparse": false
+    }
+  }
+]

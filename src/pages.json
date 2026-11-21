@@ -307,6 +307,10 @@
 			}
 		},
 		{
+			"path": "pages/boiler/ledger",
+			"style": { "navigationBarTitleText": "锅炉用气台账" }
+		},
+		{
 			"path": "pages/gas-closure/index",
 			"style": {
 				"navigationBarTitleText": "天然气闭环",
