@@ -56,7 +56,7 @@ async function viewHarness(overrides = {}) {
 		data: {
 			operation_id: input.operation_id,
 			before: null,
-			after: { ...input },
+			after: { ...input, customer_name: '服务端结算客户', money_scale: 3 },
 			submission: { ...input, amount: Number(input.amount), gas_amount: Number(input.gas_amount), deposit_amount: Number(input.deposit_amount), expected_snapshot: 'snap-1' }
 		}
 	}))
@@ -116,7 +116,7 @@ async function viewHarness(overrides = {}) {
 			getTempFileURL: async ({ fileList }) => overrides.resolveTemp ? overrides.resolveTemp(fileList) : ({ fileList: fileList.map((fileID) => ({ fileID, code: 0, tempFileURL: `https://temp/${fileID}` })) })
 		}
 	})
-	vm.runInContext(`${script}\n;globalThis.__view = { canConfirmPrepared, paymentMethodOptions, paymentMethodIndex, purposeText, onBeginVoid, form, proofImages, selectedIntakeCustomerId, selectedIntakeCustomerName, selectedIntakeMoneyScale, editingIntakeId, editingVersion, intakeCustomerKeyword, intakeCustomerOptions, operation, fieldsLocked, currentAmounts, actionIssue, writeFeatureDisabled, createAvailabilityKnown, canPreviewCurrent, detailMap, rows, pager, previewCurrentOperation, submitPreparedOperation, retryPreparedOperation, querySavedOperation, restoreOperation, persistOperation, loadRows, onNextPage, onPrevPage, searchCustomerOptions, ensureDetail, onEdit, onExport };`, context)
+	vm.runInContext(`${script}\n;globalThis.__view = { retryLocalStorage, loadDraftProofUrls, saveCurrentEntry, reviewOpen, closeReview, confirmPreparedOperation, restoredReview, openPreparedReview, reviewMoney, reviewLines, reviewChanges, splitHint, amountPrecisionError, canConfirmPrepared, paymentMethodOptions, paymentMethodIndex, purposeText, onBeginVoid, form, proofImages, selectedIntakeCustomerId, selectedIntakeCustomerName, selectedIntakeMoneyScale, editingIntakeId, editingVersion, intakeCustomerKeyword, intakeCustomerOptions, operation, fieldsLocked, currentAmounts, actionIssue, writeFeatureDisabled, createAvailabilityKnown, canPreviewCurrent, detailMap, rows, pager, previewCurrentOperation, submitPreparedOperation, retryPreparedOperation, querySavedOperation, restoreOperation, persistOperation, loadRows, onNextPage, onPrevPage, searchCustomerOptions, ensureDetail, onEdit, onExport };`, context)
 	if (!overrides.skipInitialList) await context.__view.loadRows(true)
 	return {
 		view: context.__view,
@@ -291,6 +291,7 @@ test('explicit rejection unlocks fields and reuses the operation until content c
 	assert.equal(h.view.fieldsLocked.value, false)
 	await h.view.previewCurrentOperation()
 	assert.equal(h.view.operation.value.operation_id, firstId)
+	h.view.closeReview()
 	h.view.form.note = '内容变化'
 	await h.view.previewCurrentOperation()
 	assert.notEqual(h.view.operation.value.operation_id, firstId)
@@ -507,4 +508,143 @@ test('unknown historical channel and invalid purpose remain explicit and require
  assert.match(h.toasts.at(-1).title,/用途/)
  const exporter=await loadExporter()
  assert.throws(()=>exporter.buildCashierReceiptIntakeTotals([exportRow('bad-purpose',{purpose:'corrupt-purpose'})]),/用途待核/)
+})
+
+test('saving opens one review and returning preserves uploads until explicit confirmation', async () => {
+	const upload = deferred()
+	const h = await viewHarness({ upload: () => upload.promise })
+	fillDraft(h.view, { kind: 'gas', amount: '12345.678' })
+	h.view.proofImages.value = [{ localPath: '/tmp/new.jpg', draftKey: 'local:new' }]
+	const preparing = h.view.saveCurrentEntry()
+	await h.view.saveCurrentEntry()
+	assert.equal(h.uploads.length, 1)
+	assert.equal(h.view.reviewOpen.value, false)
+	upload.resolve({ fileID: 'cloud://env/new.jpg' })
+	await preparing
+	assert.equal(h.view.reviewOpen.value, true)
+	assert.equal(h.saves.length, 0)
+	assert.equal(h.view.reviewMoney(h.view.operation.value.after), '¥12,345.678')
+	assert.equal(h.view.reviewLines.value.find(line => line.label === '结算客户').value, '服务端结算客户')
+	assert.ok(!h.view.reviewLines.value.some(line => line.label === '其中押金'))
+
+	const first = h.view.operation.value.operation_id
+	h.view.closeReview()
+	assert.equal(h.view.fieldsLocked.value, false)
+	assert.equal(h.view.form.amount, '12345.678')
+	assert.equal(h.view.proofImages.value[0].fileId, 'cloud://env/new.jpg')
+	await h.view.confirmPreparedOperation()
+	assert.equal(h.saves.length, 0)
+	h.view.form.note = '改过备注'
+	await h.view.saveCurrentEntry()
+	const prepared = structuredClone(h.view.operation.value.submission)
+	assert.notEqual(prepared.operation_id, first)
+	assert.equal(h.uploads.length, 1)
+	await Promise.all([h.view.confirmPreparedOperation(), h.view.confirmPreparedOperation()])
+	assert.deepEqual(h.saves, [prepared])
+})
+
+test('restoring a prepared registration requires a user action to review and another to commit', async () => {
+	const storage = new Map()
+	const h = await viewHarness({ storage })
+	fillDraft(h.view)
+	await h.view.saveCurrentEntry()
+	const restored = await viewHarness({ storage })
+	restored.view.restoreOperation()
+	assert.equal(restored.view.restoredReview.value, true)
+	assert.equal(restored.view.reviewOpen.value, false)
+	await restored.view.confirmPreparedOperation()
+	assert.equal(restored.saves.length, 0)
+	restored.view.openPreparedReview()
+	assert.equal(restored.view.reviewOpen.value, true)
+	assert.equal(restored.view.operation.value.operation_id, h.view.operation.value.operation_id)
+})
+
+test('mixed and deposit feedback uses the customer scale and never truncates a typed amount', async () => {
+	const h = await viewHarness()
+	fillDraft(h.view, { amount: '0.012' })
+	assert.match(h.view.splitHint.value, /还差 ¥0\.001/)
+	h.view.form.amount = '0.010'
+	assert.match(h.view.splitHint.value, /超出 ¥0\.001/)
+	h.view.form.kind = 'deposit'
+	assert.match(h.view.amountPrecisionError.value, /2 位/)
+	await h.view.saveCurrentEntry()
+	assert.equal(h.view.form.amount, '0.010')
+	assert.equal(h.view.reviewOpen.value, false)
+	assert.equal(h.previews.length, 0)
+})
+
+test('update and void reviews show reasons and a same-count replacement, and cancelling void preserves current entry', async () => {
+	const before = editableDetail('receipt').data
+	before.row.proof_images = [...before.proof_images]
+	const h = await viewHarness({
+		detail: async () => ({ code: 0, data: before }),
+		preview: async input => ({
+			code: 0,
+			data: {
+				before: before.row,
+				after: { ...before.row, ...input, proof_images_count: input.proof_images.length },
+				submission: { ...input, expected_snapshot: 'snapshot' }
+			}
+		})
+	})
+	await h.view.onEdit(before.row)
+	h.view.form.reason = '核对原始凭证'
+	h.view.proofImages.value = [{ fileId: 'cloud://replacement', draftKey: 'new' }]
+	await h.view.saveCurrentEntry()
+	assert.equal(h.view.reviewOpen.value, true)
+	assert.match(h.view.reviewChanges.value.join(' '), /凭证已更换（原 1 张，现 1 张）/)
+	assert.equal(h.view.reviewLines.value.at(-1).value, h.view.form.reason)
+	h.view.closeReview()
+	await h.view.onBeginVoid(before.row)
+	assert.equal(h.view.reviewOpen.value, true)
+	assert.equal(h.view.reviewLines.value.at(-1).label, '作废原因')
+	h.view.closeReview()
+	assert.equal(h.view.operation.value, null)
+	assert.equal(h.view.form.reason, '核对原始凭证')
+	assert.equal(h.saves.length, 0)
+})
+
+test('a mismatched settlement customer or missing server amount never opens confirmation', async () => {
+	for (const after of [{ customer_id: 'wrong', amount: 10 }, { customer_id: 'customer-1', amount: null }]) {
+		const h = await viewHarness({ preview: async input => ({ code: 0, data: {
+			after: { customer_name: '结算客户', ...after }, submission: { ...input, expected_snapshot: 'snap' }
+		} }) })
+		fillDraft(h.view)
+		await h.view.saveCurrentEntry()
+		assert.equal(h.view.reviewOpen.value, false)
+		assert.equal(h.view.canConfirmPrepared.value, false)
+		assert.equal(h.saves.length, 0)
+	}
+})
+
+test('local storage failure keeps the form locked until the original operation can be recorded', async () => {
+	const storage = new Map()
+	const h = await viewHarness({ storage })
+	fillDraft(h.view)
+	storage.set = () => { throw Error('storage full') }
+	await h.view.saveCurrentEntry()
+	const id = h.view.operation.value.operation_id
+	assert.equal(h.view.fieldsLocked.value, true)
+	assert.equal(h.previews.length, 0)
+	delete storage.set
+	h.view.retryLocalStorage()
+	assert.equal(h.view.fieldsLocked.value, false)
+	await h.view.saveCurrentEntry()
+	assert.equal(h.view.operation.value.operation_id, id)
+	assert.equal(h.view.reviewOpen.value, true)
+	assert.equal(h.saves.length, 0)
+})
+
+test('late proof links cannot restore a removed image or change the selected file', async () => {
+	const lookup = deferred()
+	const h = await viewHarness({ resolveTemp: () => lookup.promise })
+	fillDraft(h.view)
+	const fileId = h.view.proofImages.value[0].fileId
+	const loading = h.view.loadDraftProofUrls()
+	h.view.proofImages.value = [{ fileId: 'cloud://replacement', draftKey: 'replacement' }]
+	lookup.resolve({ fileList: [{ fileID: fileId, tempFileURL: 'https://example.invalid/original' }] })
+	await loading
+	assert.equal(h.view.proofImages.value.length, 1)
+	assert.equal(h.view.proofImages.value[0].fileId, 'cloud://replacement')
+	assert.equal(h.view.proofImages.value[0].previewUrl, undefined)
 })

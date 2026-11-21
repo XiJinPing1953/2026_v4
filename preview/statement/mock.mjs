@@ -52,7 +52,6 @@ function cashierList(d){
  const size=Math.max(1,Math.min(Number(d.page_size)||20,100)),match=String(d.cursor||'').match(/^cashier:(\d+):r\d+$/),offset=match?Number(match[1]):0,batch=rows.slice(offset,offset+size),next=offset+batch.length
  return ok(batch.map(cashierPublicRow),{paging:{total:rows.length,pageSize:size,hasMore:next<rows.length,next_cursor:next<rows.length?`cashier:${next}:r${cashierRevision}`:null,snapshot:`cashier-r${cashierRevision}`,create_enabled:true}})
 }
-function cashierSummary(row){if(!row)return null;return {intake_id:row.intake_id,customer_id:row.customer_id,customer_name:row.customer_name,biz_date:row.biz_date,kind:row.kind,amount:row.amount,gas_amount:row.gas_amount,deposit_amount:row.deposit_amount,money_scale:row.money_scale,status:row.status}}
 function cashierPreview(d){
  const previous=cashierOperations.get(d.operation_id)
  if(previous?.result)return ok({committed:true,result:{...previous.result,idempotent:true}})
@@ -63,9 +62,9 @@ function cashierPreview(d){
  if(d.command!=='create'&&!found)return fail('登记不存在')
  if(found&&Number(found.row.version)!==Number(d.expected_version))return {code:409,msg:'本地模拟：版本已变化'}
  const scale=fixture(d.customer_id).customer.money_scale,submission={command:d.command,customer_id:d.customer_id,intake_id:d.intake_id||'',operation_id:d.operation_id,expected_version:Number(d.expected_version)||0,expected_snapshot:{revision:cashierRevision,intake_id:d.intake_id||'',version:Number(d.expected_version)||0},kind:d.kind,amount:Number(d.amount),gas_amount:Number(d.gas_amount),deposit_amount:Number(d.deposit_amount),purpose:d.purpose,biz_date:d.biz_date,payment_method:d.payment_method,proof_images:[...d.proof_images],note:d.note||'',reason:d.reason||''}
- const after=d.command==='void'?{...cashierSummary(found.row),status:'void'}:{...submission,customer_name:fixture(d.customer_id).customer.name,money_scale:scale,status:'posted'}
+ const after=d.command==='void'?{...cashierPublicRow(found.row),status:'void'}:{...submission,customer_name:fixture(d.customer_id).customer.name,money_scale:scale,status:'posted'}
  cashierOperations.set(d.operation_id,{submission:structuredClone(submission),result:null})
- return ok({submission,before:cashierSummary(found?.row),after,operation_id:d.operation_id})
+ return ok({submission,before:found ? structuredClone(found.row) : null,after,operation_id:d.operation_id})
 }
 function commitCashier(d,command){
  const operation=cashierOperations.get(d.operation_id)
