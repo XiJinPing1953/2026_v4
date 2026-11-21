@@ -215,3 +215,15 @@ test('declared database schema includes only an identical generated legacy copy'
  write(sourceFiles[1],'{"indexes":["unapproved"]}')
  assert.throws(()=>resolveReleaseScope(root,'cloud'),/生成副本与根源不一致/)
 })
+
+test('frontend-only H5 scope must declare its exact changed source and excludes cloud changes', t => {
+	const { root, write, git } = fixture(t)
+	const scope = { baseCommit: git('rev-parse', 'HEAD'), functions: [], databaseFiles: [], sourceFiles: ['src/accounting.js'] }
+	const product = { integrityScope: 'deployment', deploymentScope: scope }
+	write('config/release-products.json', JSON.stringify({ products: { web: product, cloud: product } }))
+	write('src/accounting.js', 'export const version = 2\n')
+	assert.deepEqual(resolveReleaseScope(root, 'web'), scope)
+	assert.throws(() => resolveReleaseScope(root, 'cloud'), /必须明确函数/)
+	write('uniCloud-alipay/cloudfunctions/crm-other/index.js', 'exports.main = () => 3\n')
+	assert.throws(() => resolveReleaseScope(root, 'web'), /清单外/)
+})

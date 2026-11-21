@@ -6,35 +6,16 @@
   },
   "products": {
     "web": {
-      "version": "2026.11.21-sale-location.1",
+      "version": "2026.11.21-cashier-entry.1",
       "output": "dist/build/web",
-      "acceptance": "销售详情逐瓶显示定位；办公室编辑保留原瓶坐标。",
+      "acceptance": "出纳登记紧凑录入、单次确认；复核正式页面小屏操作、金额精度与保存结果恢复。",
       "deploymentScope": {
-        "baseCommit": "caef890a1e5ab846ed3241eab546ce7e09091749",
+        "baseCommit": "c356927a47c2e2ce7069d3f5d52d82b69944559f",
         "sourceFiles": [
-          "src/components/domain/sale/SaleBottleLinesCard.vue",
-          "src/components/domain/sale/SaleDetailView.vue",
-          "src/components/domain/sale/SaleEditView.vue",
-          "src/services/models/sale.js",
-          "src/services/pda/location.js",
-          "src/services/sale.js"
+          "src/components/domain/customer/CashierReceiptIntakeView.vue"
         ],
-        "functions": [
-          "crm-sale"
-        ],
-        "databaseFiles": [],
-        "aclCanonicalRevisions": {
-          "crm-sale": {
-            "helper": {
-              "commit": "e162288e34345b0bf223a46d5c898c303feb16dd",
-              "sha256": "2b7c980403ffb09218bd751f43999e12e82d8e263e060bfa47c4266a70ce0edb"
-            },
-            "registry": {
-              "commit": "e162288e34345b0bf223a46d5c898c303feb16dd",
-              "sha256": "c5414274da0b0eab175341df8e9ecfa3c219e61860df64613aff1599dd7dd641"
-            }
-          }
-        }
+        "functions": [],
+        "databaseFiles": []
       },
       "integrityScope": "deployment"
     },
