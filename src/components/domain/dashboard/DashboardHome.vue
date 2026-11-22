@@ -107,7 +107,63 @@
 					</AppButton>
 				</view>
 
-				<view class="dashboard__workspace" :class="{ 'dashboard__workspace--finance': isFinanceRole }">
+				<view class="dashboard__workspace">
+					<view v-if="canViewTank" class="rail-card tank-card area-tank">
+						<view class="tank-card__head">
+							<text class="rail-title">储罐监控</text>
+							<text :class="['tank-status', tankCardState.statusClass]">{{ tankCardState.statusLabel }}</text>
+						</view>
+						<view class="tank-card__body">
+							<view class="tank-gauge">
+								<view class="tank-gauge__shell">
+									<view class="tank-gauge__fill" :style="{ height: tankCardState.fillHeight }"></view>
+									<text class="tank-gauge__percent">{{ tankCardState.percentText }}</text>
+								</view>
+								<view class="tank-gauge__legs">
+									<view></view>
+									<view></view>
+								</view>
+								<text class="tank-gauge__label">PLC 原始比例</text>
+							</view>
+							<view class="tank-metrics">
+								<view class="tank-kpi-strip">
+									<view class="tank-metric tank-metric--primary">
+										<text class="tank-metric__label">修正液位</text>
+										<text class="tank-metric__value">{{ tankLevelText }}</text>
+									</view>
+									<view class="tank-metric-pair">
+										<view class="tank-metric">
+											<text class="tank-metric__label">估算储罐重量</text>
+											<text class="tank-metric__value">{{ tankWeightText }}</text>
+										</view>
+										<view class="tank-metric">
+											<text class="tank-metric__label">储罐压力</text>
+											<text class="tank-metric__value">{{ tankCardState.pressureText }}</text>
+										</view>
+									</view>
+								</view>
+								<view class="tank-meta">
+									<text>{{ tankCardState.sampledAtText }}</text>
+									<text :class="{ 'tank-meta__warn': tankCardState.isStale || Boolean(tankIssue) }">{{ tankCardState.messageText }}</text>
+								</view>
+							</view>
+						</view>
+						<view v-if="tankIssue || tankCardState.isStale" class="tank-card__actions">
+							<AppButton size="sm" kind="outline" :disabled="quickLoading" @click="refreshQuickStatus({ telemetryOnly: true })">
+								重试采样
+							</AppButton>
+						</view>
+					</view>
+
+					<view v-if="canViewBoiler" class="workspace-section area-boiler">
+						<BoilerGasCard
+							:key="authRevision"
+							ref="boilerRef"
+							:activation="boilerActivation"
+							@ledger="go('/pages/boiler/ledger')"
+						/>
+					</view>
+
 					<view v-if="quickActions.length" class="workspace-section area-actions">
 						<view class="section-head">
 							<text class="section-head__title">高频工作入口</text>
@@ -131,157 +187,96 @@
 						</view>
 					</view>
 
-					<view v-if="hasKpiCards" class="workspace-section area-kpi">
-						<view class="kpi-row">
-							<AppStatCard
-								v-if="canViewAnomaly"
-								class="kpi-card"
-								label="异常监控"
-								:value="stats.anomaly"
-								hint="全站待处理"
-								icon="alert"
-								:delta="kpiDelta.anomaly"
-								:trend="kpiTrend.anomaly"
-								:clickable="true"
-								@click="go('/pages/bottle/anomaly')"
-							/>
-							<AppStatCard
-								v-if="canViewInspection"
-								class="kpi-card"
-								label="检验到期提醒"
-								:value="stats.inspectionDue"
-								:hint="inspectionDueHint"
-								icon="calendar"
-								:delta="kpiDelta.inspectionDue"
-								:clickable="true"
-								@click="goAllInspectionDue"
-							/>
-							<AppStatCard
-								v-if="canViewBottles"
-								class="kpi-card"
-								label="在户资产"
-								:value="stats.atCustomer"
-								hint="瓶"
-								icon="user"
-								:delta="kpiDelta.atCustomer"
-								:trend="kpiTrend.atCustomer"
-								:clickable="false"
-							/>
-							<AppStatCard
-								v-if="canViewBottles"
-								class="kpi-card"
-								label="在站库存"
-								:value="stats.inStation"
-								hint="瓶"
-								icon="bottle"
-								:delta="kpiDelta.inStation"
-								:trend="kpiTrend.inStation"
-								:clickable="false"
-							/>
-						</view>
-
-						<view v-if="canViewInspection" class="inspection-chips" aria-label="检验分项入口">
-							<text class="inspection-chips__label">检验分项（已过期或60天内到期）：</text>
-							<view
-								role="button"
-								tabindex="0"
-								class="inspection-chip"
-								@click="goInspectionDue('bottle')"
-								@keydown="onActivateKey($event, goInspectionDue, 'bottle')"
-							>
-								<text class="inspection-chip__name">瓶检</text>
-								<text class="inspection-chip__count">{{ formatInspectionDueCount(inspectionDue.bottle) }}</text>
+					<view
+						v-if="hasKpiCards || canViewAnomaly || canViewInspection"
+						class="workspace-overview-row"
+						:class="{ 'workspace-overview-row--single': !(hasKpiCards && (canViewAnomaly || canViewInspection)) }"
+					>
+						<view v-if="hasKpiCards" class="workspace-section area-kpi">
+							<view class="kpi-row">
+								<AppStatCard
+									v-if="canViewAnomaly"
+									class="kpi-card"
+									label="异常监控"
+									:value="stats.anomaly"
+									hint="全站待处理"
+									icon="alert"
+									:delta="kpiDelta.anomaly"
+									:trend="kpiTrend.anomaly"
+									:clickable="true"
+									@click="go('/pages/bottle/anomaly')"
+								/>
+								<AppStatCard
+									v-if="canViewInspection"
+									class="kpi-card"
+									label="检验到期提醒"
+									:value="stats.inspectionDue"
+									:hint="inspectionDueHint"
+									icon="calendar"
+									:delta="kpiDelta.inspectionDue"
+									:clickable="true"
+									@click="goAllInspectionDue"
+								/>
+								<AppStatCard
+									v-if="canViewBottles"
+									class="kpi-card"
+									label="在户资产"
+									:value="stats.atCustomer"
+									hint="瓶"
+									icon="user"
+									:delta="kpiDelta.atCustomer"
+									:trend="kpiTrend.atCustomer"
+									:clickable="false"
+								/>
+								<AppStatCard
+									v-if="canViewBottles"
+									class="kpi-card"
+									label="在站库存"
+									:value="stats.inStation"
+									hint="瓶"
+									icon="bottle"
+									:delta="kpiDelta.inStation"
+									:trend="kpiTrend.inStation"
+									:clickable="false"
+								/>
 							</view>
-							<view
-								role="button"
-								tabindex="0"
-								class="inspection-chip"
-								@click="goInspectionDue('gauge')"
-								@keydown="onActivateKey($event, goInspectionDue, 'gauge')"
-							>
-								<text class="inspection-chip__name">表检</text>
-								<text class="inspection-chip__count">{{ formatInspectionDueCount(inspectionDue.gauge) }}</text>
-							</view>
-							<view
-								role="button"
-								tabindex="0"
-								class="inspection-chip"
-								@click="goInspectionDue('valve')"
-								@keydown="onActivateKey($event, goInspectionDue, 'valve')"
-							>
-								<text class="inspection-chip__name">阀检</text>
-								<text class="inspection-chip__count">{{ formatInspectionDueCount(inspectionDue.valve) }}</text>
-							</view>
-						</view>
-					</view>
 
-					<view v-if="canViewBoiler" class="workspace-section area-boiler">
-						<BoilerGasCard
-							:key="authRevision"
-							ref="boilerRef"
-							:activation="boilerActivation"
-							@ledger="go('/pages/boiler/ledger')"
-						/>
-					</view>
-
-					<view v-if="showBrief" class="workspace-section area-brief">
-						<OperatingBrief
-							:key="authRevision"
-							ref="briefRef"
-							:can-view="canView"
-							@navigate="go"
-						/>
-					</view>
-
-					<view v-if="canViewTank || canViewAnomaly || canViewInspection" class="dashboard__rail area-rail">
-						<view v-if="canViewTank" class="rail-card tank-card">
-							<view class="tank-card__head">
-								<text class="rail-title">储罐监控</text>
-								<text :class="['tank-status', tankCardState.statusClass]">{{ tankCardState.statusLabel }}</text>
-							</view>
-							<view class="tank-card__body">
-								<view class="tank-gauge">
-									<view class="tank-gauge__shell">
-										<view class="tank-gauge__fill" :style="{ height: tankCardState.fillHeight }"></view>
-										<text class="tank-gauge__percent">{{ tankCardState.percentText }}</text>
-									</view>
-									<view class="tank-gauge__legs">
-										<view></view>
-										<view></view>
-									</view>
-									<text class="tank-gauge__label">PLC 原始比例</text>
+							<view v-if="canViewInspection" class="inspection-chips" aria-label="检验分项入口">
+								<text class="inspection-chips__label">检验分项（已过期或60天内到期）：</text>
+								<view
+									role="button"
+									tabindex="0"
+									class="inspection-chip"
+									@click="goInspectionDue('bottle')"
+									@keydown="onActivateKey($event, goInspectionDue, 'bottle')"
+								>
+									<text class="inspection-chip__name">瓶检</text>
+									<text class="inspection-chip__count">{{ formatInspectionDueCount(inspectionDue.bottle) }}</text>
 								</view>
-								<view class="tank-metrics">
-									<view class="tank-metric tank-metric--primary">
-										<text class="tank-metric__label">修正液位</text>
-										<text class="tank-metric__value">{{ tankLevelText }}</text>
-									</view>
-									<view class="tank-metric-pair">
-										<view class="tank-metric">
-											<text class="tank-metric__label">估算储罐重量</text>
-											<text class="tank-metric__value">{{ tankWeightText }}</text>
-										</view>
-										<view class="tank-metric">
-											<text class="tank-metric__label">储罐压力</text>
-											<text class="tank-metric__value">{{ tankCardState.pressureText }}</text>
-										</view>
-									</view>
-									<view class="tank-meta">
-										<text>{{ tankCardState.sampledAtText }}</text>
-										<text>{{ tankRawText }}</text>
-										<text>{{ tankCardState.filterBasisText }}</text>
-										<text :class="{ 'tank-meta__warn': tankCardState.isStale || Boolean(tankIssue) }">{{ tankCardState.messageText }}</text>
-									</view>
+								<view
+									role="button"
+									tabindex="0"
+									class="inspection-chip"
+									@click="goInspectionDue('gauge')"
+									@keydown="onActivateKey($event, goInspectionDue, 'gauge')"
+								>
+									<text class="inspection-chip__name">表检</text>
+									<text class="inspection-chip__count">{{ formatInspectionDueCount(inspectionDue.gauge) }}</text>
+								</view>
+								<view
+									role="button"
+									tabindex="0"
+									class="inspection-chip"
+									@click="goInspectionDue('valve')"
+									@keydown="onActivateKey($event, goInspectionDue, 'valve')"
+								>
+									<text class="inspection-chip__name">阀检</text>
+									<text class="inspection-chip__count">{{ formatInspectionDueCount(inspectionDue.valve) }}</text>
 								</view>
 							</view>
-							<view v-if="tankIssue || tankCardState.isStale" class="tank-card__actions">
-								<AppButton size="sm" kind="outline" :disabled="quickLoading" @click="refreshQuickStatus({ telemetryOnly: true })">
-									重试采样
-								</AppButton>
-							</view>
 						</view>
 
-						<view v-if="canViewAnomaly || canViewInspection" class="rail-card">
+						<view v-if="canViewAnomaly || canViewInspection" class="rail-card area-todo">
 							<text class="rail-title">今日待办</text>
 							<view class="todo-list">
 								<view
@@ -346,6 +341,15 @@
 								</view>
 							</view>
 						</view>
+					</view>
+
+					<view v-if="showBrief" class="workspace-section area-brief">
+						<OperatingBrief
+							:key="authRevision"
+							ref="briefRef"
+							:can-view="canView"
+							@navigate="go"
+						/>
 					</view>
 				</view>
 			</view>
@@ -450,7 +454,6 @@ const nowMs = ref(Date.now())
 const normalizedRole = computed(() =>
 	normalizeRoleTemplate(currentUser.value?.role_template || currentUser.value?.role || 'user')
 )
-const isFinanceRole = computed(() => normalizedRole.value === 'finance')
 
 const currentUsername = computed(() =>
 	String(currentUser.value?.nickname || currentUser.value?.username || '当前账号')
@@ -511,7 +514,6 @@ const tankCardState = computed(() =>
 )
 const tankLevelText = computed(() => formatTankValue(tankTelemetry.correctedLevelKpa, 'kPa'))
 const tankWeightText = computed(() => formatTankValue(tankTelemetry.estimatedWeightT, '吨', 3))
-const tankRawText = computed(() => tankCardState.value.rawText)
 
 function formatNumber(value) {
 	if (value == null || value === '') return '-'
@@ -1089,35 +1091,27 @@ function goInspectionDue(module) {
 }
 
 .dashboard__workspace {
-	display: grid;
-	grid-template-columns: minmax(0, 1fr) 296px;
-	grid-template-areas:
-		"actions rail"
-		"kpi rail"
-		"boiler rail"
-		"brief rail";
-	align-items: start;
+	display: flex;
+	flex-direction: column;
 	gap: 16px;
 	min-width: 0;
 }
 
-.dashboard__workspace--finance {
-	grid-template-areas:
-		"actions rail"
-		"brief rail"
-		"kpi rail"
-		"boiler rail";
+.workspace-overview-row {
+	display: grid;
+	grid-template-columns: minmax(0, 1fr) 300px;
+	gap: 16px;
+	align-items: start;
+	min-width: 0;
+}
+
+.workspace-overview-row--single {
+	grid-template-columns: minmax(0, 1fr);
 }
 
 .workspace-section {
 	min-width: 0;
 }
-
-.area-actions { grid-area: actions; }
-.area-kpi { grid-area: kpi; }
-.area-boiler { grid-area: boiler; }
-.area-brief { grid-area: brief; }
-.area-rail { grid-area: rail; }
 
 .section-head {
 	display: flex;
@@ -1386,6 +1380,7 @@ function goInspectionDue(module) {
 .tank-gauge__label {
 	font-size: 12px;
 	color: #64748b;
+	white-space: nowrap;
 }
 
 .tank-metrics {
@@ -1395,10 +1390,17 @@ function goInspectionDue(module) {
 	min-width: 0;
 }
 
+.tank-kpi-strip {
+	display: grid;
+	grid-template-columns: minmax(150px, 1.1fr) minmax(0, 2fr);
+	gap: 8px;
+	min-width: 0;
+}
+
 .tank-metric-pair {
 	display: grid;
 	grid-template-columns: repeat(2, minmax(0, 1fr));
-	gap: 6px;
+	gap: 8px;
 	min-width: 0;
 }
 
@@ -1438,8 +1440,9 @@ function goInspectionDue(module) {
 
 .tank-meta {
 	display: flex;
-	flex-direction: column;
-	gap: 4px;
+	flex-direction: row;
+	flex-wrap: wrap;
+	gap: 4px 16px;
 	font-size: 12px;
 	line-height: 1.45;
 	color: #64748b;
@@ -1516,30 +1519,8 @@ function goInspectionDue(module) {
 		padding: 16px;
 	}
 
-	.dashboard__workspace {
+	.workspace-overview-row {
 		grid-template-columns: minmax(0, 1fr);
-		grid-template-areas:
-			"actions"
-			"rail"
-			"kpi"
-			"boiler"
-			"brief";
-	}
-
-	.dashboard__workspace--finance {
-		grid-template-areas:
-			"actions"
-			"brief"
-			"rail"
-			"kpi"
-			"boiler";
-	}
-
-	.dashboard__rail {
-		position: static;
-		display: grid;
-		grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));
-		align-items: start;
 	}
 }
 
@@ -1601,7 +1582,7 @@ function goInspectionDue(module) {
 	}
 
 	.dashboard__topbar {
-		padding: 10px 12px;
+		padding: 8px 12px;
 		gap: 8px;
 	}
 
@@ -1624,14 +1605,8 @@ function goInspectionDue(module) {
 	}
 
 	.dashboard__workspace,
-	.dashboard__workspace--finance {
+	.workspace-overview-row {
 		gap: 10px;
-		grid-template-areas:
-			"actions"
-			"rail"
-			"kpi"
-			"boiler"
-			"brief";
 	}
 
 	.section-head {
@@ -1645,7 +1620,7 @@ function goInspectionDue(module) {
 
 	.quick-tile {
 		box-sizing: border-box;
-		min-height: 48px;
+		min-height: 46px;
 		padding: 7px 10px;
 		gap: 8px;
 	}
@@ -1657,11 +1632,6 @@ function goInspectionDue(module) {
 
 	.kpi-row {
 		grid-template-columns: repeat(2, minmax(0, 1fr));
-		gap: 10px;
-	}
-
-	.dashboard__rail {
-		grid-template-columns: 1fr;
 		gap: 10px;
 	}
 
@@ -1678,7 +1648,7 @@ function goInspectionDue(module) {
 
 	.tank-gauge__shell {
 		width: 68px;
-		height: 100px;
+		height: 92px;
 		border-width: 4px;
 	}
 
@@ -1688,6 +1658,16 @@ function goInspectionDue(module) {
 
 	.tank-gauge__legs view {
 		height: 10px;
+	}
+
+	.tank-kpi-strip {
+		grid-template-columns: 1fr;
+		gap: 6px;
+	}
+
+	.tank-meta {
+		flex-direction: column;
+		gap: 4px;
 	}
 
 	.tank-metric {

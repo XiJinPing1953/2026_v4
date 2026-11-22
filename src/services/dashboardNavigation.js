@@ -128,22 +128,14 @@ const QUICK_ACTION_DEFS = {
 		icon: 'search',
 		tone: 'bg-finance',
 		canUse: ({ canView }) => canView('/pages/accounting/reconciliation-center')
-	},
-	mobile_sale: {
-		key: 'mobile_sale',
-		label: '手机称重销售',
-		url: '/pages/pda/sale-create',
-		icon: 'plus',
-		tone: 'bg-sales',
-		canUse: ({ canView, canAction }) => canView('/pages/pda/sale-create') && canAction('/pages/pda/sale-create', 'create')
 	}
 }
 
 const ROLE_PRIORITY_KEYS = {
-	finance: ['receipt_intake', 'customer_statement', 'collection', 'report_summary', 'reconciliation_center', 'sale_create', 'filling_list', 'mobile_sale'],
-	superadmin: ['sale_create', 'filling_list', 'vehicle_dispatch', 'collection', 'receipt_intake', 'customer_statement', 'mobile_sale'],
-	admin: ['sale_create', 'filling_list', 'collection', 'receipt_intake', 'customer_statement', 'mobile_sale'],
-	user: ['sale_create', 'filling_list', 'customer_statement', 'receipt_intake', 'collection', 'mobile_sale']
+	finance: ['receipt_intake', 'customer_statement', 'collection', 'report_summary', 'reconciliation_center', 'sale_create', 'filling_list'],
+	superadmin: ['sale_create', 'filling_list', 'vehicle_dispatch', 'collection', 'receipt_intake', 'customer_statement'],
+	admin: ['sale_create', 'filling_list', 'collection', 'receipt_intake', 'customer_statement'],
+	user: ['sale_create', 'filling_list', 'customer_statement', 'receipt_intake', 'collection']
 }
 
 export function buildDashboardNavGroups({ canView = () => false } = {}) {

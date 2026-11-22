@@ -4,6 +4,7 @@ import inspectionTemplates from './inspection-templates.json'
 import { PAGE_REGISTRY } from '../../src/services/pageAclRegistry.js'
 import { phoneSaleFixture } from './sale.mjs'
 import { dashboardFixture } from './dashboard.mjs'
+import { handleBoilerCall } from './boiler.mjs'
 if (typeof window !== 'undefined') window.__crmMobilePreview = true
 const longName = '手机布局测试客户（长名称）新拓能源配送服务有限公司'
 const stamp = Date.UTC(2026,8,28)
@@ -67,6 +68,7 @@ export async function callCloud(name, options={}) {
  if(name==='crm-bottle-movement'&&action==='listV1') return ok([{...bottle,type:'out',source_type:'sale',net_weight:56}],{summary,paging:{total:1,page:1,hasMore:false}});
  if(name==='crm-bottle-anomaly'&&action==='typesV1') return ok([]);
  if(name==='crm-bottle-anomaly'&&action==='listV1') return ok([{...bottle,type:'consecutive_out',status:'open',reason:base.remark}],{summary,paging:{total:1,page:1,hasMore:false}});
+ if(name==='crm-gas-in'&&['boilerSummary','boilerMonth','boilerPreview','boilerCreate','boilerCorrect','boilerExchange','boilerReceipt'].includes(action)) return await handleBoilerCall(action, data);
  if(name==='crm-gas-in'&&action==='getCurrentInventoryV1') return ok({inventory:2000,current_inventory:2000,total_in:3000,total_out:1000});
  if(['crm-station-safety-export','crm-home-safety-export'].includes(name)) {
   if(action==='previewV1') return ok({record_count:1,photo_count:0,hazard_count:0,within_limit:true});

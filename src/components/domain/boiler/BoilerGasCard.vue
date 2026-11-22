@@ -2,15 +2,31 @@
 	<view class="boiler-card">
 		<view class="bar">
 			<view class="summary">
-				<text class="title">锅炉用气</text>
-				<text class="label">昨日用量{{ summary ? ' · ' + summary.yesterday.day : '' }}</text>
-				<text v-if="loading && !summary" class="label" role="status">正在读取…</text>
-				<text v-else-if="summary?.yesterday.amount != null" class="amount">
-					{{ volume(summary.yesterday.amount) }} m³
-				</text>
-				<text v-else class="label">{{ problem || summary?.yesterday.status || '等待抄表' }}</text>
-				<text v-if="summary?.today" class="badge" :class="todayRecorded ? 'badge--ok' : 'badge--pending'">
-					{{ todayRecorded ? '今日晨读已登记' : '今日晨读待登记' }}
+				<view class="summary__main">
+					<text class="title">锅炉用气</text>
+					<text v-if="loading && !summary" class="label" role="status">正在读取…</text>
+					<template v-else-if="summary">
+						<template v-if="summary.yesterday.amount != null">
+							<text class="label">昨日用量 · {{ summary.yesterday.day }}</text>
+							<text class="amount">{{ volume(summary.yesterday.amount) }} m³</text>
+						</template>
+						<template v-else-if="interval">
+							<text class="label">跨日区间合计 · {{ interval.start }} 至 {{ interval.end }}</text>
+							<text v-if="interval.amount != null" class="amount">{{ volume(interval.amount) }} m³</text>
+							<text v-else class="status-text">{{ interval.status || '待核' }}</text>
+						</template>
+						<template v-else>
+							<text class="label">昨日用量 · {{ summary.yesterday.day }}</text>
+							<text class="status-text">{{ summary.yesterday.status || '等待抄表' }}</text>
+						</template>
+					</template>
+					<text v-else class="label">{{ problem || '等待抄表' }}</text>
+					<text v-if="summary?.today" class="badge" :class="todayRecorded ? 'badge--ok' : 'badge--pending'">
+						{{ todayRecorded ? '今日晨读已登记' : '今日晨读待登记' }}
+					</text>
+				</view>
+				<text v-if="detailText" class="summary__detail">
+					{{ detailText }}
 				</text>
 				<text v-if="problem && summary" class="warn" role="alert">刷新失败（保留上次结果）：{{ problem }}</text>
 			</view>
@@ -45,6 +61,45 @@ const canCreate = computed(() => {
 	return canPageAction(boilerPath, 'create')
 })
 const todayRecorded = computed(() => Boolean(summary.value?.today && summary.value?.latest?.day === summary.value.today))
+const interval = computed(() => (summary.value?.yesterday?.amount == null ? summary.value?.interval || null : null))
+const isFirstReading = computed(() =>
+	Boolean(
+		summary.value &&
+		summary.value.yesterday?.amount == null &&
+		summary.value.yesterday?.start == null &&
+		summary.value.yesterday?.status === '尚无起始晨读' &&
+		todayRecorded.value &&
+		summary.value.latest
+	)
+)
+const isExchangePending = computed(() =>
+	Boolean(
+		summary.value?.yesterday?.start != null &&
+		summary.value.yesterday.end != null &&
+		summary.value.yesterday.amount == null &&
+		summary.value.yesterday.exchanges > 0
+	)
+)
+const detailText = computed(() => {
+	const s = summary.value
+	if (!s || s.yesterday?.amount != null) return ''
+	if (interval.value) {
+		const span = interval.value
+		const exchange = span.exchanges ? `期间换表 ${span.exchanges} 次。` : ''
+		return `缺少 ${s.yesterday.day} 晨读，单日用量无法拆分。${exchange}实抄 ${span.fromDay} ${volume(span.startValue)} m³ → ${span.toDay} ${volume(span.endValue)} m³。`
+	}
+	if (isExchangePending.value) {
+		return `实抄 ${s.yesterday.day} ${volume(s.yesterday.start)} m³ → ${s.today} ${volume(s.yesterday.end)} m³。请到台账补全旧表止数。`
+	}
+	if (isFirstReading.value) {
+		return `已录首笔晨读 ${s.latest.day} · ${volume(s.latest.value)} m³（下次晨读后生成用量）`
+	}
+	if (s.latest) {
+		const extra = todayRecorded.value ? ' · 单日无法拆分，可到台账查看跨日实抄区间' : ''
+		return `最近晨读 ${s.latest.day} · ${volume(s.latest.value)} m³${extra}`
+	}
+	return ''
+})
 let request = 0,
 	rollover,
 	lastStartedAt = 0,
@@ -126,14 +181,21 @@ defineExpose({ refresh, openReading })
 }
 .bar,
 .buttons,
-.summary {
+.summary__main {
 	display: flex;
 	flex-wrap: wrap;
 	align-items: center;
-	gap: 10px;
+	gap: 8px 10px;
 }
 .bar {
 	justify-content: space-between;
+}
+.summary {
+	display: flex;
+	flex-direction: column;
+	gap: 6px;
+	flex: 1 1 320px;
+	min-width: 0;
 }
 .title {
 	font-size: 16px;
@@ -148,6 +210,17 @@ defineExpose({ refresh, openReading })
 	font-weight: 650;
 	color: #164d55;
 	font-variant-numeric: tabular-nums;
+}
+.status-text {
+	font-size: 14px;
+	font-weight: 600;
+	color: #884508;
+}
+.summary__detail {
+	font-size: 12px;
+	line-height: 1.5;
+	color: #516173;
+	overflow-wrap: anywhere;
 }
 .badge {
 	font-size: 12px;
@@ -165,5 +238,23 @@ defineExpose({ refresh, openReading })
 .warn {
 	font-size: 12px;
 	color: #884508;
+}
+@media (max-width: 768px) {
+	.boiler-card {
+		padding: 12px 14px;
+	}
+	.bar {
+		flex-direction: column;
+		align-items: stretch;
+		gap: 10px;
+	}
+	.summary {
+		width: 100%;
+		flex: none;
+	}
+	.buttons {
+		width: 100%;
+		justify-content: flex-start;
+	}
 }
 </style>

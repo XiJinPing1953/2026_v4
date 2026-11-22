@@ -1,7 +1,7 @@
 # 当前状态
 更新时间：2026-11-03。工程契约见[RULES](docs/RULES.md)，按需选择[领域](state/INDEX.md)。本页只维护当前任务、生产版本和继续条件。
 ## 当前任务
-- 2026-11-22 工作台修复候选在 `codex/workbench-fixes-1122`，基于正式 H5 源码 `1c37822`。手机首屏含现场操作与储罐液位，检验下钻按瓶去重，云端按业务域鉴权。[工作台回归](scripts/workbenchFixes.test.cjs)和[账号切换回归](scripts/dashboardHomeSession.test.cjs)已验证。仍待发布范围整合及现场验收。
+- 2026-11-22 工作台修复候选在 `codex/workbench-fixes-1122`，基于正式 H5 源码 `1c37822`。首页依次展示储罐监控、锅炉抄表、高频工作入口。跨日晨读显示可确认的区间用量，缺读日不分摊；手机称重销售保留在 PDA。检验下钻按瓶去重，云端按业务域鉴权。见[工作台回归](scripts/workbenchFixes.test.cjs)、[锅炉台账回归](scripts/boilerGasLedger.test.cjs)和[账号切换回归](scripts/dashboardHomeSession.test.cjs)。候选尚待发布与现场验收。
 - 2026-11-02 网页销售防重/恢复修复已发布：H5 `1793590218813-b2ea947f`、crm-sale、4个schema和10个索引；316项测试、20云文件/双域各217资源及定时续办回读通过。固定操作号同事务回执，已保存后的故障后台续办；历史账务未改，旧网页须刷新。见[核查与发布](state/handoffs/2026-11-02-sale-save-errors.md)。
 - 2026-11-03 地秤：测试 PDA 资源 **1.0.65（166），原生 1.0.63**。用户确认热更新并能从首页打开独立“秤台校准”；通用更新入口已恢复至原 1.0.60 并回读一致。134 项回放通过；真实秤台加卸载及标定待验。见[1.0.65 交付](state/handoffs/2026-11-03-pda-scale-calibration.md)。 上版现场记录：测试 PDA **资源 1.0.64（165），原生 1.0.63**。用户确认热更新后重启显示新版，通用 WGT 指针已回读恢复 1.0.60。支持先放后扫、1.5 秒判稳和本瓶临时置零，342 项相关回归通过，按用户安排实物验收待续。1.0.63 三瓶河北上传已由用户逐瓶核实。见[1.0.64 发布与验收](state/handoffs/2026-11-02-floor-filling-064.md)、[标定与长测](state/handoffs/2026-11-02-floor-calibration-endurance.md)。
 - 2026-11-01 河北气瓶：1013档更新、853条后台映射，82条暂不新增。稳定性3项反例已修复并发布PDA **1.0.57（158）**及河北函数：577项回归通过，云文件/WGT/更新指针回读一致，定时任务已运行；当日温度未填，无测试充装，真机安装与首笔实际提交待验收，附加索引部署仍未核实。见[修复与发布](state/handoffs/2026-11-01-hebei-stability-fix.md)、[核查](state/handoffs/2026-11-01-pda-stability-audit.md)、[原对接](state/handoffs/2026-11-01-hebei-filling-bridge.md)、[档案](state/handoffs/2026-11-01-hebei-cylinder-archives.md)。

@@ -59,9 +59,27 @@ function service(db, now = Date.now) {
 		const prior =
 			!yesterday && current ? await nearest({ kind: 'reading', _id: cmd.lt(current._id) }, 'desc') : null
 		const firstDay = current && !yesterday && !prior ? today : latest ? day : null
+		let interval = null
+		if (!yesterday && current && prior) {
+			const spanRows = await range(prior._id, current._id)
+			const spanExchanges = spanRows.filter((r) => r.kind === 'exchange')
+			const amount = M.usage(prior, current, spanExchanges)
+			interval = {
+				start: prior.day,
+				end: day,
+				fromDay: prior.day,
+				toDay: current.day,
+				startValue: prior.value,
+				endValue: current.value,
+				amount,
+				exchanges: spanExchanges.length,
+				status: amount == null ? '换表缺旧表止数，待核' : ''
+			}
+		}
 		return {
 			today,
 			latest,
+			interval,
 			yesterday: M.daily(
 				day,
 				yesterday,

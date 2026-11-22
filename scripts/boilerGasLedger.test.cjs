@@ -189,3 +189,137 @@ test('真实云函数入口按角色和页面操作分别授权', async () => {
 		global.uniCloud = previous
 	}
 })
+test('固定周一(2026-11-23)跨日实抄区间、真零、相邻两日、首抄、周一未录与换表待核均与预览适配一致', async () => {
+	const { pathToFileURL } = require('node:url')
+	const { createBoilerPreviewSession } = await import(
+		pathToFileURL(require.resolve('../preview/mobile/boilerServer.mjs')).href
+	)
+	const runCase = async (buildFn) => {
+		const f = fixture('2026-11-23')
+		await buildFn(f)
+		return {
+			summary: await f.call('boilerSummary'),
+			month: await f.call('boilerMonth', { month: '2026-11' })
+		}
+	}
+
+	// 1. 周六与周一不同数、周日缺读
+	const diff = await runCase(async (f) => {
+		await f.read('2026-11-21', '1250.4')
+		await f.read('2026-11-23', '1286.9')
+	})
+	assert.equal(diff.summary.yesterday.day, '2026-11-22')
+	assert.equal(diff.summary.yesterday.amount, null)
+	assert.equal(diff.summary.yesterday.status, '缺少 2026-11-22 晨读')
+	assert.deepEqual(diff.summary.interval, {
+		start: '2026-11-21',
+		end: '2026-11-22',
+		fromDay: '2026-11-21',
+		toDay: '2026-11-23',
+		startValue: 12504000,
+		endValue: 12869000,
+		amount: 365000,
+		exchanges: 0,
+		status: ''
+	})
+	assert.equal(diff.month.known, 365000)
+
+	// 2. 周六与周一同数、周日缺读（真实零，不能当未录或均值）
+	const same = await runCase(async (f) => {
+		await f.read('2026-11-21', '1250.4')
+		await f.read('2026-11-23', '1250.4')
+	})
+	assert.equal(same.summary.yesterday.amount, null)
+	assert.equal(same.summary.interval.amount, 0)
+	assert.equal(same.summary.interval.start, '2026-11-21')
+	assert.equal(same.summary.interval.end, '2026-11-22')
+	assert.equal(same.month.known, 0)
+	assert.equal(same.month.knownIntervals, 1)
+
+	// 3. 相邻两日
+	const adjacent = await runCase(async (f) => {
+		await f.read('2026-11-22', '1262.1')
+		await f.read('2026-11-23', '1286.9')
+	})
+	assert.equal(adjacent.summary.yesterday.amount, 248000)
+	assert.equal(adjacent.summary.interval, null)
+
+	// 4. 真首次晨读
+	const firstRead = await runCase(async (f) => {
+		await f.read('2026-11-23', '1250.4')
+	})
+	assert.equal(firstRead.summary.yesterday.amount, null)
+	assert.equal(firstRead.summary.yesterday.status, '尚无起始晨读')
+	assert.equal(firstRead.summary.interval, null)
+
+	// 5. 周一未录（最近仅周六）
+	const mondayMissing = await runCase(async (f) => {
+		await f.read('2026-11-21', '1250.4')
+	})
+	assert.equal(mondayMissing.summary.yesterday.amount, null)
+	assert.equal(mondayMissing.summary.yesterday.status, '缺少 2026-11-22、2026-11-23 晨读')
+	assert.equal(mondayMissing.summary.interval, null)
+
+	// 6. 昨日今日均抄表但换表缺旧表止数（待核）
+	const exchangePending = await runCase(async (f) => {
+		await f.read('2026-11-22', '1250.6')
+		await f.call('boilerExchange', {
+			day: '2026-11-22',
+			time: '14:00',
+			side: 'after',
+			value: '0',
+			closing: '',
+			reason: '换表待补止数',
+			operationId: randomUUID()
+		})
+		await f.read('2026-11-23', '11.5')
+	})
+	assert.equal(exchangePending.summary.yesterday.amount, null)
+	assert.equal(exchangePending.summary.yesterday.status, '换表缺旧表止数，待核')
+	assert.equal(exchangePending.summary.yesterday.exchanges, 1)
+	assert.equal(exchangePending.summary.yesterday.start, 12506000)
+	assert.equal(exchangePending.summary.yesterday.end, 115000)
+	assert.equal(exchangePending.summary.interval, null)
+
+	// 7. 跨日区间含换表缺旧表止数
+	const spanPending = await runCase(async (f) => {
+		await f.read('2026-11-21', '1250.4')
+		await f.call('boilerExchange', {
+			day: '2026-11-22',
+			time: '14:00',
+			side: 'after',
+			value: '0',
+			closing: '',
+			reason: '周日换表待补止数',
+			operationId: randomUUID()
+		})
+		await f.read('2026-11-23', '11.5')
+	})
+	assert.equal(spanPending.summary.yesterday.amount, null)
+	assert.equal(spanPending.summary.interval.amount, null)
+	assert.equal(spanPending.summary.interval.status, '换表缺旧表止数，待核')
+
+	// 8. 验证本地预览 Vite 中间件适配器直接复用真实 boilerService 输出且数值一致
+	const expectedMap = {
+		'weekend-diff': diff,
+		'weekend-same': same,
+		adjacent,
+		'first-reading': firstRead,
+		'monday-missing': mondayMissing,
+		'exchange-pending': exchangePending
+	}
+	for (const [scenario, expected] of Object.entries(expectedMap)) {
+		const session = createBoilerPreviewSession(scenario)
+		const sumRes = await session.call('boilerSummary')
+		const monRes = await session.call('boilerMonth', { month: '2026-11' })
+		assert.equal(sumRes.code, 0, scenario)
+		assert.equal(monRes.code, 0, scenario)
+		assert.equal(sumRes.data.today, expected.summary.today, scenario)
+		assert.deepEqual(sumRes.data.yesterday, expected.summary.yesterday, scenario)
+		assert.deepEqual(sumRes.data.interval, expected.summary.interval, scenario)
+		assert.equal(sumRes.data.latest?.day, expected.summary.latest?.day, scenario)
+		assert.equal(sumRes.data.latest?.value, expected.summary.latest?.value, scenario)
+		assert.equal(monRes.data.known, expected.month.known, scenario)
+		assert.equal(monRes.data.knownIntervals, expected.month.knownIntervals, scenario)
+	}
+})

@@ -521,18 +521,29 @@ test('dashboard navigation removes empty finance group for normal users, orders 
 	const userActions = navMod.buildRoleQuickActions({ role: 'user', ...makeAclFns('user') })
 	assert.equal(userActions[0].url, '/pages/sale/edit')
 	assert.equal(userActions[1].url, '/pages/filling/list')
+	for (const role of ['user', 'finance', 'admin', 'superadmin', 'pda_operator']) {
+		const actions = navMod.buildRoleQuickActions({ role, canView: () => true, canAction: () => true })
+		assert.ok(!actions.some(({ url, label }) => url === '/pages/pda/sale-create' || label === '手机称重销售'), role)
+	}
 
 	// DashboardHome 结构、单一储罐卡、键盘无障碍与响应式检查
 	const dashboardSrc = readRepoFile('src/components/domain/dashboard/DashboardHome.vue')
 	const templateSection = dashboardSrc.slice(0, dashboardSrc.indexOf('<script setup>'))
 	assert.ok(!dashboardSrc.includes('LPG'), 'inaccurate LPG subtitle must be removed')
+	assert.ok(!dashboardSrc.includes('workspace-top-row'), 'tank and boiler must stack vertically at all widths')
+	assert.doesNotMatch(dashboardSrc, /tankRawText|filterBasisText|PLC原值|EMA30/)
 	assert.ok(!templateSection.includes('tank-card--main'), 'duplicate tank-card--main must be removed')
 	assert.ok(!templateSection.includes('title="财务核算"'), 'duplicate bottom 财务核算 grid must be removed')
 	assert.ok(!templateSection.includes('title="业务管理"'), 'duplicate bottom 业务管理 grid must be removed')
 	assert.ok(templateSection.indexOf('area-actions') < templateSection.indexOf('<OperatingBrief'), 'role quick actions must sit above long OperatingBrief')
 	assert.ok(templateSection.indexOf('<BoilerGasCard') < templateSection.indexOf('<OperatingBrief'), 'boiler card must sit in upper fold above long OperatingBrief')
+	const topSections = ['储罐监控', '<BoilerGasCard', '高频工作入口', 'area-kpi', '今日待办']
+	const indices = topSections.map((section) => templateSection.indexOf(section))
+	assert.ok(indices.every((index, i) => index >= 0 && (i === 0 || index > indices[i - 1])), 'dashboard sections follow the field workflow')
 	assert.ok(templateSection.indexOf('修正液位') < templateSection.indexOf('估算储罐重量'), 'corrected liquid level must precede tank weight')
 	assert.ok(templateSection.indexOf('修正液位') < templateSection.indexOf('储罐压力'), 'corrected liquid level must precede tank pressure')
+	assert.match(readRepoFile('src/components/domain/pda/PdaHomeView.vue'), /\/pages\/pda\/sale-create/)
+	assert.match(readRepoFile('src/components/domain/pda/PdaSaleCreateView.vue'), /手机称重销售/)
 	assert.match(templateSection, /:aria-hidden="drawerHidden \? 'true' : undefined"/)
 	assert.match(templateSection, /:inert="drawerHidden \|\| undefined"/)
 	assert.match(templateSection, /:tabindex="drawerHidden \? -1 : 0"/)
@@ -542,13 +553,11 @@ test('dashboard navigation removes empty finance group for normal users, orders 
 	assert.match(dashboardSrc, /aria-expanded="navDrawerOpen"/)
 	assert.match(dashboardSrc, /event\?\.key === 'Escape'/)
 
-	// 1280px 及以下不应再隐藏 dashboard__rail；1024px 收起抽屉需隐藏不可聚焦；768px 下 rail 位于 actions 后
+	// 窄屏保留现场内容；收起抽屉时其导航项不可聚焦。
 	const under1280 = dashboardSrc.slice(dashboardSrc.indexOf('@media (max-width: 1280px)'))
 	assert.ok(!/\.dashboard__rail\s*\{[^}]*display:\s*none/.test(under1280))
 	const under1024 = dashboardSrc.slice(dashboardSrc.indexOf('@media (max-width: 1024px)'))
 	assert.match(under1024, /\.dashboard__sidebar[\s\S]*visibility:\s*hidden[\s\S]*pointer-events:\s*none/)
-	const under768 = dashboardSrc.slice(dashboardSrc.indexOf('@media (max-width: 768px)'))
-	assert.match(under768, /grid-template-areas:\s*"actions"\s*"rail"/)
 
 	// AppPage / AppButton / AppStatCard / AppBottleQueryFloat 键盘与门控验证
 	const appPageSrc = readRepoFile('src/components/base/AppPage.vue')
@@ -651,4 +660,101 @@ test('crm-dashboard fails closed when hasPagePermission ACL dependency is missin
 		)
 		assert.deepEqual(reads, [])
 	}
+})
+
+test('BoilerGasCard distinguishes weekend spans, true zero, first reading, monday missing and exchange pending without false first-reading hints', async () => {
+	const boilerSrc = readRepoFile('src/components/domain/boiler/BoilerGasCard.vue')
+	const scriptMatch = boilerSrc.match(/<script setup>([\s\S]*?)<\/script>/)
+	assert.ok(scriptMatch)
+	const script = scriptMatch[1].replace(/^import .*\n/gm, '')
+	let currentSummary = null
+	let mountedFn = null
+	let unmountFn = null
+	const volumeFn = (units) => (units == null ? '—' : (units / 10000).toLocaleString('zh-CN', { maximumFractionDigits: 4 }))
+	const sandbox = {
+		ref: vue.ref,
+		computed: vue.computed,
+		watch: vue.watch,
+		onMounted: (fn) => { mountedFn = fn },
+		onBeforeUnmount: (fn) => { unmountFn = fn },
+		defineProps: () => ({ activation: 0 }),
+		defineEmits: () => () => {},
+		defineExpose: () => {},
+		onAuthChange: () => () => {},
+		boilerCall: async () => currentSummary,
+		boilerPath: '/pages/boiler/ledger',
+		pendingOperation: () => false,
+		volume: volumeFn,
+		friendlyDashboardError: () => '失败',
+		canPageAction: () => true,
+		uni: { showToast: () => {} },
+		setTimeout: () => 1,
+		clearTimeout: () => {},
+		Date
+	}
+	vm.runInNewContext(
+		`${script}\nthis.__out = { summary, interval, todayRecorded, isFirstReading, isExchangePending, detailText, refresh };`,
+		sandbox
+	)
+
+	// 周六+周一跨日区间
+	currentSummary = {
+		today: '2026-11-23',
+		latest: { day: '2026-11-23', value: 12869000 },
+		interval: { start: '2026-11-21', end: '2026-11-22', fromDay: '2026-11-21', toDay: '2026-11-23', startValue: 12504000, endValue: 12869000, amount: 365000, exchanges: 0, status: '' },
+		yesterday: { day: '2026-11-22', start: null, end: 12869000, amount: null, status: '缺少 2026-11-22 晨读', exchanges: 0 }
+	}
+	await mountedFn()
+	await new Promise((resolve) => setImmediate(resolve))
+	assert.equal(sandbox.__out.interval.value.amount, 365000)
+	assert.equal(sandbox.__out.isFirstReading.value, false)
+	assert.match(sandbox.__out.detailText.value, /缺少 2026-11-22 晨读，单日用量无法拆分/)
+
+	// 换表缺旧表止数（待核），即使未返回 interval 也绝不能误判为首次晨读
+	currentSummary = {
+		today: '2026-11-23',
+		latest: { day: '2026-11-23', value: 115000 },
+		yesterday: { day: '2026-11-22', start: 12506000, end: 115000, amount: null, status: '换表缺旧表止数，待核', exchanges: 1 }
+	}
+	await sandbox.__out.refresh({ force: true })
+	assert.equal(sandbox.__out.isExchangePending.value, true)
+	assert.equal(sandbox.__out.isFirstReading.value, false)
+	assert.doesNotMatch(sandbox.__out.detailText.value, /已录首笔/)
+	assert.match(sandbox.__out.detailText.value, /2026-11-22 1,250\.6 m³ → 2026-11-23 11\.5 m³/)
+	assert.match(sandbox.__out.detailText.value, /补全旧表止数/)
+
+	// 旧版未返回 interval 但周日缺读（周六+周一已读）：同样不得误判已录首笔
+	currentSummary = {
+		today: '2026-11-23',
+		latest: { day: '2026-11-23', value: 12869000 },
+		yesterday: { day: '2026-11-22', start: null, end: 12869000, amount: null, status: '缺少 2026-11-22 晨读', exchanges: 0 }
+	}
+	await sandbox.__out.refresh({ force: true })
+	assert.equal(sandbox.__out.isFirstReading.value, false)
+	assert.doesNotMatch(sandbox.__out.detailText.value, /已录首笔/)
+	assert.match(sandbox.__out.detailText.value, /单日无法拆分/)
+
+	// 真首次晨读
+	currentSummary = {
+		today: '2026-11-23',
+		latest: { day: '2026-11-23', value: 12504000 },
+		interval: null,
+		yesterday: { day: '2026-11-22', start: null, end: 12504000, amount: null, status: '尚无起始晨读', exchanges: 0 }
+	}
+	await sandbox.__out.refresh({ force: true })
+	assert.equal(sandbox.__out.isFirstReading.value, true)
+	assert.match(sandbox.__out.detailText.value, /已录首笔晨读 2026-11-23/)
+
+	// 周一未录
+	currentSummary = {
+		today: '2026-11-23',
+		latest: { day: '2026-11-21', value: 12504000 },
+		interval: null,
+		yesterday: { day: '2026-11-22', start: null, end: null, amount: null, status: '缺少 2026-11-22、2026-11-23 晨读', exchanges: 0 }
+	}
+	await sandbox.__out.refresh({ force: true })
+	assert.equal(sandbox.__out.todayRecorded.value, false)
+	assert.equal(sandbox.__out.isFirstReading.value, false)
+	assert.match(sandbox.__out.detailText.value, /最近晨读 2026-11-21/)
+	unmountFn()
 })
