@@ -36,6 +36,24 @@ test('东八区、负值、未来日期、小数精度及首抄/真实零', asyn
 	await f.read('2026-11-20', '1250.0001')
 	assert.equal((await f.call('boilerSummary')).yesterday.amount, 0)
 })
+test('长累计表数从录入预览到台账保留全部位数，跨整数进位和末位小数仍可计量', async () => {
+	for (const [start, end, difference] of [
+		['346103446.5', '346103483.0', 365000],
+		['346109999.9', '346110000.1', 2000],
+		['9999999999.9998', '9999999999.9999', 1]
+	]) {
+		const f = fixture('2026-11-23')
+		await f.read('2026-11-22', start)
+		const preview = await f.call('boilerPreview', { kind: 'reading', day: '2026-11-23', value: end })
+		assert.equal(preview.interval.amount, difference)
+		await f.read('2026-11-23', end)
+		const { yesterday } = await f.call('boilerSummary')
+		assert.equal(yesterday.amount, difference)
+		const month = await f.call('boilerMonth')
+		assert.equal(month.known, difference)
+		assert.deepEqual(month.records.map(r => r.value), [meter.units(end), meter.units(start)])
+	}
+})
 test('换表分段与缺止数恢复，缺旧表止数可事后补正', async () => {
 	for (const closing of ['1258.4', '']) {
 		const f = fixture('2026-11-22')

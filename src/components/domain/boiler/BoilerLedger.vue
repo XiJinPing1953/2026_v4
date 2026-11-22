@@ -48,9 +48,11 @@
 				<text v-if="!report.days.length" class="muted">本月暂无可统计的用气日。</text>
 				<view v-for="day in report.days" :key="day.day" class="line">
 					<text>{{ day.day }}</text>
-					<text class="muted">
-						起 {{ volume(day.start) }} · 止 {{ volume(day.end) }}{{ day.exchanges ? ' · 含换表' : '' }}
-					</text>
+					<view class="readings muted">
+						<text class="reading-number">起 {{ volume(day.start) }}{{ day.start == null ? '' : ' m³' }}</text>
+						<text class="reading-number">止 {{ volume(day.end) }}{{ day.end == null ? '' : ' m³' }}</text>
+						<text v-if="day.exchanges">含换表</text>
+					</view>
 					<text :class="day.amount == null ? 'pending' : 'measure'">
 						{{ day.status || volume(day.amount) + ' m³' }}
 					</text>
@@ -66,10 +68,10 @@
 							}}{{ r.reason ? ' · ' + r.reason : '' }}
 						</text>
 					</view>
-					<text>
-						{{ r.kind === 'exchange' ? '旧 ' + volume(r.closing) + ' → 新 ' : ''
-						}}{{ volume(r.value) }} m³
-					</text>
+					<view class="readings">
+						<text v-if="r.kind === 'exchange'" class="reading-number">旧 {{ volume(r.closing) }} m³</text>
+						<text class="reading-number">{{ r.kind === 'exchange' ? '新 ' : '' }}{{ volume(r.value) }} m³</text>
+					</view>
 					<AppButton v-if="canUpdate" size="sm" kind="outline" @click="edit(r.kind, r)">更正</AppButton>
 				</view>
 			</AppSection>
@@ -180,7 +182,7 @@ function saved() {
 }
 .line {
 	display: grid;
-	grid-template-columns: minmax(100px, 1fr) minmax(100px, 1fr) minmax(100px, 1fr);
+	grid-template-columns: minmax(100px, 1fr) minmax(190px, 1.5fr) minmax(100px, 1fr);
 	padding: 10px 0;
 	border-bottom: 1px solid var(--crm-border-weak);
 	font-size: 15px;
@@ -196,6 +198,16 @@ function saved() {
 }
 .block {
 	display: block;
+}
+.readings {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 2px 12px;
+	align-items: baseline;
+}
+.reading-number {
+	white-space: nowrap;
+	font-variant-numeric: tabular-nums;
 }
 @media (max-width: 580px) {
 	.line {

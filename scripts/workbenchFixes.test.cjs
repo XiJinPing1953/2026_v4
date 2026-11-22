@@ -693,68 +693,182 @@ test('BoilerGasCard distinguishes weekend spans, true zero, first reading, monda
 		Date
 	}
 	vm.runInNewContext(
-		`${script}\nthis.__out = { summary, interval, todayRecorded, isFirstReading, isExchangePending, detailText, refresh };`,
+		`${script}\nthis.__out = { summary, interval, todayRecorded, isFirstReading, isExchangePending, noteText, readingRows, canToggleReadings, readingsExpanded, showReadingRows, toggleReadings, onToggleKey, refresh };`,
 		sandbox
 	)
+	const cloneRows = () => JSON.parse(JSON.stringify(sandbox.__out.readingRows.value))
 
-	// 周六+周一跨日区间
+	// 周六+周一跨日区间（9 位累计示数差 36.5 m³）
 	currentSummary = {
 		today: '2026-11-23',
-		latest: { day: '2026-11-23', value: 12869000 },
-		interval: { start: '2026-11-21', end: '2026-11-22', fromDay: '2026-11-21', toDay: '2026-11-23', startValue: 12504000, endValue: 12869000, amount: 365000, exchanges: 0, status: '' },
-		yesterday: { day: '2026-11-22', start: null, end: 12869000, amount: null, status: '缺少 2026-11-22 晨读', exchanges: 0 }
+		latest: { day: '2026-11-23', value: 3461034830000 },
+		interval: {
+			start: '2026-11-21',
+			end: '2026-11-22',
+			fromDay: '2026-11-21',
+			toDay: '2026-11-23',
+			startValue: 3461034465000,
+			endValue: 3461034830000,
+			amount: 365000,
+			exchanges: 0,
+			status: ''
+		},
+		yesterday: { day: '2026-11-22', start: null, end: 3461034830000, amount: null, status: '缺少 2026-11-22 晨读', exchanges: 0 }
 	}
 	await mountedFn()
 	await new Promise((resolve) => setImmediate(resolve))
 	assert.equal(sandbox.__out.interval.value.amount, 365000)
 	assert.equal(sandbox.__out.isFirstReading.value, false)
-	assert.match(sandbox.__out.detailText.value, /缺少 2026-11-22 晨读，单日用量无法拆分/)
+	assert.equal(sandbox.__out.canToggleReadings.value, false)
+	assert.equal(sandbox.__out.showReadingRows.value, true)
+	assert.match(sandbox.__out.noteText.value, /缺少 2026-11-22 晨读，单日用量无法拆分/)
+	assert.deepEqual(cloneRows(), [
+		{ key: 'start', label: '起始表数', day: '2026-11-21', valueText: '346,103,446.5 m³' },
+		{ key: 'end', label: '最新表数', day: '2026-11-23', valueText: '346,103,483 m³' }
+	])
+
+	// 周六+周一跨日同数（真实零 0 m³）
+	currentSummary = {
+		today: '2026-11-23',
+		latest: { day: '2026-11-23', value: 3461034465000 },
+		interval: {
+			start: '2026-11-21',
+			end: '2026-11-22',
+			fromDay: '2026-11-21',
+			toDay: '2026-11-23',
+			startValue: 3461034465000,
+			endValue: 3461034465000,
+			amount: 0,
+			exchanges: 0,
+			status: ''
+		},
+		yesterday: { day: '2026-11-22', start: null, end: 3461034465000, amount: null, status: '缺少 2026-11-22 晨读', exchanges: 0 }
+	}
+	await sandbox.__out.refresh({ force: true })
+	assert.equal(sandbox.__out.interval.value.amount, 0)
+	assert.equal(sandbox.__out.showReadingRows.value, true)
+	assert.deepEqual(cloneRows(), [
+		{ key: 'start', label: '起始表数', day: '2026-11-21', valueText: '346,103,446.5 m³' },
+		{ key: 'end', label: '最新表数', day: '2026-11-23', valueText: '346,103,446.5 m³' }
+	])
+
+	// 正常相邻两日（突出昨日用量 36.5 m³，9 位实抄表数默认可展开且保留完整精度）
+	currentSummary = {
+		today: '2026-11-23',
+		latest: { day: '2026-11-23', value: 3461034830000 },
+		interval: null,
+		yesterday: { day: '2026-11-22', start: 3461034465000, end: 3461034830000, amount: 365000, status: '', exchanges: 0 }
+	}
+	await sandbox.__out.refresh({ force: true })
+	assert.equal(sandbox.__out.interval.value, null)
+	assert.equal(sandbox.__out.noteText.value, '')
+	assert.equal(sandbox.__out.canToggleReadings.value, true)
+	assert.equal(sandbox.__out.showReadingRows.value, false)
+	sandbox.__out.toggleReadings()
+	assert.equal(sandbox.__out.showReadingRows.value, true)
+	assert.deepEqual(cloneRows(), [
+		{ key: 'start', label: '起始表数', day: '2026-11-22', valueText: '346,103,446.5 m³' },
+		{ key: 'end', label: '最新表数', day: '2026-11-23', valueText: '346,103,483 m³' }
+	])
+	sandbox.__out.onToggleKey({ key: 'Enter', preventDefault: () => {} })
+	assert.equal(sandbox.__out.showReadingRows.value, false)
+
+	// 跨日区间中途换表缺旧表止数（待核）
+	currentSummary = {
+		today: '2026-11-23',
+		latest: { day: '2026-11-23', value: 115000 },
+		interval: {
+			start: '2026-11-21',
+			end: '2026-11-22',
+			fromDay: '2026-11-21',
+			toDay: '2026-11-23',
+			startValue: 3461034465000,
+			endValue: 115000,
+			amount: null,
+			exchanges: 1,
+			status: '换表缺旧表止数，待核'
+		},
+		yesterday: { day: '2026-11-22', start: null, end: 115000, amount: null, status: '缺少 2026-11-22 晨读', exchanges: 1 }
+	}
+	await sandbox.__out.refresh({ force: true })
+	assert.equal(sandbox.__out.interval.value.amount, null)
+	assert.equal(sandbox.__out.showReadingRows.value, true)
+	assert.match(sandbox.__out.noteText.value, /期间换表 1 次。请到台账补全旧表止数。/)
+	assert.deepEqual(cloneRows(), [
+		{ key: 'start', label: '起始表数', day: '2026-11-21', valueText: '346,103,446.5 m³' },
+		{ key: 'end', label: '最新表数', day: '2026-11-23', valueText: '11.5 m³' }
+	])
 
 	// 换表缺旧表止数（待核），即使未返回 interval 也绝不能误判为首次晨读
 	currentSummary = {
 		today: '2026-11-23',
 		latest: { day: '2026-11-23', value: 115000 },
-		yesterday: { day: '2026-11-22', start: 12506000, end: 115000, amount: null, status: '换表缺旧表止数，待核', exchanges: 1 }
+		yesterday: { day: '2026-11-22', start: 3461034465000, end: 115000, amount: null, status: '换表缺旧表止数，待核', exchanges: 1 }
 	}
 	await sandbox.__out.refresh({ force: true })
 	assert.equal(sandbox.__out.isExchangePending.value, true)
 	assert.equal(sandbox.__out.isFirstReading.value, false)
-	assert.doesNotMatch(sandbox.__out.detailText.value, /已录首笔/)
-	assert.match(sandbox.__out.detailText.value, /2026-11-22 1,250\.6 m³ → 2026-11-23 11\.5 m³/)
-	assert.match(sandbox.__out.detailText.value, /补全旧表止数/)
+	assert.equal(sandbox.__out.showReadingRows.value, true)
+	assert.doesNotMatch(sandbox.__out.noteText.value, /已录首笔/)
+	assert.match(sandbox.__out.noteText.value, /补全旧表止数/)
+	assert.deepEqual(cloneRows(), [
+		{ key: 'start', label: '起始表数', day: '2026-11-22', valueText: '346,103,446.5 m³' },
+		{ key: 'end', label: '最新表数', day: '2026-11-23', valueText: '11.5 m³' }
+	])
 
 	// 旧版未返回 interval 但周日缺读（周六+周一已读）：同样不得误判已录首笔
 	currentSummary = {
 		today: '2026-11-23',
-		latest: { day: '2026-11-23', value: 12869000 },
-		yesterday: { day: '2026-11-22', start: null, end: 12869000, amount: null, status: '缺少 2026-11-22 晨读', exchanges: 0 }
+		latest: { day: '2026-11-23', value: 3461034830000 },
+		yesterday: { day: '2026-11-22', start: null, end: 3461034830000, amount: null, status: '缺少 2026-11-22 晨读', exchanges: 0 }
 	}
 	await sandbox.__out.refresh({ force: true })
 	assert.equal(sandbox.__out.isFirstReading.value, false)
-	assert.doesNotMatch(sandbox.__out.detailText.value, /已录首笔/)
-	assert.match(sandbox.__out.detailText.value, /单日无法拆分/)
+	assert.doesNotMatch(sandbox.__out.noteText.value, /已录首笔/)
+	assert.match(sandbox.__out.noteText.value, /单日无法拆分/)
+	assert.deepEqual(cloneRows(), [
+		{ key: 'latest', label: '最近晨读', day: '2026-11-23', valueText: '346,103,483 m³' }
+	])
 
 	// 真首次晨读
 	currentSummary = {
 		today: '2026-11-23',
-		latest: { day: '2026-11-23', value: 12504000 },
+		latest: { day: '2026-11-23', value: 3461034465000 },
 		interval: null,
-		yesterday: { day: '2026-11-22', start: null, end: 12504000, amount: null, status: '尚无起始晨读', exchanges: 0 }
+		yesterday: { day: '2026-11-22', start: null, end: 3461034465000, amount: null, status: '尚无起始晨读', exchanges: 0 }
 	}
 	await sandbox.__out.refresh({ force: true })
 	assert.equal(sandbox.__out.isFirstReading.value, true)
-	assert.match(sandbox.__out.detailText.value, /已录首笔晨读 2026-11-23/)
+	assert.match(sandbox.__out.noteText.value, /已录首笔晨读/)
+	assert.deepEqual(cloneRows(), [
+		{ key: 'first', label: '首笔晨读', day: '2026-11-23', valueText: '346,103,446.5 m³' }
+	])
 
 	// 周一未录
 	currentSummary = {
 		today: '2026-11-23',
-		latest: { day: '2026-11-21', value: 12504000 },
+		latest: { day: '2026-11-21', value: 3461034465000 },
 		interval: null,
 		yesterday: { day: '2026-11-22', start: null, end: null, amount: null, status: '缺少 2026-11-22、2026-11-23 晨读', exchanges: 0 }
 	}
 	await sandbox.__out.refresh({ force: true })
 	assert.equal(sandbox.__out.todayRecorded.value, false)
 	assert.equal(sandbox.__out.isFirstReading.value, false)
-	assert.match(sandbox.__out.detailText.value, /最近晨读 2026-11-21/)
+	assert.equal(sandbox.__out.showReadingRows.value, true)
+	assert.deepEqual(cloneRows(), [
+		{ key: 'latest', label: '最近晨读', day: '2026-11-21', valueText: '346,103,446.5 m³' }
+	])
+
+	// 模板与样式静态契约：完整示数独立行、不截断、支持键盘展开
+	const boilerTemplate = boilerSrc.slice(0, boilerSrc.indexOf('<script setup>'))
+	const boilerStyle = boilerSrc.slice(boilerSrc.indexOf('<style scoped>'))
+	assert.match(boilerTemplate, /class="reading-list"/)
+	assert.match(boilerTemplate, /class="reading-row"/)
+	assert.match(boilerTemplate, /:aria-expanded="readingsExpanded"/)
+	assert.match(boilerTemplate, /@keydown="onToggleKey"/)
+	assert.doesNotMatch(boilerStyle, /text-overflow:\s*ellipsis/)
+	assert.match(boilerStyle, /\.reading-row__value\s*\{[^}]*font-variant-numeric:\s*tabular-nums/)
+	assert.match(boilerStyle, /\.reading-row__value\s*\{[^}]*white-space:\s*nowrap/)
+
 	unmountFn()
 })

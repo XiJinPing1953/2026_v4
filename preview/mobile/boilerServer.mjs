@@ -23,6 +23,7 @@ const SCENARIO_KEYS = [
 	'adjacent',
 	'first-reading',
 	'monday-missing',
+	'large-meter',
 	'exchange-pending'
 ]
 
@@ -57,6 +58,8 @@ export function createBoilerPreviewSession(scenarioInput = 'weekend-diff') {
 			await seedReading('2026-11-23', '1250.4')
 		} else if (scenario === 'monday-missing') {
 			await seedReading('2026-11-21', '1250.4')
+		} else if (scenario === 'large-meter') {
+			await seedReading('2026-11-21', '346103446.5')
 		} else if (scenario === 'exchange-pending') {
 			await seedReading('2026-11-22', '1250.6')
 			await seedExchange('2026-11-22', '14:00', 'after', '0', '', '换新表（待补旧表止数）')
