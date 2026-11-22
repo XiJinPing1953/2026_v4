@@ -138,22 +138,23 @@
       "integrityScope": "deployment"
     },
     "pda": {
-      "version": "1.0.90",
+      "version": "1.0.91",
       "output": "release/pda",
-      "acceptance": "安卓出回瓶仅使用高德。未授权、无坐标和超时均不再发起系统定位。",
+      "acceptance": "1.0.90 原生基座上，销售页空闲不轮询，开始录瓶、确认和保存时取当前车辆与价格。",
       "deploymentScope": {
-        "baseCommit": "e88dfc8c1d95a7635ff975e043968158878526f3",
+        "baseCommit": "e02ad24b510e5937260d51bc382c449909786891",
         "sourceFiles": [
           "src/components/domain/pda/PdaNativeSaleView.vue",
           "src/composables/pda/usePdaNativeSale.js",
-          "src/manifest.json",
-          "src/services/pda/amapSaleLocation.js"
+          "src/composables/pda/usePdaSaleForm.js",
+          "src/manifest.json"
         ],
         "functions": [],
         "databaseFiles": []
       },
       "integrityScope": "deployment",
-      "artifactType": "apk"
+      "artifactType": "wgt",
+      "publishedSourceCommit": "a820637c3d658ff63388571a8708c12fce257436"
     }
   }
 }
