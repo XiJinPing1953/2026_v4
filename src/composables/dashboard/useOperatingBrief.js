@@ -27,6 +27,9 @@ export function useOperatingBrief(options = {}) {
 	const fetchReport = options.fetchReport || getDashboardDailyReportV1
 	const fetchCurrent = options.fetchCurrent || getOperatingCurrentV1
 	const fetchTankLoss = options.fetchTankLoss || getOperatingTankLossV1
+	const canReadBrief = options.canReadBrief || (() => true)
+	const canReadTankLoss = options.canReadTankLoss || (() => true)
+	const canReadDailyReport = options.canReadDailyReport || (() => true)
 	const canReadCurrent = options.canReadCurrent || (() => true)
 	const fetchSales = options.fetchSales || listSalesV2
 	const fetchSources = options.fetchSources || getOperatingSourcesV1
@@ -66,20 +69,20 @@ export function useOperatingBrief(options = {}) {
 	let reportRevision = 0
 	let exportRevision = 0
 
-	const reportCanExport = computed(() => Boolean(report.value?.complete && report.value?.classificationComplete && report.value?.exportEvidence?.complete && !reportLoading.value && !reportError.value && !reportStale.value && !exporting.value))
+	const reportCanExport = computed(() => Boolean(report.value?.complete && report.value?.exportable !== false && report.value?.classificationComplete && report.value?.exportEvidence?.complete && !reportLoading.value && !reportError.value && !reportStale.value && !exporting.value))
 	function clearTimer() {
 		if (timer != null) clearInterval(timer)
 		timer = null
 	}
 	async function refresh({ background = false } = {}) {
-		if (!visible || disposed || (background && loading.value)) return
+		if (!visible || disposed || (background && loading.value) || !canReadBrief()) return
 		const current = ++revision
 		const selected = period.value
 		loading.value = true
 		error.value = ''
 		try {
 			const response = await fetchBrief(selected)
-			if (current !== revision || !visible || disposed) return
+			if (current !== revision || !visible || disposed || !canReadBrief()) return
 			if (response?.code !== 0) throw new Error(response?.msg || '经营简报读取失败')
 			const mapped = mapOperatingBrief(response.data, selected)
 			if (sourceQuery.value && sourceQuery.value.evidence_token !== mapped.analysis?.evidence?.token) {
@@ -90,7 +93,7 @@ export function useOperatingBrief(options = {}) {
 			result.value = mapped
 			stale.value = false
 		} catch (err) {
-			if (current !== revision || !visible || disposed) return
+			if (current !== revision || !visible || disposed || !canReadBrief()) return
 			error.value = err?.message || '经营简报读取失败'
 			stale.value = Boolean(result.value)
 		} finally {
@@ -111,19 +114,19 @@ export function useOperatingBrief(options = {}) {
 		return refresh()
 	}
 	async function refreshTankLoss({ background = false } = {}) {
-		if (!visible || disposed || (background && tankLossLoading.value)) return
+		if (!visible || disposed || (background && tankLossLoading.value) || !canReadTankLoss()) return
 		const request = ++tankLossRevision
 		const selected = period.value
 		tankLossLoading.value = true
 		tankLossError.value = ''
 		try {
 			const response = await fetchTankLoss(selected)
-			if (request !== tankLossRevision || !visible || disposed) return
+			if (request !== tankLossRevision || !visible || disposed || !canReadTankLoss()) return
 			if (response?.code !== 0) throw new Error(response?.msg || '估算损耗读取失败')
 			tankLoss.value = mapOperatingTankLoss(response.data, selected)
 			tankLossStale.value = false
 		} catch (err) {
-			if (request !== tankLossRevision || !visible || disposed) return
+			if (request !== tankLossRevision || !visible || disposed || !canReadTankLoss()) return
 			tankLossError.value = err?.message || '估算损耗读取失败'
 			tankLossStale.value = Boolean(tankLoss.value)
 		} finally {
@@ -199,7 +202,7 @@ export function useOperatingBrief(options = {}) {
 		return readSources({ ...sourceQuery.value, cursor: sources.value.next_cursor }, true)
 	}
 	async function refreshReport() {
-		if (!visible || disposed || !reportOpen.value) return
+		if (!visible || disposed || !reportOpen.value || !canReadDailyReport()) return
 		const range = operatingBriefDateRange(reportPreset.value)
 		if (range.start !== reportRange.value.start || range.end !== reportRange.value.end) report.value = null
 		reportRange.value = range
@@ -208,12 +211,12 @@ export function useOperatingBrief(options = {}) {
 		reportError.value = ''
 		try {
 			const response = await fetchReport({ ...range })
-			if (current !== reportRevision || !visible || disposed) return
+			if (current !== reportRevision || !visible || disposed || !canReadDailyReport()) return
 			if (response?.code !== 0) throw new Error(response?.msg || '日报读取失败')
 			report.value = mapDashboardDailyReport(response.data, range)
 			reportStale.value = false
 		} catch (err) {
-			if (current !== reportRevision || !visible || disposed) return
+			if (current !== reportRevision || !visible || disposed || !canReadDailyReport()) return
 			reportError.value = err?.message || '日报读取失败'
 			reportStale.value = Boolean(report.value)
 		} finally {
@@ -322,6 +325,7 @@ export function useOperatingBrief(options = {}) {
 		timer = setInterval(() => {
 			refresh({ background: true })
 			refreshTankLoss({ background: true })
+			if (reportOpen.value && !reportLoading.value && !exporting.value) refreshReport()
 		}, 60000)
 	}
 	function dispose() {

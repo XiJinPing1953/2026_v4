@@ -9,6 +9,11 @@ export function onAuthIdentityChange(listener) {
 	return () => identityListeners.delete(listener)
 }
 
+export function onAuthChange(listener) {
+	if (typeof listener !== 'function') return () => {}
+	return onAuthIdentityChange(() => listener(getUser()))
+}
+
 function notifyIdentity(user) {
 	for (const listener of identityListeners) {
 		try { listener(user) } catch (error) { console.warn('账号切换清理失败', error) }

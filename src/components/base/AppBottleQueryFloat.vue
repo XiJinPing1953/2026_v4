@@ -5,6 +5,8 @@
 		<view
 			v-if="open"
 			class="bottle-query__panel"
+			role="dialog"
+			aria-label="瓶子查询"
 			:style="panelStyle"
 		>
 			<view class="bottle-query__header">
@@ -18,7 +20,14 @@
 					</view>
 					<text class="bottle-query__title">瓶子查询</text>
 				</view>
-				<view class="bottle-query__close" @click="close">
+				<view
+					class="bottle-query__close"
+					role="button"
+					tabindex="0"
+					aria-label="关闭瓶子查询"
+					@click="close"
+					@keydown="onFloatKeydown($event, close)"
+				>
 					<AppIcon name="close" size="28rpx" />
 				</view>
 			</view>
@@ -120,10 +129,14 @@
 		<view
 			v-if="!open"
 			class="bottle-query__trigger"
+			role="button"
+			tabindex="0"
+			aria-label="打开瓶子查询"
 			:style="triggerStyle"
 			@mousedown.stop.prevent="onTriggerMouseDown"
 			@touchstart.stop.prevent="onTriggerTouchStart"
 			@click.stop="onTriggerClick"
+			@keydown="onFloatKeydown($event, openPanel)"
 		>
 			<AppIcon name="search" size="40rpx" color="#fff" />
 		</view>
@@ -425,6 +438,16 @@ function close() {
 	open.value = false
 }
 
+function onFloatKeydown(event, action) {
+	if (!['Enter', ' '].includes(event?.key)) return
+	if (typeof event?.preventDefault === 'function') event.preventDefault()
+	if (!event?.repeat) action()
+}
+
+function handleGlobalKeydown(event) {
+	if (open.value && event?.key === 'Escape') close()
+}
+
 function pickBottleProfileByBottleNo(rows, bottleNo) {
 	const list = Array.isArray(rows) ? rows : []
 	const targetNo = normalizeBottleNo(bottleNo)
@@ -607,6 +630,7 @@ onMounted(() => {
 		window.addEventListener('touchend', handleTouchEnd)
 		window.addEventListener('touchcancel', handleTouchEnd)
 		window.addEventListener('resize', handleViewportResize)
+		window.addEventListener('keydown', handleGlobalKeydown)
 		window.visualViewport?.addEventListener('resize', handleViewportResize)
 	}
 })
@@ -619,6 +643,7 @@ onBeforeUnmount(() => {
 		window.removeEventListener('touchend', handleTouchEnd)
 		window.removeEventListener('touchcancel', handleTouchEnd)
 		window.removeEventListener('resize', handleViewportResize)
+		window.removeEventListener('keydown', handleGlobalKeydown)
 		window.visualViewport?.removeEventListener('resize', handleViewportResize)
 	}
 })
@@ -642,6 +667,13 @@ onBeforeUnmount(() => {
 
 .bottle-query__trigger:hover {
 	opacity: 1;
+}
+
+.bottle-query__trigger:focus-visible,
+.bottle-query__close:focus-visible {
+	opacity: 1;
+	outline: 2px solid var(--crm-primary);
+	outline-offset: 2px;
 }
 
 .bottle-query__overlay {
@@ -705,6 +737,7 @@ onBeforeUnmount(() => {
 	align-items: center;
 	justify-content: center;
 	color: var(--crm-text-muted);
+	cursor: pointer;
 }
 
 .bottle-query__search-row {

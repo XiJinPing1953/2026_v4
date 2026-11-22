@@ -6,84 +6,122 @@
   },
   "products": {
     "web": {
-      "version": "2026.11.21-sale-location.1",
+      "version": "2026.11.22-workbench-boiler.1",
       "output": "dist/build/web",
-      "acceptance": "销售详情逐瓶显示定位；办公室编辑保留原瓶坐标。",
+      "acceptance": "首页储罐、锅炉与工作入口顺序，完整累计表数录入显示、跨日用量与台账、分项检验和按权限读取。",
       "deploymentScope": {
-        "baseCommit": "4ee048126953dab5e3c161758ca281716f17aa9c",
+        "baseCommit": "a34e7d0def31b9b5368c6da90f07dc58c7524925",
         "sourceFiles": [
-          "src/components/domain/pda/PdaNativeSaleView.vue",
-          "src/components/domain/sale/SaleBottleLinesCard.vue",
-          "src/components/domain/sale/SaleDetailView.vue",
-          "src/components/domain/sale/SaleEditView.vue",
-          "src/composables/pda/usePdaNativeSale.js",
-          "src/composables/pda/usePdaSaleForm.js",
-          "src/manifest.json",
-          "src/services/models/sale.js",
-          "src/services/pda/amapSaleLocation.js",
-          "src/services/pda/location.js",
-          "src/services/sale.js",
-          "uniCloud-alipay/cloudfunctions/crm-sale/index.js"
+          "src/components/base/AppBottleQueryFloat.vue",
+          "src/components/base/AppButton.vue",
+          "src/components/base/AppPage.vue",
+          "src/components/base/AppStatCard.vue",
+          "src/components/domain/boiler/BoilerGasCard.vue",
+          "src/components/domain/boiler/BoilerLedger.vue",
+          "src/components/domain/boiler/BoilerReadingForm.vue",
+          "src/components/domain/bottle/BottleInspectionView.vue",
+          "src/components/domain/dashboard/DashboardHome.vue",
+          "src/components/domain/dashboard/OperatingBrief.vue",
+          "src/components/domain/dashboard/OperatingBriefInsights.vue",
+          "src/composables/dashboard/useOperatingBrief.js",
+          "src/pages/bottle/inspection.vue",
+          "src/services/auth.js",
+          "src/services/dashboardNavigation.js",
+          "src/services/mappers/dashboardError.js",
+          "src/services/mappers/operatingBrief.js",
+          "src/services/mappers/tankCardState.js",
+          "src/services/mappers/tankDisplay.js",
+          "uniCloud-alipay/cloudfunctions/crm-bottle/index.js",
+          "uniCloud-alipay/cloudfunctions/crm-dashboard/index.js",
+          "uniCloud-alipay/cloudfunctions/crm-dashboard/operatingBrief.js",
+          "uniCloud-alipay/cloudfunctions/crm-dashboard/operatingBriefAnalysis.js",
+          "uniCloud-alipay/cloudfunctions/crm-dashboard/operatingBriefFinanceRead.js",
+          "uniCloud-alipay/cloudfunctions/crm-dashboard/pageAclRegistry.js",
+          "uniCloud-alipay/cloudfunctions/crm-dashboard/pageAclRegistryLocal.js",
+          "uniCloud-alipay/cloudfunctions/crm-gas-in/boilerService.js"
         ],
         "functions": [
-          "crm-sale"
+          "crm-bottle",
+          "crm-dashboard",
+          "crm-gas-in"
         ],
         "databaseFiles": [],
         "aclCanonicalRevisions": {
-          "crm-sale": {
-            "helper": {
-              "commit": "e162288e34345b0bf223a46d5c898c303feb16dd",
-              "sha256": "2b7c980403ffb09218bd751f43999e12e82d8e263e060bfa47c4266a70ce0edb"
-            },
+          "crm-bottle": {
             "registry": {
-              "commit": "e162288e34345b0bf223a46d5c898c303feb16dd",
-              "sha256": "c5414274da0b0eab175341df8e9ecfa3c219e61860df64613aff1599dd7dd641"
+              "commit": "b334c9da11936983d6b1514da2ee95b786d42f71",
+              "sha256": "01ceeccab063663d13b505fcec00017891af9105f250a1b141daf2c643f050c3"
             }
+          }
+        },
+        "contractCanonicalRevisions": {
+          "uniCloud-alipay/cloudfunctions/crm-gas-in/tankTelemetryLocal.js": {
+            "source": "uniCloud-alipay/cloudfunctions/common/tankTelemetry.js",
+            "commit": "e7814cfe26dc1c974d95928f4e105a482d2a4b5d",
+            "sha256": "0c8e0bbf931ce2e6a37195ee95178cea6bc8779f8b8b2c288685596620a8fa6a"
           }
         }
       },
-      "integrityScope": "deployment",
-      "publishedSourceCommit": "c356927a47c2e2ce7069d3f5d52d82b69944559f"
+      "integrityScope": "deployment"
     },
     "cloud": {
-      "version": "2026.11.21-sale-location.1",
+      "version": "2026.11.22-workbench-boiler.1",
       "output": "release/cloud",
-      "acceptance": "网页编辑保留原瓶和流转的现场定位，换瓶换车后不沿用。",
+      "acceptance": "首页储罐、锅炉与工作入口顺序，完整累计表数录入显示、跨日用量与台账、分项检验和按权限读取。",
       "integrityScope": "deployment",
       "deploymentScope": {
-        "baseCommit": "4ee048126953dab5e3c161758ca281716f17aa9c",
+        "baseCommit": "a34e7d0def31b9b5368c6da90f07dc58c7524925",
         "sourceFiles": [
-          "src/components/domain/pda/PdaNativeSaleView.vue",
-          "src/components/domain/sale/SaleBottleLinesCard.vue",
-          "src/components/domain/sale/SaleDetailView.vue",
-          "src/components/domain/sale/SaleEditView.vue",
-          "src/composables/pda/usePdaNativeSale.js",
-          "src/composables/pda/usePdaSaleForm.js",
-          "src/manifest.json",
-          "src/services/models/sale.js",
-          "src/services/pda/amapSaleLocation.js",
-          "src/services/pda/location.js",
-          "src/services/sale.js",
-          "uniCloud-alipay/cloudfunctions/crm-sale/index.js"
+          "src/components/base/AppBottleQueryFloat.vue",
+          "src/components/base/AppButton.vue",
+          "src/components/base/AppPage.vue",
+          "src/components/base/AppStatCard.vue",
+          "src/components/domain/boiler/BoilerGasCard.vue",
+          "src/components/domain/boiler/BoilerLedger.vue",
+          "src/components/domain/boiler/BoilerReadingForm.vue",
+          "src/components/domain/bottle/BottleInspectionView.vue",
+          "src/components/domain/dashboard/DashboardHome.vue",
+          "src/components/domain/dashboard/OperatingBrief.vue",
+          "src/components/domain/dashboard/OperatingBriefInsights.vue",
+          "src/composables/dashboard/useOperatingBrief.js",
+          "src/pages/bottle/inspection.vue",
+          "src/services/auth.js",
+          "src/services/dashboardNavigation.js",
+          "src/services/mappers/dashboardError.js",
+          "src/services/mappers/operatingBrief.js",
+          "src/services/mappers/tankCardState.js",
+          "src/services/mappers/tankDisplay.js",
+          "uniCloud-alipay/cloudfunctions/crm-bottle/index.js",
+          "uniCloud-alipay/cloudfunctions/crm-dashboard/index.js",
+          "uniCloud-alipay/cloudfunctions/crm-dashboard/operatingBrief.js",
+          "uniCloud-alipay/cloudfunctions/crm-dashboard/operatingBriefAnalysis.js",
+          "uniCloud-alipay/cloudfunctions/crm-dashboard/operatingBriefFinanceRead.js",
+          "uniCloud-alipay/cloudfunctions/crm-dashboard/pageAclRegistry.js",
+          "uniCloud-alipay/cloudfunctions/crm-dashboard/pageAclRegistryLocal.js",
+          "uniCloud-alipay/cloudfunctions/crm-gas-in/boilerService.js"
         ],
         "functions": [
-          "crm-sale"
+          "crm-bottle",
+          "crm-dashboard",
+          "crm-gas-in"
         ],
         "databaseFiles": [],
         "aclCanonicalRevisions": {
-          "crm-sale": {
-            "helper": {
-              "commit": "e162288e34345b0bf223a46d5c898c303feb16dd",
-              "sha256": "2b7c980403ffb09218bd751f43999e12e82d8e263e060bfa47c4266a70ce0edb"
-            },
+          "crm-bottle": {
             "registry": {
-              "commit": "e162288e34345b0bf223a46d5c898c303feb16dd",
-              "sha256": "c5414274da0b0eab175341df8e9ecfa3c219e61860df64613aff1599dd7dd641"
+              "commit": "b334c9da11936983d6b1514da2ee95b786d42f71",
+              "sha256": "01ceeccab063663d13b505fcec00017891af9105f250a1b141daf2c643f050c3"
             }
           }
+        },
+        "contractCanonicalRevisions": {
+          "uniCloud-alipay/cloudfunctions/crm-gas-in/tankTelemetryLocal.js": {
+            "source": "uniCloud-alipay/cloudfunctions/common/tankTelemetry.js",
+            "commit": "e7814cfe26dc1c974d95928f4e105a482d2a4b5d",
+            "sha256": "0c8e0bbf931ce2e6a37195ee95178cea6bc8779f8b8b2c288685596620a8fa6a"
+          }
         }
-      },
-      "publishedSourceCommit": "3d8914cfae6e8992ad2ca2301881870f68a80dd8"
+      }
     },
     "tank-gateway": {
       "version": "1.0.3",

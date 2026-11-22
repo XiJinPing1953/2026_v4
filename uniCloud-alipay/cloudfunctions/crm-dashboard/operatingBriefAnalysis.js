@@ -161,9 +161,11 @@ function buildAnalysis(input, helpers, plan, metadata = {}) {
       : statuses.some(value => value === 'available') ? 'partial' : 'unavailable', reason: plan.reason, metrics,
     time_basis: 'completed_business_days', common_days: plan.current ? dates(plan.current).length : 0 }
   let drivers = { status: !plan.current ? 'not_comparable' : 'unavailable', items: [], other_delta: null, total_delta: null, issues: metrics.business_net.issues }
-  if (helpers.canReadCustomerAnalysis === false) {
-    drivers = { ...drivers, status: 'unavailable', reason: '没有客户明细查看权限',
-      issues: [{ code: 'customer_analysis_forbidden', message: '没有客户明细查看权限' }] }
+  if (helpers.canReadCustomerAnalysis === false || helpers.canReadBusinessAnalysis === false) {
+    const forbiddenMessage = helpers.canReadBusinessAnalysis === false ? '没有客户对账或销售查看权限' : '没有客户明细查看权限'
+    const forbiddenCode = helpers.canReadBusinessAnalysis === false ? 'domain_forbidden' : 'customer_analysis_forbidden'
+    drivers = { ...drivers, status: 'unavailable', reason: forbiddenMessage,
+      issues: [{ code: forbiddenCode, message: forbiddenMessage }] }
   } else if (metrics.business_net.status === 'available') {
     const groups = new Map()
     for (const [key, range] of [['current', plan.current], ['baseline', plan.baseline]]) for (const row of metricRows('business_net', range)) {

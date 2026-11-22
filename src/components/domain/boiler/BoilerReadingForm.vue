@@ -2,7 +2,7 @@
 	<view class="meter-form">
 		<text class="form-heading">{{ title }}</text>
 		<view v-if="pending" class="notice" role="status">
-			<text>{{ pending.data.day }} · 表数 {{ pending.data.value }} m³，保存结果待确认。</text>
+			<text>{{ pending.data.day }} · 表数 <text class="reading-number">{{ groupLongReading(pending.data.value) || pending.data.value }} m³</text>，保存结果待确认。</text>
 			<AppButton size="sm" :loading="busy" @click="recover">查询原提交结果</AppButton>
 			<AppButton v-if="retryable" size="sm" kind="outline" :disabled="busy" @click="submitPending">
 				按原内容重试
@@ -42,14 +42,16 @@
 							<view class="control">{{ form.side === 'after' ? '晨读之后' : '晨读之前' }}</view>
 						</picker>
 					</label>
-					<label>
+					<label class="meter-field">
 						<text>旧表止数（m³）</text>
-						<input v-model="form.closing" class="control" type="digit" placeholder="缺失可留空" />
+						<input v-model="form.closing" class="control number-input" type="digit" placeholder="缺失可留空" />
+						<text v-if="closingCheck" class="reading-check">核对　{{ closingCheck }} m³</text>
 					</label>
 				</template>
-				<label>
+				<label class="meter-field">
 					<text>{{ swap ? '新表起数' : '累计表数' }}（m³）</text>
-					<input v-model="form.value" class="control" type="digit" placeholder="照表填写" />
+					<input v-model="form.value" class="control number-input" type="digit" placeholder="照表输入完整数字" />
+					<text v-if="readingCheck" class="reading-check">核对　{{ readingCheck }} m³</text>
 				</label>
 				<label v-if="record || swap">
 					<text>{{ record ? '更正原因' : '换表原因' }}</text>
@@ -58,11 +60,11 @@
 			</view>
 			<text v-if="form.value && !context && !previewError" class="hint" role="status">正在核对表数…</text>
 			<text v-if="context?.prior" class="hint">
-				上次晨读 {{ context.prior.day }} · {{ volume(context.prior.value) }} m³
+				上次晨读 {{ context.prior.day }} · <text class="reading-number">{{ volume(context.prior.value) }} m³</text>
 			</text>
 			<text v-if="context?.next" class="hint">
 				后一笔{{ context.next.kind === 'reading' ? '晨读' : '换表' }} {{ context.next.day }} ·
-				{{ volume(context.next.kind === 'reading' ? context.next.value : context.next.closing) }} m³
+				<text class="reading-number">{{ volume(context.next.kind === 'reading' ? context.next.value : context.next.closing) }} m³</text>
 			</text>
 			<text v-if="context?.interval" class="hint">
 				{{ intervalLabel
@@ -70,7 +72,7 @@
 			</text>
 			<text v-else-if="context && !context.prior && !swap" class="hint">此笔为起始晨读。</text>
 			<text v-if="existingOther" class="notice">
-				该日已登记 {{ volume(context.existing.value) }} m³，如需修改请到台账更正。
+				该日已登记 <text class="reading-number">{{ volume(context.existing.value) }} m³</text>，如需修改请到台账更正。
 			</text>
 			<view class="actions">
 				<AppButton size="sm" :disabled="!ready || busy" :loading="busy" @click="save">
@@ -89,18 +91,25 @@ import { boilerCall, stationNow, volume, pendingKey, pendingOperation } from '@/
 const props = defineProps({ record: Object, exchange: Boolean, date: String })
 const emit = defineEmits(['saved', 'cancel'])
 const swap = props.exchange || props.record?.kind === 'exchange'
-const today = stationNow().slice(0, 10)
+const today = computed(() => props.date || stationNow().slice(0, 10))
 const title = props.record ? (swap ? '更正换表记录' : '更正晨读') : swap ? '登记换表或归零' : '登记晨读'
 const row = props.record
 const form = reactive({
 	kind: swap ? 'exchange' : 'reading',
-	day: row?.day || props.date || today,
+	day: row?.day || props.date || today.value,
 	time: row?.time || stationNow().slice(11),
 	side: row?.side || 'after',
 	value: row ? String(row.value / 10000) : '',
 	closing: row?.closing != null ? String(row.closing / 10000) : '',
 	reason: ''
 })
+// 仅分组显示核对值，提交和更正继续使用输入框内的原始字符串。
+function groupLongReading(input) {
+	const match = /^(\d{5,10})(\.\d{1,4})?$/.exec(input)
+	return match ? match[1].replace(/\B(?=(\d{3})+(?!\d))/g, ',') + (match[2] || '') : ''
+}
+const readingCheck = computed(() => groupLongReading(form.value))
+const closingCheck = computed(() => groupLongReading(form.closing))
 const context = ref(null),
 	error = ref(''),
 	previewError = ref(''),
@@ -265,6 +274,16 @@ async function save() {
 .hint {
 	color: #43566a;
 }
+.number-input, .reading-number, .reading-check {
+	font-variant-numeric: tabular-nums;
+}
+.reading-number, .reading-check {
+	white-space: nowrap;
+}
+.reading-check {
+	color: #43566a;
+	font-size: 14px;
+}
 .error,
 .notice {
 	color: #884508;
@@ -276,6 +295,9 @@ async function save() {
 	}
 	.fields label {
 		min-width: 0;
+	}
+	.fields .meter-field {
+		grid-column: 1 / -1;
 	}
 	.control {
 		width: 100%;

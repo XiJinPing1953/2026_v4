@@ -335,6 +335,8 @@ const DAILY_FIELDS = {
 	saleBottleCount: 'sale_bottle_count',
 	saleWeightKg: 'sale_weight'
 }
+const DAILY_FILLING_FIELDS = new Set(['fillBottleCount', 'fillBottleWeightKg', 'localCount', 'localWeightKg', 'vehicleCount', 'vehicleWeightKg'])
+const DAILY_SALE_FIELDS = new Set(['saleCustomerCount', 'saleBottleCount', 'saleWeightKg'])
 
 export function mapDashboardDailyReport(data, range) {
 	requireComplete(data, 'daily_report')
@@ -343,16 +345,22 @@ export function mapDashboardDailyReport(data, range) {
 	if (!Array.isArray(rawRows)) throw new Error('日报读取未完成')
 	const count = (Date.parse(`${range.end}T00:00:00Z`) - Date.parse(`${range.start}T00:00:00Z`)) / 86400000 + 1
 	if (count < 1 || count > 31 || rawRows.length !== count) throw new Error('日报未覆盖完整日期，暂不能导出')
+	const auth = data.authorized && typeof data.authorized === 'object' ? data.authorized : null
+	const allowSales = !auth || auth.sales !== false
+	const allowFillings = !auth || auth.fillings !== false
+	const allowExport = allowSales && allowFillings && auth?.export !== false
 	const seen = new Set()
 	const modern = data.daily_version === 'operating-daily/2026-10-26.1'
-	if (modern && (!Array.isArray(data.sale_ids) || data.sale_ids.some(id => typeof id !== 'string' || !id) || new Set(data.sale_ids).size !== data.sale_ids.length || typeof data.source_token !== 'string' || !data.source_token)) throw new Error('日报来源清单未完成')
-	if (modern && (!Array.isArray(data.sale_weights) || data.sale_weights.length !== data.sale_ids.length ||
-		new Set(data.sale_weights.map(row => row.source_id)).size !== data.sale_ids.length ||
-		data.sale_weights.some(row => !data.sale_ids.includes(row.source_id) || !isNumber(row.weight_kg)))) throw new Error('日报逐单净气量依据未完成')
-	if (modern && data.export_evidence != null) {
-		if (typeof data.export_evidence.complete !== 'boolean') throw new Error('日报导出账务依据未完成')
-		requireIssues(data.export_evidence.issues)
-		if (data.export_evidence.complete && data.export_evidence.issues.length) throw new Error('日报导出账务状态不一致')
+	if (allowExport) {
+		if (modern && (!Array.isArray(data.sale_ids) || data.sale_ids.some(id => typeof id !== 'string' || !id) || new Set(data.sale_ids).size !== data.sale_ids.length || typeof data.source_token !== 'string' || !data.source_token)) throw new Error('日报来源清单未完成')
+		if (modern && (!Array.isArray(data.sale_weights) || data.sale_weights.length !== data.sale_ids.length ||
+			new Set(data.sale_weights.map(row => row.source_id)).size !== data.sale_ids.length ||
+			data.sale_weights.some(row => !data.sale_ids.includes(row.source_id) || !isNumber(row.weight_kg)))) throw new Error('日报逐单净气量依据未完成')
+		if (modern && data.export_evidence != null) {
+			if (typeof data.export_evidence.complete !== 'boolean') throw new Error('日报导出账务依据未完成')
+			requireIssues(data.export_evidence.issues)
+			if (data.export_evidence.complete && data.export_evidence.issues.length) throw new Error('日报导出账务状态不一致')
+		}
 	}
 	const rows = rawRows.map(row => {
 		if (!isDay(row?.date) || row.date < range.start || row.date > range.end || seen.has(row.date)) throw new Error('日报日期不完整或重复，请重新读取')
@@ -360,14 +368,36 @@ export function mapDashboardDailyReport(data, range) {
 		const result = { date: row.date }
 		for (const [name, legacy] of Object.entries(DAILY_FIELDS)) {
 			const value = row[name] ?? row[legacy]
+			const fieldAllowed = DAILY_FILLING_FIELDS.has(name) ? allowFillings : DAILY_SALE_FIELDS.has(name) ? allowSales : true
+			if (!fieldAllowed) {
+				if (value != null) throw new Error('日报权限状态不一致')
+				result[name] = null
+				continue
+			}
 			if (!isNumber(value)) throw new Error('日报业务量读取未完成')
 			result[name] = value
 		}
-		if (modern && (!isNumber(row.other_count) || row.other_count < 0 || !Number.isSafeInteger(row.other_count) || !isNumber(row.other_weight) || row.other_weight < 0)) throw new Error('其他出罐数据未完成')
-		result.otherCount = modern ? row.other_count : null
-		result.otherWeightKg = modern ? row.other_weight : null
+		if (modern && allowFillings) {
+			if (!isNumber(row.other_count) || row.other_count < 0 || !Number.isSafeInteger(row.other_count) || !isNumber(row.other_weight) || row.other_weight < 0) throw new Error('其他出罐数据未完成')
+			result.otherCount = row.other_count
+			result.otherWeightKg = row.other_weight
+		} else {
+			result.otherCount = null
+			result.otherWeightKg = null
+		}
 		return result
 	}).sort((a, b) => b.date.localeCompare(a.date))
-	return { rows, range: { ...range }, complete: true, classificationComplete: modern, saleIds: modern ? data.sale_ids : null, saleWeights: modern ? data.sale_weights : null,
-		exportEvidence: modern ? data.export_evidence : null, sourceToken: modern ? data.source_token : null, updated_at: data.updated_at }
+	return {
+		rows,
+		range: { ...range },
+		complete: true,
+		authorized: { sales: allowSales, fillings: allowFillings, export: allowExport },
+		exportable: allowExport,
+		classificationComplete: allowExport && modern,
+		saleIds: allowExport && modern ? data.sale_ids : null,
+		saleWeights: allowExport && modern ? data.sale_weights : null,
+		exportEvidence: allowExport && modern ? data.export_evidence : null,
+		sourceToken: allowExport && modern ? data.source_token : null,
+		updated_at: data.updated_at
+	}
 }

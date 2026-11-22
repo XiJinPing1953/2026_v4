@@ -15,7 +15,7 @@ const initialInspectionDueState = ref('')
 
 function normalizeInspectionDueModule(value) {
 	const normalized = String(value || '').trim().toLowerCase()
-	return ['bottle', 'gauge', 'valve'].includes(normalized) ? normalized : ''
+	return ['all', 'bottle', 'gauge', 'valve'].includes(normalized) ? normalized : ''
 }
 
 function normalizeInspectionDueState(value) {
