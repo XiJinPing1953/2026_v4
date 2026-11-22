@@ -40,11 +40,11 @@
 </template>
 
 <script setup>
-import { computed, onMounted } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import AppEmpty from '@/components/base/AppEmpty.vue'
 import AppBottleQueryFloat from '@/components/base/AppBottleQueryFloat.vue'
 import AppIcon from '@/components/base/AppIcon.vue'
-import { getUser } from '@/services/auth'
+import { getUser, onAuthChange } from '@/services/auth'
 import { normalizePagePath } from '@/services/pageAcl'
 import {
 	SAFETY_INSPECTION_HOME_PATH,
@@ -62,18 +62,29 @@ const props = defineProps({
 	bodyPadding: { type: Boolean, default: true }
 })
 
-const { requirePageView } = useAuthGuard()
-const showBottleQueryFloat = computed(() => !props.hideBottleQuery)
+const authTick = ref(0)
+const stopAuthWatch = onAuthChange(() => { authTick.value += 1 })
+onBeforeUnmount(stopAuthWatch)
+
+const { requirePageView, canViewPage } = useAuthGuard()
+const showBottleQueryFloat = computed(() => {
+	void authTick.value
+	return !props.hideBottleQuery && (canViewPage('/pages/bottle/timeline') || canViewPage('/pages/pda/bottle-query'))
+})
 const currentPagePath = computed(() => {
 	const pages = getCurrentPages()
 	const current = pages[pages.length - 1]
 	return normalizePagePath(current?.route || '')
 })
 const isSafetyRedirect = computed(() => {
+	void authTick.value
 	const user = getUser()
 	return isSafetyInspectorRole(user) && !isSafetyInspectionPagePath(currentPagePath.value)
 })
-const isDenied = computed(() => Boolean(currentPagePath.value) && !requirePageView(currentPagePath.value))
+const isDenied = computed(() => {
+	void authTick.value
+	return Boolean(currentPagePath.value) && !requirePageView(currentPagePath.value)
+})
 
 onMounted(() => {
 	if (!isSafetyRedirect.value) return

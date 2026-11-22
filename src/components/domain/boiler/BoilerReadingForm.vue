@@ -89,12 +89,12 @@ import { boilerCall, stationNow, volume, pendingKey, pendingOperation } from '@/
 const props = defineProps({ record: Object, exchange: Boolean, date: String })
 const emit = defineEmits(['saved', 'cancel'])
 const swap = props.exchange || props.record?.kind === 'exchange'
-const today = stationNow().slice(0, 10)
+const today = computed(() => props.date || stationNow().slice(0, 10))
 const title = props.record ? (swap ? '更正换表记录' : '更正晨读') : swap ? '登记换表或归零' : '登记晨读'
 const row = props.record
 const form = reactive({
 	kind: swap ? 'exchange' : 'reading',
-	day: row?.day || props.date || today,
+	day: row?.day || props.date || today.value,
 	time: row?.time || stationNow().slice(11),
 	side: row?.side || 'after',
 	value: row ? String(row.value / 10000) : '',

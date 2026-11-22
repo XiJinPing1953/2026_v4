@@ -30,7 +30,26 @@ function documentFromResult(result, id, name) {
 const fingerprint = value => JSON.stringify(value, (_key, child) => child && typeof child === 'object' && !Array.isArray(child)
   ? Object.fromEntries(Object.keys(child).sort().map(key => [key, child[key]])) : child)
 
-async function readBriefFinance(db, data, helpers, range, { version, summarizeOperations, primaryOnly = false }) {
+function normalizeBriefPermissions(permissions) {
+  if (!permissions || typeof permissions !== 'object') {
+    return { sales: true, statement: true, business: true, cash: true, fillings: true, operations: true, customer_list: true }
+  }
+  const sales = permissions.sales !== false
+  const statement = permissions.statement !== false
+  const business = permissions.business !== undefined ? Boolean(permissions.business) : (sales && statement)
+  const cash = permissions.cash !== false
+  const fillings = permissions.fillings !== false
+  const operations = permissions.operations !== undefined ? Boolean(permissions.operations) : (sales && fillings)
+  const customer_list = permissions.customer_list !== false
+  return { sales, statement, business, cash, fillings, operations, customer_list }
+}
+
+function forbiddenIssue(sourceType) {
+  return { code: 'domain_forbidden', message: '当前账号无查看权限', ...(sourceType ? { source_type: sourceType } : {}) }
+}
+
+async function readBriefFinance(db, data, helpers, range, { version, summarizeOperations, primaryOnly = false, permissions = null }) {
+  const perms = normalizeBriefPermissions(permissions)
   const analysisPlan = A.analysisPlan(data.period || 'yesterday', range)
   const sourceRange = primaryOnly ? range : analysisPlan.read_range
   const expandedRange = sourceRange.start < range.start || sourceRange.end > range.end
@@ -73,8 +92,11 @@ async function readBriefFinance(db, data, helpers, range, { version, summarizeOp
       failed(tags, error, name); return []
     }
   }
-  const customers = await read(F.TABLES.customers, {}, ALL, { is_hidden: true, settlement_customer_id: true, default_price_unit: true, name: true, qr_code: true })
-  const visibilityKnown = !errors.business.length
+  const needsCustomers = perms.sales || perms.business || perms.cash
+  const customers = needsCustomers
+    ? await read(F.TABLES.customers, {}, ALL, { is_hidden: true, settlement_customer_id: true, default_price_unit: true, name: true, qr_code: true })
+    : []
+  const visibilityKnown = needsCustomers ? !errors.business.length : true
   const hidden = customers.filter(row => row.is_hidden === true).map(row => row._id)
   const hiddenIds = new Set(hidden.map(F.text))
   const customerWhere = buildNotHiddenCustomerFieldsWhere(command, hidden, ['customer_id'])
@@ -136,14 +158,17 @@ async function readBriefFinance(db, data, helpers, range, { version, summarizeOp
     }))
     return mergeRows(rows)
   }
-  // One full source read serves the displayed period, comparison windows and
-  // seven completed days. Validation is applied after slicing each domain, so
-  // a bad historical row cannot invalidate today's otherwise independent value.
+  const salesTags = [
+    ...(perms.business ? ['business', 'settlement', 'analysis_business'] : []),
+    ...(perms.business && perms.cash ? ['evidence'] : []),
+    ...(perms.operations ? ['operations'] : []),
+    'analysis_sales'
+  ]
   const [analysisSales, analysisFlows, analysisReceipts, fillings] = await Promise.all([
-    safeRead(F.TABLES.sales, dated('date', saleVisibility, false, sourceRange), ['business', 'settlement', 'evidence', 'operations', 'analysis_sales', 'analysis_business'], { expanded: expandedRange }),
-    safeRead(F.TABLES.flows, dated('biz_date', customerWhere, true, sourceRange), ['business', 'settlement', 'evidence', 'analysis_business'], { expanded: expandedRange }),
-    safeRead(F.TABLES.receipts, dated('biz_date', customerWhere, true, sourceRange), ['cash', 'destinations', 'analysis_cash'], { expanded: expandedRange }),
-    read('crm_fillings', dateWhere('date'), ['operations'])
+    perms.sales ? safeRead(F.TABLES.sales, dated('date', saleVisibility, false, sourceRange), salesTags, { expanded: expandedRange }) : Promise.resolve([]),
+    perms.business ? safeRead(F.TABLES.flows, dated('biz_date', customerWhere, true, sourceRange), ['business', 'settlement', ...(perms.cash ? ['evidence'] : []), 'analysis_business'], { expanded: expandedRange }) : Promise.resolve([]),
+    perms.cash ? safeRead(F.TABLES.receipts, dated('biz_date', customerWhere, true, sourceRange), ['cash', ...(perms.business ? ['destinations'] : []), 'analysis_cash'], { expanded: expandedRange }) : Promise.resolve([]),
+    perms.operations ? read('crm_fillings', dateWhere('date'), ['operations']) : Promise.resolve([])
   ])
   const sales = analysisSales.filter(row => A.contains(range, row.date))
   const flows = analysisFlows.filter(row => A.contains(range, row.biz_date))
@@ -156,54 +181,61 @@ async function readBriefFinance(db, data, helpers, range, { version, summarizeOp
     const selectedIds = new Set(rows.map(row => F.text(row._id)))
     for (const id of sourceCache.get(name)?.keys() || []) if (!selectedIds.has(id)) sourceCache.get(name).delete(id)
   }
-  const cashReceipts = periodReceipts.filter(row => isCashReceipt(row) && Number(row.amount) > 0)
-  const cohort = new Set([...sales.map(row => `sale:${row._id}`), ...flows.map(row => `flow_settlement:${row._id}`)])
+  const cashReceipts = perms.cash ? periodReceipts.filter(row => isCashReceipt(row) && Number(row.amount) > 0) : []
+  const cohort = perms.business ? new Set([...sales.map(row => `sale:${row._id}`), ...flows.map(row => `flow_settlement:${row._id}`)]) : new Set()
   const cashReceiptIds = new Set(cashReceipts.map(row => F.text(row._id)))
-  const intakeRead = () => byIds(F.TABLES.intakes, periodReceipts.filter(row => row.source_type === 'cashier_intake').map(row => row.intake_id || row.source_id), ['cash', 'destinations'])
-  let cohortAllocations, cashAllocations, intakes
-  if (cohort.size + cashReceiptIds.size > BATCH) {
-    // On Alipay, many target/receipt OR-in predicates scan the allocation table
-    // repeatedly and can time out. For a large cohort, read the visible table
-    // once with complete keyset pagination, then select the same references.
-    // readComplete's row limit and the final scope recheck still apply; a failed
-    // full read invalidates both uses rather than returning a partial subtotal.
-    const [allAllocations, intakeRows] = await Promise.all([
-      safeRead(F.TABLES.allocations, customerWhere || {}, ['evidence', 'destinations']), intakeRead()
-    ])
-    const cohortIds = new Set([...sales, ...flows].map(row => F.text(row._id)))
-    const flowIds = new Set(flows.map(row => F.text(row._id)))
-    cohortAllocations = allAllocations.filter(row => ['target_id', 'sale_id'].some(key => cohortIds.has(F.text(row[key]))) || flowIds.has(F.text(row.flow_settlement_id)))
-    cashAllocations = allAllocations.filter(row => cashReceiptIds.has(F.text(row.receipt_id)))
-    intakes = intakeRows
-  } else {
-    const [saleRows, flowRows, cashRows, intakeRows] = await Promise.all([
-      byIds(F.TABLES.allocations, sales.map(row => row._id), ['evidence'], { fields: ['target_id', 'sale_id'] }),
-      byIds(F.TABLES.allocations, flows.map(row => row._id), ['evidence'], { fields: ['target_id', 'sale_id', 'flow_settlement_id'] }),
-      byIds(F.TABLES.allocations, [...cashReceiptIds], ['destinations'], { fields: ['receipt_id'] }), intakeRead()
-    ])
-    cohortAllocations = mergeRows(saleRows, flowRows); cashAllocations = cashRows; intakes = intakeRows
+  const intakeRead = () => perms.cash ? byIds(F.TABLES.intakes, periodReceipts.filter(row => row.source_type === 'cashier_intake').map(row => row.intake_id || row.source_id), ['cash', ...(perms.business ? ['destinations'] : [])]) : Promise.resolve([])
+  const allowDestinations = perms.cash && perms.business
+  const allowEvidence = perms.cash && perms.business
+  let cohortAllocations = [], cashAllocations = [], intakes = []
+  if (allowDestinations || allowEvidence) {
+    if ((allowEvidence ? cohort.size : 0) + (allowDestinations ? cashReceiptIds.size : 0) > BATCH) {
+      const [allAllocations, intakeRows] = await Promise.all([
+        safeRead(F.TABLES.allocations, customerWhere || {}, [...(allowEvidence ? ['evidence'] : []), ...(allowDestinations ? ['destinations'] : [])]),
+        intakeRead()
+      ])
+      const cohortIds = new Set([...sales, ...flows].map(row => F.text(row._id)))
+      const flowIds = new Set(flows.map(row => F.text(row._id)))
+      cohortAllocations = allowEvidence ? allAllocations.filter(row => ['target_id', 'sale_id'].some(key => cohortIds.has(F.text(row[key]))) || flowIds.has(F.text(row.flow_settlement_id))) : []
+      cashAllocations = allowDestinations ? allAllocations.filter(row => cashReceiptIds.has(F.text(row.receipt_id))) : []
+      intakes = intakeRows
+    } else {
+      const [saleRows, flowRows, cashRows, intakeRows] = await Promise.all([
+        allowEvidence ? byIds(F.TABLES.allocations, sales.map(row => row._id), ['evidence'], { fields: ['target_id', 'sale_id'] }) : Promise.resolve([]),
+        allowEvidence ? byIds(F.TABLES.allocations, flows.map(row => row._id), ['evidence'], { fields: ['target_id', 'sale_id', 'flow_settlement_id'] }) : Promise.resolve([]),
+        allowDestinations ? byIds(F.TABLES.allocations, [...cashReceiptIds], ['destinations'], { fields: ['receipt_id'] }) : Promise.resolve([]),
+        intakeRead()
+      ])
+      cohortAllocations = mergeRows(saleRows, flowRows); cashAllocations = cashRows; intakes = intakeRows
+    }
+  } else if (perms.cash) {
+    intakes = await intakeRead()
   }
   const targetIds = { sales: [], flows: [], debts: [] }
-  for (const row of cashAllocations) try {
-    if (!F.active(row, 'allocations')) continue
-    const ref = F.targetRef(row); targetIds[ref.kind].push(ref.id)
-  } catch (error) { failed(['destinations'], error, F.TABLES.allocations) }
+  if (allowDestinations) {
+    for (const row of cashAllocations) try {
+      if (!F.active(row, 'allocations')) continue
+      const ref = F.targetRef(row); targetIds[ref.kind].push(ref.id)
+    } catch (error) { failed(['destinations'], error, F.TABLES.allocations) }
+  }
   const [evidenceReceipts, destinationSales, destinationFlows, destinationDebts, refunds] = await Promise.all([
-    byIds(F.TABLES.receipts, cohortAllocations.filter(row => !row.status || row.status === 'posted').map(row => row.receipt_id), ['evidence']),
-    byIds(F.TABLES.sales, targetIds.sales, ['destinations'], { visible: saleVisibility }),
-    byIds(F.TABLES.flows, targetIds.flows, ['destinations']),
-    byIds(F.TABLES.debts, targetIds.debts, ['destinations']),
-    byIds(F.TABLES.receipts, cashReceipts.map(row => row.customer_id), ['destinations'], { fields: ['customer_id'],
-      extra: command.and([{ status: 'posted' }, { amount: command.lt(0) }]) })
+    allowEvidence ? byIds(F.TABLES.receipts, cohortAllocations.filter(row => !row.status || row.status === 'posted').map(row => row.receipt_id), ['evidence']) : Promise.resolve([]),
+    allowDestinations ? byIds(F.TABLES.sales, targetIds.sales, ['destinations'], { visible: saleVisibility }) : Promise.resolve([]),
+    allowDestinations ? byIds(F.TABLES.flows, targetIds.flows, ['destinations']) : Promise.resolve([]),
+    allowDestinations ? byIds(F.TABLES.debts, targetIds.debts, ['destinations']) : Promise.resolve([]),
+    allowDestinations ? byIds(F.TABLES.receipts, cashReceipts.map(row => row.customer_id), ['destinations'], { fields: ['customer_id'],
+      extra: command.and([{ status: 'posted' }, { amount: command.lt(0) }]) }) : Promise.resolve([])
   ])
   // Refund links can include several sources. Read every linked source of a
   // relevant refund, including outside the selected period, to verify ownership.
   const cashIds = new Set(cashReceipts.map(row => row._id)), refundSourceIds = []
-  for (const row of refunds) if (Array.isArray(row.refund_sources) && row.refund_sources.some(link => cashIds.has(F.text(link.id))))
-    for (const link of row.refund_sources) refundSourceIds.push(link.id)
-  const refundSources = await byIds(F.TABLES.receipts, refundSourceIds, ['destinations'])
-  const analysisIntakes = await byIds(F.TABLES.intakes,
-    analysisReceipts.filter(row => row.source_type === 'cashier_intake').map(row => row.intake_id || row.source_id), ['analysis_cash'])
+  if (allowDestinations) {
+    for (const row of refunds) if (Array.isArray(row.refund_sources) && row.refund_sources.some(link => cashIds.has(F.text(link.id))))
+      for (const link of row.refund_sources) refundSourceIds.push(link.id)
+  }
+  const refundSources = allowDestinations ? await byIds(F.TABLES.receipts, refundSourceIds, ['destinations']) : []
+  const analysisIntakes = perms.cash ? await byIds(F.TABLES.intakes,
+    analysisReceipts.filter(row => row.source_type === 'cashier_intake').map(row => row.intake_id || row.source_id), ['analysis_cash']) : []
 
   // Recheck every scope after all dependencies were read. Counts and timestamps
   // detect supported changes, but are not an atomic historical snapshot.
@@ -231,22 +263,51 @@ async function readBriefFinance(db, data, helpers, range, { version, summarizeOp
       if (fingerprint(row) !== record.fingerprint) throw new FinancialReadError('records_changed_during_brief', { source: record.name })
     } catch (error) { if (record.tags.some(tag => CORE.includes(tag))) sourceReadComplete = false; failed(record.tags, error, record.name) }
   }))
-  const business = F.businessSummary({ sales, flows, customers }, errors.business, errors.settlement)
-  const cash = F.cashSummary({ receipts: periodReceipts, intakes, customers }, errors.cash)
-  cash.evidence = F.sourceEvidence({ customers, cohort, cohortSales: sales, cohortFlows: flows, sales, flows, debts: [],
-    receipts: evidenceReceipts, allocations: cohortAllocations }, errors.evidence)
-  cash.destinations = F.cashDestinations({ customers, periodReceipts, receipts: mergeRows(periodReceipts, refundSources),
-    allocations: cashAllocations, sales: destinationSales, flows: destinationFlows, debts: destinationDebts, refunds }, range,
-  [...errors.destinations, ...(!cash.complete ? cash.issues : [])])
+  const business = perms.business
+    ? F.businessSummary({ sales, flows, customers }, errors.business, errors.settlement)
+    : {
+        ...F.unavailable(['sales', 'flow', 'total', 'net', 'positive', 'negative'], [forbiddenIssue(F.TABLES.sales)]),
+        authorized: false,
+        positive_settlement: {
+          ...F.unavailable(['principal', 'allocated', 'sale_rounding', 'receipt_rounding', 'rounding', 'outstanding'], [forbiddenIssue(F.TABLES.sales)]),
+          as_of: 'current',
+          authorized: false
+        }
+      }
+  const cash = perms.cash
+    ? F.cashSummary({ receipts: periodReceipts, intakes, customers }, errors.cash)
+    : {
+        ...F.unavailable(['received', 'refund', 'net'], [forbiddenIssue(F.TABLES.receipts)]),
+        scope: 'posted_receipts',
+        authorized: false
+      }
+  cash.evidence = allowEvidence
+    ? F.sourceEvidence({ customers, cohort, cohortSales: sales, cohortFlows: flows, sales, flows, debts: [],
+      receipts: evidenceReceipts, allocations: cohortAllocations }, errors.evidence)
+    : { ...F.state([forbiddenIssue(F.TABLES.receipts)]), authorized: false }
+  cash.destinations = allowDestinations
+    ? F.cashDestinations({ customers, periodReceipts, receipts: mergeRows(periodReceipts, refundSources),
+      allocations: cashAllocations, sales: destinationSales, flows: destinationFlows, debts: destinationDebts, refunds }, range,
+    [...errors.destinations, ...(!cash.complete ? cash.issues : [])])
+    : {
+        ...F.unavailable(['same_period', 'prior_period', 'future_period', 'other', 'refunded_after_or_current',
+          'remaining_prepay', 'remaining_settlement', 'remaining_unknown', 'total'], [forbiddenIssue(F.TABLES.receipts)]),
+        basis: 'current_allocation',
+        authorized: false
+      }
   let operations
-  try {
-    if (errors.operations.length) operations = F.unavailable(OP_FIELDS, errors.operations)
-    else {
-      const scope = F.scopeFor(customers)
-      for (const row of sales) scope.owner(row, 'sales')
-      operations = { ...summarizeOperations(sales.filter(row => F.active(row, 'sales')), fillings, helpers), ...F.state() }
-    }
-  } catch (error) { operations = F.unavailable(OP_FIELDS, [F.issue(error, allowed)]) }
+  if (!perms.operations) {
+    operations = { ...F.unavailable(OP_FIELDS, [forbiddenIssue(F.TABLES.sales)]), authorized: false }
+  } else {
+    try {
+      if (errors.operations.length) operations = F.unavailable(OP_FIELDS, errors.operations)
+      else {
+        const scope = F.scopeFor(customers)
+        for (const row of sales) scope.owner(row, 'sales')
+        operations = { ...summarizeOperations(sales.filter(row => F.active(row, 'sales')), fillings, helpers), ...F.state() }
+      }
+    } catch (error) { operations = F.unavailable(OP_FIELDS, [F.issue(error, allowed)]) }
+  }
   // Sanitize IDs once more before crossing the endpoint boundary. Missing or
   // hidden references are described using the visible referring source only.
   for (const domain of [business, business.positive_settlement, cash, cash.evidence, cash.destinations, operations])
@@ -254,14 +315,23 @@ async function readBriefFinance(db, data, helpers, range, { version, summarizeOp
       ? Object.fromEntries(Object.entries(row).filter(([key]) => key !== 'source_id')) : row)
   const complete = [business, business.positive_settlement, cash, cash.evidence, cash.destinations, operations].every(row => row.complete)
   const analysisMetadata = { read_started_at: started, read_completed_at: Date.now(),
-    issues: { sales: errors.analysis_sales, business: errors.analysis_business, cash: errors.analysis_cash } }
+    issues: {
+      sales: perms.sales ? errors.analysis_sales : [forbiddenIssue(F.TABLES.sales)],
+      business: perms.business ? errors.analysis_business : [forbiddenIssue(F.TABLES.sales)],
+      cash: perms.cash ? errors.analysis_cash : [forbiddenIssue(F.TABLES.receipts)]
+    } }
+  const analysisHelpers = {
+    ...helpers,
+    canReadCustomerAnalysis: helpers.canReadCustomerAnalysis !== false && perms.customer_list,
+    canReadBusinessAnalysis: perms.business
+  }
   let analysisBundle
-  try { analysisBundle = A.buildAnalysis({ customers, sales: analysisSales, flows: analysisFlows, receipts: analysisReceipts, intakes: analysisIntakes }, helpers, analysisPlan, analysisMetadata) }
+  try { analysisBundle = A.buildAnalysis({ customers, sales: analysisSales, flows: analysisFlows, receipts: analysisReceipts, intakes: analysisIntakes }, analysisHelpers, analysisPlan, analysisMetadata) }
   catch (error) {
     // An analysis-only overflow or unexpected source shape cannot erase the
     // independently computed current brief. A failed comparison is not zero.
     const issues = [F.issue(error, allowed)]
-    analysisBundle = A.buildAnalysis({ customers: [], sales: [], flows: [], receipts: [], intakes: [] }, helpers, analysisPlan,
+    analysisBundle = A.buildAnalysis({ customers: [], sales: [], flows: [], receipts: [], intakes: [] }, analysisHelpers, analysisPlan,
       { ...analysisMetadata, issues: { sales: issues, business: issues, cash: issues } })
   }
   if (data.section === 'brief_sources') return A.sourcePage(analysisBundle, data)
@@ -271,12 +341,20 @@ async function readBriefFinance(db, data, helpers, range, { version, summarizeOp
     // its finance dependencies once, with the original completeness checks.
     // Keep the failed historical analysis explicit; never publish the empty
     // historical buckets produced by the smaller fallback read as real zeros.
-    const currentResult = await readBriefFinance(db, data, helpers, range, { version, summarizeOperations, primaryOnly: true })
+    const currentResult = await readBriefFinance(db, data, helpers, range, { version, summarizeOperations, primaryOnly: true, permissions: perms })
     if (currentResult.code === 0 && currentResult.data) currentResult.data.analysis = analysisBundle.analysis
     return currentResult
   }
+  const authorized = {
+    sales: perms.sales,
+    business: perms.business,
+    cash: perms.cash,
+    fillings: perms.fillings,
+    operations: perms.operations,
+    drivers: perms.business && analysisHelpers.canReadCustomerAnalysis
+  }
   return { code: 0, data: { section: 'brief', version, finance_version: F.VERSION, period: data.period || 'yesterday', range, money_scale: 3,
-    business, cash, operations, complete, read_complete: sourceReadComplete, analysis: analysisBundle.analysis,
+    business, cash, operations, complete, read_complete: sourceReadComplete, analysis: analysisBundle.analysis, authorized,
     accounting: { complete, status: complete ? 'resolved' : 'unresolved' }, updated_at: Date.now(),
     read_started_at: started, read_completed_at: Date.now(), consistency: 'live_read_non_atomic', snapshot_consistent: false } }
 }

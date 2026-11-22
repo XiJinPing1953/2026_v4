@@ -38,6 +38,10 @@ test('combined due filter uses the same bottle scope for list and batch preview'
 			bottle('04-day-61', dateAtOffset(61)),
 			bottle('05-invalid', 'not-a-date'),
 			bottle('06-inactive', dateAtOffset(-1), { is_active: false }),
+			bottle('TRUCK-9335Z', dateAtOffset(-1)),
+			bottle('PDA-SCALE-B001', dateAtOffset(-1)),
+			bottle('000', dateAtOffset(-1)),
+			bottle('900', dateAtOffset(-1), { equipment_type: '测试气瓶' }),
 			bottle('07-other-module', dateAtOffset(61), {
 				pressure_gauge_next_check_date: dateAtOffset(-1),
 				safety_valve_next_check_date: dateAtOffset(60)

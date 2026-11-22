@@ -181,8 +181,8 @@ test('tank views display corrected values while preserving raw PLC references an
 	assert.equal(sandbox.tankTelemetry.estimatedWeightT, null)
 	assert.equal(sandbox.format(null, '吨', 3), '-- 吨')
 	assert.equal(sandbox.format(0, '吨', 3), '0.000 吨')
-	assert.equal((dashboard.match(/估算储罐重量/g) || []).length, 2, 'both dashboard layouts use the new weight')
-	assert.equal((dashboard.match(/\{\{ tankRawText \}\}/g) || []).length, 2)
+	assert.equal((dashboard.match(/估算储罐重量/g) || []).length, 1, 'unified tank card displays the new weight')
+	assert.equal((dashboard.match(/\{\{ tankRawText \}\}/g) || []).length, 1)
 	assert.match(dashboard, /formatTankValue\(tankTelemetry\.correctedLevelKpa, 'kPa'\)/)
 	assert.match(dashboard, /formatTankValue\(tankTelemetry\.estimatedWeightT, '吨', 3\)/)
 

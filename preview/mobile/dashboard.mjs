@@ -20,6 +20,23 @@ export function dashboardFixture(data = {}) {
 	const selected = period === 'yesterday' ? date(Date.parse(today) - day) : today
 	const range = { start: period === 'month' ? today.slice(0, 7) + '-01' : selected, end: selected, today }
 	const fixture = typeof window === 'undefined' ? '' : new URLSearchParams(window.location.search).get('fixture')
+	if (data.section === 'quick' || data.section === 'tank') {
+		const count = (overdue, due_60d) => ({ overdue, due_60d, total: overdue + due_60d })
+		const sample = now - 5000
+		const tank = { status: 'online', sampled_at: sample, updated_at: sample, pressure_mpa: 0.47,
+			level_kpa: 12.5, level_percent: 61, lng_weight_t: 21.4,
+			display: { status: 'live', sampled_at: sample, source_sampled_at: sample,
+				corrected_level_kpa: 12.34, estimated_weight_t: 21.1 } }
+		if (data.section === 'tank') return { code: 0, data: { section: 'tank', tank } }
+		return { code: 0, data: {
+			section: 'quick', authorized: { anomaly: true, bottle_assets: true, inspection_due: true, tank: true },
+			kpi: { anomaly_open: 3, at_customer: 135, in_station: 120 },
+			inspection_due: { bottle: count(1, 2), gauge: count(1, 1), valve: count(0, 1),
+				total: count(2, 4), bottles: count(2, 3) },
+			tank,
+			updated_at: now
+		} }
+	}
 	if (fixture === 'brief-incomplete') return { code: 409, msg: '本地示例：账务来源待核，本次未返回完整合计' }
 	const empty = fixture === 'empty'
 	const multiplier = empty ? 0 : period === 'month' ? 19 : period === 'today' ? 0.5 : 1

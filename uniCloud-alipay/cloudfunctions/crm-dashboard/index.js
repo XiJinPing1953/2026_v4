@@ -6,11 +6,20 @@ const { isCashReceipt } = require('./receiptSourceLocal')
 const sumMoney = values => saleAccounting.sumMoneyByScale(values, 3)
 
 let ensureActionAcl = null
+let hasPagePermission = null
 try {
-	;({ ensureActionAcl } = require('../common/pageAcl'))
+	const commonAcl = require('../common/pageAcl')
+	if (typeof commonAcl?.ensureActionAcl !== 'function' || typeof commonAcl?.hasPagePermission !== 'function') {
+		throw new Error('common pageAcl 缺少 ensureActionAcl 或 hasPagePermission')
+	}
+	;({ ensureActionAcl, hasPagePermission } = commonAcl)
 } catch (err) {
 	console.warn('[crm-dashboard] fallback to local pageAcl helpers', err && err.message)
-	;({ ensureActionAcl } = require('./pageAclLocal'))
+	const localAcl = require('./pageAclLocal')
+	if (typeof localAcl?.ensureActionAcl !== 'function' || typeof localAcl?.hasPagePermission !== 'function') {
+		throw new Error('[crm-dashboard] 鉴权依赖缺失：缺少 ensureActionAcl 或 hasPagePermission')
+	}
+	;({ ensureActionAcl, hasPagePermission } = localAcl)
 }
 const db = uniCloud.database()
 const dbCmd = db.command
@@ -232,14 +241,21 @@ async function fetchAll(collection, where, field) {
 	return readComplete(collection, where, { command: dbCmd, field, source: 'dashboard' })
 }
 
+function inspectionCount(response) {
+	const total = response?.total
+	if (!Number.isSafeInteger(total) || total < 0) throw new Error('检验到期数量暂时无法核实')
+	return total
+}
+
 async function countInspectionDueByField(field, today, dueEnd, hiddenWhere = null) {
 	const validDateRx = db.RegExp({ regexp: '^\\d{4}-\\d{2}-\\d{2}$', options: '' })
 	const overdueWhere = dbCmd.and([{ is_active: true }, { [field]: validDateRx }, { [field]: dbCmd.lt(today) }])
 	const dueWhere = dbCmd.and([{ is_active: true }, { [field]: validDateRx }, { [field]: dbCmd.gte(today) }, { [field]: dbCmd.lte(dueEnd) }])
-	const overdueRes = await bottles.where(mergeVisibilityWhere(dbCmd, overdueWhere, hiddenWhere)).count()
-	const dueRes = await bottles.where(mergeVisibilityWhere(dbCmd, dueWhere, hiddenWhere)).count()
-	const overdue = Number(overdueRes.total || 0)
-	const due60 = Number(dueRes.total || 0)
+	const assets = buildBottleAssetStatusWhere(null, hiddenWhere)
+	const overdueRes = await bottles.where(dbCmd.and([overdueWhere, assets])).count()
+	const dueRes = await bottles.where(dbCmd.and([dueWhere, assets])).count()
+	const overdue = inspectionCount(overdueRes)
+	const due60 = inspectionCount(dueRes)
 	return {
 		overdue,
 		due_60d: due60,
@@ -387,7 +403,7 @@ async function getTankTelemetryDebugV1(user, data, requestId) {
 function buildBottleAssetStatusWhere(status, hiddenWhere = null) {
 	// Vehicle/placeholder numbers and the dedicated PDA test fixtures are not cylinder assets.
 	const where = {
-		status,
+		...(status ? { status } : {}),
 		is_active: true,
 		bottle_no: db.RegExp({ regexp: '^(?!0+$)(?!TRUCK-)(?!PDA-SCALE-)[A-Z0-9]', options: 'i' }),
 		equipment_type: dbCmd.neq('测试气瓶')
@@ -395,29 +411,149 @@ function buildBottleAssetStatusWhere(status, hiddenWhere = null) {
 	return mergeVisibilityWhere(dbCmd, where, hiddenWhere)
 }
 
-async function quickStatusV1() {
-	const hidden = await fetchHiddenCustomerIds(customers)
-	const bottleHiddenWhere = buildNotHiddenCustomerFieldsWhere(dbCmd, hidden, ['current_customer_id'])
+async function countInspectionDueBottles(today, dueEnd, hiddenWhere = null) {
+	const validDateRx = db.RegExp({ regexp: '^\\d{4}-\\d{2}-\\d{2}$', options: '' })
+	const dueFields = ['bottle_next_check_date', 'pressure_gauge_next_check_date', 'safety_valve_next_check_date']
+	const overdueWhere = dbCmd.and([
+		{ is_active: true },
+		dbCmd.or(dueFields.map((field) => dbCmd.and([{ [field]: validDateRx }, { [field]: dbCmd.lt(today) }])))
+	])
+	const totalWhere = dbCmd.and([
+		{ is_active: true },
+		dbCmd.or(dueFields.map((field) => dbCmd.and([{ [field]: validDateRx }, { [field]: dbCmd.lte(dueEnd) }])))
+	])
+	const assets = buildBottleAssetStatusWhere(null, hiddenWhere)
+	const [overdueRes, totalRes] = await Promise.all([
+		bottles.where(dbCmd.and([overdueWhere, assets])).count(),
+		bottles.where(dbCmd.and([totalWhere, assets])).count()
+	])
+	const overdue = inspectionCount(overdueRes)
+	const total = inspectionCount(totalRes)
+	return {
+		overdue,
+		due_60d: Math.max(total - overdue, 0),
+		total
+	}
+}
+
+function resolveDashboardPermissions(user) {
+	if (typeof hasPagePermission !== 'function') {
+		throw new Error('页面权限校验依赖缺失：hasPagePermission 不可用')
+	}
+	const can = (pagePath, action = 'view') => Boolean(hasPagePermission(user, pagePath, action))
+	const anomaly = can('/pages/bottle/anomaly', 'view')
+	const inspection = can('/pages/bottle/inspection', 'view')
+	const bottleAssets = can('/pages/bottle/list', 'view')
+	const tank = can('/pages/gas-in/list', 'view')
+	const sales = can('/pages/sale/list', 'view')
+	const statement = can('/pages/customer/statement', 'view')
+	const business = sales && statement
+	const cash = can('/pages/cashier/receipt-intake', 'view')
+	const fillings = can('/pages/filling/list', 'view')
+	const operations = sales && fillings
+	const customerList = can('/pages/customer/list', 'view')
+	return {
+		anomaly,
+		inspection,
+		bottle_assets: bottleAssets,
+		tank,
+		sales,
+		statement,
+		business,
+		cash,
+		fillings,
+		operations,
+		customer_list: customerList,
+		tank_loss: tank && fillings
+	}
+}
+
+async function ensureRequiredPages(user, action, pagePaths, requestId) {
+	for (const pagePath of pagePaths) {
+		const acl = await ensureActionAcl(user, action, {
+			[action]: [{ pagePath, action: 'view' }]
+		}, [], { recordLog, requestId, cloudFunction: 'crm-dashboard' })
+		if (!acl.ok) return acl
+	}
+	return { ok: true }
+}
+
+async function quickStatusV1(user, perms, requestId) {
+	if (!perms.anomaly && !perms.inspection && !perms.bottle_assets && !perms.tank) {
+		const acl = await ensureActionAcl(user, 'quickStatusV1', {
+			quickStatusV1: [
+				{ pagePath: '/pages/bottle/anomaly', action: 'view' },
+				{ pagePath: '/pages/bottle/inspection', action: 'view' },
+				{ pagePath: '/pages/bottle/list', action: 'view' },
+				{ pagePath: '/pages/gas-in/list', action: 'view' }
+			]
+		}, [], { recordLog, requestId, cloudFunction: 'crm-dashboard' })
+		if (!acl.ok) return { code: acl.code, msg: acl.msg }
+	}
+	const needsVisibility = perms.bottle_assets || perms.inspection
+	const hidden = needsVisibility ? await fetchHiddenCustomerIds(customers) : []
+	const bottleHiddenWhere = needsVisibility ? buildNotHiddenCustomerFieldsWhere(dbCmd, hidden, ['current_customer_id']) : null
 	const today = formatDateCN(getCNDate()), end = addDaysDateCN(today, 60)
 	const [anomaly, atCustomer, inStation, tank] = await Promise.all([
-		anomalies.where({ status: 'open' }).count(),
-		bottles.where(buildBottleAssetStatusWhere('at_customer', bottleHiddenWhere)).count(),
-		bottles.where(buildBottleAssetStatusWhere('in_station')).count(), getTankTelemetrySummary()
+		perms.anomaly ? anomalies.where({ status: 'open' }).count() : Promise.resolve(null),
+		perms.bottle_assets ? bottles.where(buildBottleAssetStatusWhere('at_customer', bottleHiddenWhere)).count() : Promise.resolve(null),
+		perms.bottle_assets ? bottles.where(buildBottleAssetStatusWhere('in_station')).count() : Promise.resolve(null),
+		perms.tank ? getTankTelemetrySummary() : Promise.resolve(null)
 	])
-	const [bottle, gauge, valve] = await Promise.all([
-		countInspectionDueByField('bottle_next_check_date', today, end, bottleHiddenWhere),
-		countInspectionDueByField('pressure_gauge_next_check_date', today, end, bottleHiddenWhere),
-		countInspectionDueByField('safety_valve_next_check_date', today, end, bottleHiddenWhere)
-	])
-	const overdue = bottle.overdue + gauge.overdue + valve.overdue
-	const due = bottle.due_60d + gauge.due_60d + valve.due_60d
-	return { code: 0, data: { section: 'quick', kpi: { anomaly_open: anomaly.total, at_customer: atCustomer.total, in_station: inStation.total },
-		inspection_due: { bottle, gauge, valve, today, due_end: end, total: { overdue, due_60d: due, total: overdue + due } }, tank, updated_at: Date.now() } }
+	let inspectionDue = null
+	if (perms.inspection) {
+		const [bottle, gauge, valve, distinctBottles] = await Promise.all([
+			countInspectionDueByField('bottle_next_check_date', today, end, bottleHiddenWhere),
+			countInspectionDueByField('pressure_gauge_next_check_date', today, end, bottleHiddenWhere),
+			countInspectionDueByField('safety_valve_next_check_date', today, end, bottleHiddenWhere),
+			countInspectionDueBottles(today, end, bottleHiddenWhere)
+		])
+		const overdue = bottle.overdue + gauge.overdue + valve.overdue
+		const due = bottle.due_60d + gauge.due_60d + valve.due_60d
+		inspectionDue = {
+			bottle,
+			gauge,
+			valve,
+			bottles: distinctBottles,
+			today,
+			due_end: end,
+			total: { overdue, due_60d: due, total: overdue + due }
+		}
+	}
+	return {
+		code: 0,
+		data: {
+			section: 'quick',
+			authorized: {
+				anomaly: perms.anomaly,
+				bottle_assets: perms.bottle_assets,
+				inspection_due: perms.inspection,
+				tank: perms.tank
+			},
+			kpi: {
+				anomaly_open: anomaly ? anomaly.total : null,
+				at_customer: atCustomer ? atCustomer.total : null,
+				in_station: inStation ? inStation.total : null
+			},
+			inspection_due: inspectionDue,
+			tank,
+			updated_at: Date.now()
+		}
+	}
 }
 
 async function summaryV1(user, data, requestId) {
-	if (data.section === 'quick') return quickStatusV1()
-	if (data.section === 'tank_loss') return require('./tankLoss').readTankLoss(db, data)
+	const perms = resolveDashboardPermissions(user)
+	if (data.section === 'tank') {
+		if (!perms.tank) return { code: 403, msg: '无权查看储罐数据' }
+		return { code: 0, data: { section: 'tank', tank: await getTankTelemetrySummary() } }
+	}
+	if (data.section === 'quick') return quickStatusV1(user, perms, requestId)
+	if (data.section === 'tank_loss') {
+		const acl = await ensureRequiredPages(user, 'tankLoss', ['/pages/gas-in/list', '/pages/filling/list'], requestId)
+		if (!acl.ok) return { code: acl.code, msg: acl.msg }
+		return require('./tankLoss').readTankLoss(db, data)
+	}
 	if (data.section === 'brief_sources') {
 		const sourcePages = {
 			sale_weight_kg: ['/pages/sale/list'], customer_count: ['/pages/sale/list'],
@@ -426,11 +562,30 @@ async function summaryV1(user, data, requestId) {
 		if (!Object.prototype.hasOwnProperty.call(sourcePages, data.metric)) return { code: 400, msg: '不支持的来源指标' }
 		// ensureActionAcl accepts OR rules. This compound source view requires
 		// every contributing source permission, so check them individually.
-		for (const pagePath of sourcePages[data.metric]) {
-			const sourceAcl = await ensureActionAcl(user, 'briefSources', {
-				briefSources: [{ pagePath, action: 'view' }]
+		const acl = await ensureRequiredPages(user, 'briefSources', sourcePages[data.metric], requestId)
+		if (!acl.ok) return { code: acl.code, msg: acl.msg }
+	}
+	if (data.section === 'brief') {
+		if (!perms.sales && !perms.business && !perms.cash) {
+			const acl = await ensureActionAcl(user, 'operatingBrief', {
+				operatingBrief: [
+					{ pagePath: '/pages/sale/list', action: 'view' },
+					{ pagePath: '/pages/customer/statement', action: 'view' },
+					{ pagePath: '/pages/cashier/receipt-intake', action: 'view' }
+				]
 			}, [], { recordLog, requestId, cloudFunction: 'crm-dashboard' })
-			if (!sourceAcl.ok) return { code: sourceAcl.code, msg: sourceAcl.msg }
+			if (!acl.ok) return { code: acl.code, msg: acl.msg }
+		}
+	}
+	if (data.section === 'daily_report') {
+		if (!perms.sales && !perms.fillings) {
+			const acl = await ensureActionAcl(user, 'dailyReport', {
+				dailyReport: [
+					{ pagePath: '/pages/sale/list', action: 'view' },
+					{ pagePath: '/pages/filling/list', action: 'view' }
+				]
+			}, [], { recordLog, requestId, cloudFunction: 'crm-dashboard' })
+			if (!acl.ok) return { code: acl.code, msg: acl.msg }
 		}
 	}
 	if (data.section === 'brief' || data.section === 'daily_report' || data.section === 'brief_sources') {
@@ -439,7 +594,8 @@ async function summaryV1(user, data, requestId) {
 		})
 		return require('./operatingBrief').readOperatingBrief(db, data, {
 			computeSaleAmount, computeSaleWeight, computeSaleBottleCount, detectGasFlowMode, buildCustomerKey,
-			canReadCustomerAnalysis: customerAnalysisAcl.ok
+			canReadCustomerAnalysis: customerAnalysisAcl.ok,
+			permissions: perms
 		})
 	}
 	if (data.section === 'current') {
@@ -450,21 +606,36 @@ async function summaryV1(user, data, requestId) {
 		const current = await require('./currentBrief').readCurrentBrief(db)
 		return { code: 0, data: { ...current, accounting: { status: current.complete ? 'resolved' : 'unresolved' } } }
 	}
+	if (!perms.anomaly && !perms.inspection && !perms.bottle_assets && !perms.tank && !perms.sales && !perms.fillings && !perms.cash) {
+		const acl = await ensureActionAcl(user, 'dashboardFull', {
+			dashboardFull: [
+				{ pagePath: '/pages/sale/list', action: 'view' },
+				{ pagePath: '/pages/bottle/list', action: 'view' },
+				{ pagePath: '/pages/bottle/anomaly', action: 'view' },
+				{ pagePath: '/pages/bottle/inspection', action: 'view' },
+				{ pagePath: '/pages/gas-in/list', action: 'view' },
+				{ pagePath: '/pages/filling/list', action: 'view' },
+				{ pagePath: '/pages/cashier/receipt-intake', action: 'view' }
+			]
+		}, [], { recordLog, requestId, cloudFunction: 'crm-dashboard' })
+		if (!acl.ok) return { code: acl.code, msg: acl.msg }
+	}
 	const days = Math.min(Math.max(Number(data.days || 7), 3), 31)
 	const today = getCNDate()
 	const recentDates = getRecentDates(days)
 	const weekStart = recentDates[0]
 	const weekEnd = recentDates[recentDates.length - 1]
-	const hiddenCustomerIds = await fetchHiddenCustomerIds(customers)
+	const needsHiddenCustomers = perms.bottle_assets || perms.inspection || perms.sales || perms.business || perms.cash
+	const hiddenCustomerIds = needsHiddenCustomers ? await fetchHiddenCustomerIds(customers) : []
 	const saleHiddenWhere = buildNotHiddenCustomerFieldsWhere(dbCmd, hiddenCustomerIds, ['customer_id', 'delivery_customer_id'])
 	const customerHiddenWhere = buildNotHiddenCustomerFieldsWhere(dbCmd, hiddenCustomerIds, ['customer_id'])
 	const bottleHiddenWhere = buildNotHiddenCustomerFieldsWhere(dbCmd, hiddenCustomerIds, ['current_customer_id'])
 
-	const anomalyCountRes = await anomalies.where({ status: 'open' }).count()
-	const anomalyOpen = anomalyCountRes.total || 0
+	const anomalyCountRes = perms.anomaly ? await anomalies.where({ status: 'open' }).count() : null
+	const anomalyOpen = anomalyCountRes ? (anomalyCountRes.total || 0) : null
 
-	const atCustomerRes = await bottles.where(buildBottleAssetStatusWhere('at_customer', bottleHiddenWhere)).count()
-	const inStationRes = await bottles.where(buildBottleAssetStatusWhere('in_station')).count()
+	const atCustomerRes = perms.bottle_assets ? await bottles.where(buildBottleAssetStatusWhere('at_customer', bottleHiddenWhere)).count() : null
+	const inStationRes = perms.bottle_assets ? await bottles.where(buildBottleAssetStatusWhere('in_station')).count() : null
 
 	const weekDateWhere = dbCmd.and([{ date: dbCmd.gte(weekStart) }, { date: dbCmd.lte(weekEnd) }])
 	const weekSaleWhere = mergeVisibilityWhere(
@@ -472,7 +643,7 @@ async function summaryV1(user, data, requestId) {
 		weekDateWhere,
 		saleHiddenWhere
 	)
-	const weekSales = await fetchAll(sales, weekSaleWhere, {
+	const weekSales = perms.sales ? await fetchAll(sales, weekSaleWhere, {
 		date: true,
 		biz_mode: true,
 		customer_id: true,
@@ -490,7 +661,7 @@ async function summaryV1(user, data, requestId) {
 		truck_settle_tare: true,
 		truck_settle_gross: true,
 		flow_index_prev: true, flow_index_curr: true, flow_volume_m3: true
-	})
+	}) : []
 	const trendMap = {}
 	const amountTrendMap = {}
 	const dailyReportMap = {}
@@ -519,21 +690,23 @@ async function summaryV1(user, data, requestId) {
 		const key = normalizeString(row.date)
 		if (key && trendMap[key] != null) {
 			trendMap[key] += 1
-			const saleAmount = computeSaleAmount(row)
-			amountTrendMap[key] = sumMoney([amountTrendMap[key], saleAmount])
-			receivableMap[key] = sumMoney([receivableMap[key], saleAmount])
+			if (perms.business) {
+				const saleAmount = computeSaleAmount(row)
+				amountTrendMap[key] = sumMoney([amountTrendMap[key], saleAmount])
+				receivableMap[key] = sumMoney([receivableMap[key], saleAmount])
+			}
 			const customerKey = buildCustomerKey(row)
 			if (customerKey) dailyCustomerMap[key].add(customerKey)
 			dailyReportMap[key].sale_bottle_count += computeSaleBottleCount(row)
 			dailyReportMap[key].sale_weight = fix2(dailyReportMap[key].sale_weight + computeSaleWeight(row))
 		}
 	})
-	const weekFillings = await fetchAll(fillings, weekDateWhere, {
+	const weekFillings = perms.fillings ? await fetchAll(fillings, weekDateWhere, {
 		date: true,
 		bottle_no: true,
 		record_type: true,
 		fill_weight: true
-	})
+	}) : []
 	weekFillings.forEach((row) => {
 		const key = normalizeString(row.date)
 		if (key && dailyReportMap[key] != null) {
@@ -554,7 +727,7 @@ async function summaryV1(user, data, requestId) {
 			dailyReportMap[key].fill_bottle_weight = fix2(dailyReportMap[key].fill_bottle_weight + fillWeight)
 		}
 	})
-	const weekFlowSettlements = await fetchAll(
+	const weekFlowSettlements = perms.business ? await fetchAll(
 		flowSettlements,
 		mergeVisibilityWhere(
 			dbCmd,
@@ -562,7 +735,7 @@ async function summaryV1(user, data, requestId) {
 			customerHiddenWhere
 		),
 		{ biz_date: true, should_receive: true }
-	)
+	) : []
 	weekFlowSettlements.forEach((row) => {
 		const key = normalizeString(row.biz_date)
 		if (key && amountTrendMap[key] != null) {
@@ -571,7 +744,7 @@ async function summaryV1(user, data, requestId) {
 			receivableMap[key] = sumMoney([receivableMap[key], amount])
 		}
 	})
-	const weekReceipts = await fetchAll(
+	const weekReceipts = perms.cash ? await fetchAll(
 		receipts,
 		mergeVisibilityWhere(
 			dbCmd,
@@ -579,27 +752,29 @@ async function summaryV1(user, data, requestId) {
 			customerHiddenWhere
 		),
 		{ biz_date: true, amount: true, source_type: true, entry_kind: true }
-	)
+	) : []
 	weekReceipts.forEach((row) => {
 		if (!isCashReceipt(row)) return
 		const key = normalizeString(row.biz_date)
 		if (key && receiptMap[key] != null) receiptMap[key] = sumMoney([receiptMap[key], toNumber(row.amount, 0)])
 	})
-	const trendWeek = recentDates.map((date) => trendMap[date] || 0)
+	const trendWeek = perms.sales ? recentDates.map((date) => trendMap[date] || 0) : null
 	const overviewDates = recentDates.slice(-6)
-	const overviewBars = overviewDates.map((date) => amountTrendMap[date] || 0)
-	const overviewTotal = sumMoney(overviewBars)
+	const overviewBars = perms.business ? overviewDates.map((date) => amountTrendMap[date] || 0) : null
+	const overviewTotal = perms.business ? sumMoney(overviewBars) : null
 	let overviewPeakDate = ''
 	let overviewPeakAmount = 0
-	overviewDates.forEach((date, index) => {
-		const value = toNumber(overviewBars[index], 0)
-		if (value > overviewPeakAmount) {
-			overviewPeakAmount = value
-			overviewPeakDate = date
-		}
-	})
-	const overviewAvgAmount = overviewDates.length ? fix2(overviewTotal / overviewDates.length) : 0
-	const dailyReportRows = [...recentDates].reverse().map((date) => {
+	if (perms.business) {
+		overviewDates.forEach((date, index) => {
+			const value = toNumber(overviewBars[index], 0)
+			if (value > overviewPeakAmount) {
+				overviewPeakAmount = value
+				overviewPeakDate = date
+			}
+		})
+	}
+	const overviewAvgAmount = perms.business ? (overviewDates.length ? fix2(overviewTotal / overviewDates.length) : 0) : null
+	const dailyReportRows = (perms.sales || perms.fillings) ? [...recentDates].reverse().map((date) => {
 		const row = dailyReportMap[date] || {}
 		const saleCustomerCount = dailyCustomerMap[date] ? dailyCustomerMap[date].size : 0
 		const fillTotalWeight = fix2(
@@ -607,232 +782,262 @@ async function summaryV1(user, data, requestId) {
 		)
 		return {
 			date,
-			fill_bottle_count: Number(row.fill_bottle_count || 0),
-			fill_bottle_weight: fix2(row.fill_bottle_weight || 0),
-			local_count: Number(row.local_count || 0),
-			local_weight: fix2(row.local_weight || 0),
-			vehicle_count: Number(row.vehicle_count || 0),
-			vehicle_weight: fix2(row.vehicle_weight || 0),
-			fill_total_weight: fillTotalWeight,
-			sale_customer_count: saleCustomerCount,
-			sale_bottle_count: Number(row.sale_bottle_count || 0),
-			sale_weight: fix2(row.sale_weight || 0)
+			fill_bottle_count: perms.fillings ? Number(row.fill_bottle_count || 0) : null,
+			fill_bottle_weight: perms.fillings ? fix2(row.fill_bottle_weight || 0) : null,
+			local_count: perms.fillings ? Number(row.local_count || 0) : null,
+			local_weight: perms.fillings ? fix2(row.local_weight || 0) : null,
+			vehicle_count: perms.fillings ? Number(row.vehicle_count || 0) : null,
+			vehicle_weight: perms.fillings ? fix2(row.vehicle_weight || 0) : null,
+			fill_total_weight: perms.fillings ? fillTotalWeight : null,
+			sale_customer_count: perms.sales ? saleCustomerCount : null,
+			sale_bottle_count: perms.sales ? Number(row.sale_bottle_count || 0) : null,
+			sale_weight: perms.sales ? fix2(row.sale_weight || 0) : null
 		}
-	})
+	}) : []
 	const dailyReportSummary = {
-		fill_total_weight_kg: 0,
-		sale_total_weight_kg: 0,
-		customer_count: 0,
-		dominant_channel: '钢瓶灌装',
-		channel_totals: {
+		fill_total_weight_kg: perms.fillings ? 0 : null,
+		sale_total_weight_kg: perms.sales ? 0 : null,
+		customer_count: perms.sales ? 0 : null,
+		dominant_channel: perms.fillings ? '钢瓶灌装' : null,
+		channel_totals: perms.fillings ? {
 			bottle: 0,
 			local: 0,
 			vehicle: 0
-		}
+		} : null
 	}
 	const weeklyCustomerSet = new Set()
-	dailyReportRows.forEach((row) => {
-		dailyReportSummary.fill_total_weight_kg = fix2(dailyReportSummary.fill_total_weight_kg + toNumber(row.fill_total_weight, 0))
-		dailyReportSummary.sale_total_weight_kg = fix2(dailyReportSummary.sale_total_weight_kg + toNumber(row.sale_weight, 0))
-		dailyReportSummary.channel_totals.bottle = fix2(
-			dailyReportSummary.channel_totals.bottle + toNumber(row.fill_bottle_weight, 0)
-		)
-		dailyReportSummary.channel_totals.local = fix2(
-			dailyReportSummary.channel_totals.local + toNumber(row.local_weight, 0)
-		)
-		dailyReportSummary.channel_totals.vehicle = fix2(
-			dailyReportSummary.channel_totals.vehicle + toNumber(row.vehicle_weight, 0)
-		)
-	})
-	recentDates.forEach((date) => {
-		const set = dailyCustomerMap[date]
-		if (!set) return
-		set.forEach((item) => weeklyCustomerSet.add(item))
-	})
-	dailyReportSummary.customer_count = weeklyCustomerSet.size
-	let dominantChannel = '钢瓶灌装'
-	let dominantValue = dailyReportSummary.channel_totals.bottle
-	if (dailyReportSummary.channel_totals.local > dominantValue) {
-		dominantChannel = '地方车'
-		dominantValue = dailyReportSummary.channel_totals.local
+	if (perms.fillings) {
+		dailyReportRows.forEach((row) => {
+			dailyReportSummary.fill_total_weight_kg = fix2(dailyReportSummary.fill_total_weight_kg + toNumber(row.fill_total_weight, 0))
+			dailyReportSummary.channel_totals.bottle = fix2(
+				dailyReportSummary.channel_totals.bottle + toNumber(row.fill_bottle_weight, 0)
+			)
+			dailyReportSummary.channel_totals.local = fix2(
+				dailyReportSummary.channel_totals.local + toNumber(row.local_weight, 0)
+			)
+			dailyReportSummary.channel_totals.vehicle = fix2(
+				dailyReportSummary.channel_totals.vehicle + toNumber(row.vehicle_weight, 0)
+			)
+		})
+		let dominantChannel = '钢瓶灌装'
+		let dominantValue = dailyReportSummary.channel_totals.bottle
+		if (dailyReportSummary.channel_totals.local > dominantValue) {
+			dominantChannel = '地方车'
+			dominantValue = dailyReportSummary.channel_totals.local
+		}
+		if (dailyReportSummary.channel_totals.vehicle > dominantValue) {
+			dominantChannel = '车辆补给'
+			dominantValue = dailyReportSummary.channel_totals.vehicle
+		}
+		dailyReportSummary.dominant_channel = dominantChannel
 	}
-	if (dailyReportSummary.channel_totals.vehicle > dominantValue) {
-		dominantChannel = '车辆补给'
-		dominantValue = dailyReportSummary.channel_totals.vehicle
+	if (perms.sales) {
+		dailyReportRows.forEach((row) => {
+			dailyReportSummary.sale_total_weight_kg = fix2(dailyReportSummary.sale_total_weight_kg + toNumber(row.sale_weight, 0))
+		})
+		recentDates.forEach((date) => {
+			const set = dailyCustomerMap[date]
+			if (!set) return
+			set.forEach((item) => weeklyCustomerSet.add(item))
+		})
+		dailyReportSummary.customer_count = weeklyCustomerSet.size
 	}
-	dailyReportSummary.dominant_channel = dominantChannel
-	const receivableRows = recentDates.map((date) => ({
+	const receivableRows = (perms.business || perms.cash) ? recentDates.map((date) => ({
 		date,
-		receivable: receivableMap[date] || 0,
-		received: receiptMap[date] || 0
-	}))
-	const receivableTotal = sumMoney(receivableRows.map(row => row.receivable))
-	const receivedTotal = sumMoney(receivableRows.map(row => row.received))
-	const receivableGap = sumMoney([receivableTotal, -receivedTotal])
-	const collectionRate = receivableTotal > 0 ? fix2((receivedTotal / receivableTotal) * 100) : null
+		receivable: perms.business ? (receivableMap[date] || 0) : null,
+		received: perms.cash ? (receiptMap[date] || 0) : null
+	})) : null
+	const receivableTotal = perms.business ? sumMoney(receivableRows.map(row => row.receivable)) : null
+	const receivedTotal = perms.cash ? sumMoney(receivableRows.map(row => row.received)) : null
+	const receivableGap = (perms.business && perms.cash) ? sumMoney([receivableTotal, -receivedTotal]) : null
+	const collectionRate = (perms.business && perms.cash) ? (receivableTotal > 0 ? fix2((receivedTotal / receivableTotal) * 100) : null) : null
 
-	const monthRange = getMonthRange(today)
-	const monthWhere = mergeVisibilityWhere(
-		dbCmd,
-		dbCmd.and([{ date: dbCmd.gte(monthRange.start) }, { date: dbCmd.lte(monthRange.end) }]),
-		saleHiddenWhere
-	)
-	const monthDocs = await fetchAll(sales, monthWhere, {
-			date: true,
-			biz_mode: true,
-			price_unit: true,
-			settlement_mode: true,
-			unit_price: true,
-			out_items: true,
-			back_items: true,
-			agent_sale_items: true,
-			truck_gross_diff: true,
-			truck_sale_net: true,
-			truck_out_gross: true,
-			truck_back_gross: true,
-			truck_settle_tare: true,
-			truck_settle_gross: true,
-			flow_index_prev: true, flow_index_curr: true, flow_volume_m3: true
-		})
-	let monthTotal = 0
-	monthDocs.forEach((doc) => {
-		monthTotal = sumMoney([monthTotal, computeSaleAmount(doc)])
-	})
-	const monthFlowDocs = await fetchAll(
-		flowSettlements,
-		mergeVisibilityWhere(
-			dbCmd,
-			dbCmd.and([{ status: 'posted' }, { biz_date: dbCmd.gte(monthRange.start) }, { biz_date: dbCmd.lte(monthRange.end) }]),
-			customerHiddenWhere
-		),
-		{ should_receive: true }
-	)
-	monthFlowDocs.forEach((doc) => {
-		monthTotal = sumMoney([monthTotal, toNumber(doc.should_receive, 0)])
-	})
-
-	const prevRange = getPrevMonthRange(today)
-	const prevWhere = mergeVisibilityWhere(
-		dbCmd,
-		dbCmd.and([{ date: dbCmd.gte(prevRange.start) }, { date: dbCmd.lte(prevRange.end) }]),
-		saleHiddenWhere
-	)
-	const prevDocs = await fetchAll(sales, prevWhere, {
-			date: true,
-			biz_mode: true,
-			price_unit: true,
-			settlement_mode: true,
-			unit_price: true,
-			out_items: true,
-			back_items: true,
-			agent_sale_items: true,
-			truck_gross_diff: true,
-			truck_sale_net: true,
-			truck_out_gross: true,
-			truck_back_gross: true,
-			truck_settle_tare: true,
-			truck_settle_gross: true,
-			flow_index_prev: true, flow_index_curr: true, flow_volume_m3: true
-		})
-	let prevTotal = 0
-	prevDocs.forEach((doc) => {
-		prevTotal = sumMoney([prevTotal, computeSaleAmount(doc)])
-	})
-	const prevFlowDocs = await fetchAll(
-		flowSettlements,
-		mergeVisibilityWhere(
-			dbCmd,
-			dbCmd.and([{ status: 'posted' }, { biz_date: dbCmd.gte(prevRange.start) }, { biz_date: dbCmd.lte(prevRange.end) }]),
-			customerHiddenWhere
-		),
-		{ should_receive: true }
-	)
-	prevFlowDocs.forEach((doc) => {
-		prevTotal = sumMoney([prevTotal, toNumber(doc.should_receive, 0)])
-	})
-
+	let monthTotal = null
 	let salesDelta = ''
 	let salesTrend = ''
-	if (prevTotal > 0) {
-		const diff = ((monthTotal - prevTotal) / prevTotal) * 100
-		salesDelta = `${diff >= 0 ? '+' : ''}${diff.toFixed(1)}%`
-		salesTrend = diff > 0 ? 'up' : diff < 0 ? 'down' : 'flat'
-	} else if (monthTotal > 0) {
-		salesDelta = '+100%'
-		salesTrend = 'up'
+	if (perms.business) {
+		const monthRange = getMonthRange(today)
+		const monthWhere = mergeVisibilityWhere(
+			dbCmd,
+			dbCmd.and([{ date: dbCmd.gte(monthRange.start) }, { date: dbCmd.lte(monthRange.end) }]),
+			saleHiddenWhere
+		)
+		const monthDocs = await fetchAll(sales, monthWhere, {
+				date: true,
+				biz_mode: true,
+				price_unit: true,
+				settlement_mode: true,
+				unit_price: true,
+				out_items: true,
+				back_items: true,
+				agent_sale_items: true,
+				truck_gross_diff: true,
+				truck_sale_net: true,
+				truck_out_gross: true,
+				truck_back_gross: true,
+				truck_settle_tare: true,
+				truck_settle_gross: true,
+				flow_index_prev: true, flow_index_curr: true, flow_volume_m3: true
+			})
+		monthTotal = 0
+		monthDocs.forEach((doc) => {
+			monthTotal = sumMoney([monthTotal, computeSaleAmount(doc)])
+		})
+		const monthFlowDocs = await fetchAll(
+			flowSettlements,
+			mergeVisibilityWhere(
+				dbCmd,
+				dbCmd.and([{ status: 'posted' }, { biz_date: dbCmd.gte(monthRange.start) }, { biz_date: dbCmd.lte(monthRange.end) }]),
+				customerHiddenWhere
+			),
+			{ should_receive: true }
+		)
+		monthFlowDocs.forEach((doc) => {
+			monthTotal = sumMoney([monthTotal, toNumber(doc.should_receive, 0)])
+		})
+
+		const prevRange = getPrevMonthRange(today)
+		const prevWhere = mergeVisibilityWhere(
+			dbCmd,
+			dbCmd.and([{ date: dbCmd.gte(prevRange.start) }, { date: dbCmd.lte(prevRange.end) }]),
+			saleHiddenWhere
+		)
+		const prevDocs = await fetchAll(sales, prevWhere, {
+				date: true,
+				biz_mode: true,
+				price_unit: true,
+				settlement_mode: true,
+				unit_price: true,
+				out_items: true,
+				back_items: true,
+				agent_sale_items: true,
+				truck_gross_diff: true,
+				truck_sale_net: true,
+				truck_out_gross: true,
+				truck_back_gross: true,
+				truck_settle_tare: true,
+				truck_settle_gross: true,
+				flow_index_prev: true, flow_index_curr: true, flow_volume_m3: true
+			})
+		let prevTotal = 0
+		prevDocs.forEach((doc) => {
+			prevTotal = sumMoney([prevTotal, computeSaleAmount(doc)])
+		})
+		const prevFlowDocs = await fetchAll(
+			flowSettlements,
+			mergeVisibilityWhere(
+				dbCmd,
+				dbCmd.and([{ status: 'posted' }, { biz_date: dbCmd.gte(prevRange.start) }, { biz_date: dbCmd.lte(prevRange.end) }]),
+				customerHiddenWhere
+			),
+			{ should_receive: true }
+		)
+		prevFlowDocs.forEach((doc) => {
+			prevTotal = sumMoney([prevTotal, toNumber(doc.should_receive, 0)])
+		})
+
+		if (prevTotal > 0) {
+			const diff = ((monthTotal - prevTotal) / prevTotal) * 100
+			salesDelta = `${diff >= 0 ? '+' : ''}${diff.toFixed(1)}%`
+			salesTrend = diff > 0 ? 'up' : diff < 0 ? 'down' : 'flat'
+		} else if (monthTotal > 0) {
+			salesDelta = '+100%'
+			salesTrend = 'up'
+		}
 	}
 
-	const anomalyDocs = await fetchAll(anomalies, { status: 'open' }, { anomaly_type: true })
-	const distMap = { missing: 0, continuous: 0, truck: 0, other: 0 }
-	anomalyDocs.forEach((row) => {
-		const group = classifyAnomalyGroup(row.anomaly_type)
-		distMap[group] = Number(distMap[group] || 0) + 1
-	})
-	const distributionValues = [distMap.missing, distMap.continuous, distMap.truck, distMap.other]
+	let distributionValues = null
+	if (perms.anomaly) {
+		const anomalyDocs = await fetchAll(anomalies, { status: 'open' }, { anomaly_type: true })
+		const distMap = { missing: 0, continuous: 0, truck: 0, other: 0 }
+		anomalyDocs.forEach((row) => {
+			const group = classifyAnomalyGroup(row.anomaly_type)
+			distMap[group] = Number(distMap[group] || 0) + 1
+		})
+		distributionValues = [distMap.missing, distMap.continuous, distMap.truck, distMap.other]
+	}
 
-	const todayDate = formatDateCN(getCNDate())
-	const dueEndDate = addDaysDateCN(todayDate, 60)
-	const bottleDue = await countInspectionDueByField('bottle_next_check_date', todayDate, dueEndDate, bottleHiddenWhere)
-	const gaugeDue = await countInspectionDueByField('pressure_gauge_next_check_date', todayDate, dueEndDate, bottleHiddenWhere)
-	const valveDue = await countInspectionDueByField('safety_valve_next_check_date', todayDate, dueEndDate, bottleHiddenWhere)
-	const dueOverdueTotal = Number(bottleDue.overdue || 0) + Number(gaugeDue.overdue || 0) + Number(valveDue.overdue || 0)
-	const due60Total = Number(bottleDue.due_60d || 0) + Number(gaugeDue.due_60d || 0) + Number(valveDue.due_60d || 0)
-	const tankSummary = await getTankTelemetrySummary()
+	let inspectionDueResult = null
+	if (perms.inspection) {
+		const todayDate = formatDateCN(getCNDate())
+		const dueEndDate = addDaysDateCN(todayDate, 60)
+		const [bottleDue, gaugeDue, valveDue, distinctBottles] = await Promise.all([
+			countInspectionDueByField('bottle_next_check_date', todayDate, dueEndDate, bottleHiddenWhere),
+			countInspectionDueByField('pressure_gauge_next_check_date', todayDate, dueEndDate, bottleHiddenWhere),
+			countInspectionDueByField('safety_valve_next_check_date', todayDate, dueEndDate, bottleHiddenWhere),
+			countInspectionDueBottles(todayDate, dueEndDate, bottleHiddenWhere)
+		])
+		const dueOverdueTotal = Number(bottleDue.overdue || 0) + Number(gaugeDue.overdue || 0) + Number(valveDue.overdue || 0)
+		const due60Total = Number(bottleDue.due_60d || 0) + Number(gaugeDue.due_60d || 0) + Number(valveDue.due_60d || 0)
+		inspectionDueResult = {
+			total: {
+				overdue: dueOverdueTotal,
+				due_60d: due60Total,
+				total: dueOverdueTotal + due60Total
+			},
+			bottles: distinctBottles,
+			bottle: bottleDue,
+			gauge: gaugeDue,
+			valve: valveDue,
+			today: todayDate,
+			due_end: dueEndDate
+		}
+	}
+	const tankSummary = perms.tank ? await getTankTelemetrySummary() : null
 
 	const result = {
+		authorized: {
+			anomaly: perms.anomaly,
+			bottle_assets: perms.bottle_assets,
+			inspection_due: perms.inspection,
+			tank: perms.tank,
+			sales: perms.sales,
+			business: perms.business,
+			cash: perms.cash,
+			fillings: perms.fillings
+		},
 		kpi: {
 			anomaly_open: anomalyOpen,
 			sales_month: monthTotal,
-			at_customer: atCustomerRes.total || 0,
-			in_station: inStationRes.total || 0,
-			delta: {
+			at_customer: atCustomerRes ? (atCustomerRes.total || 0) : null,
+			in_station: inStationRes ? (inStationRes.total || 0) : null,
+			delta: perms.business ? {
 				sales: salesDelta,
 				salesTrend
-			}
+			} : null
 		},
-			trend: {
+			trend: perms.sales ? {
 				week: trendWeek,
 				labels: recentDates
-			},
-			overview: {
+			} : null,
+			overview: perms.business ? {
 				bars: overviewBars,
 				labels: overviewDates,
 				total_amount: overviewTotal,
 				peak_date: overviewPeakDate,
 				peak_amount: overviewPeakAmount,
 				avg_amount: overviewAvgAmount
-			},
-			daily_report: {
+			} : null,
+			daily_report: (perms.sales || perms.fillings) ? {
 				rows: dailyReportRows,
 				fill_total_weight_kg: dailyReportSummary.fill_total_weight_kg,
 				sale_total_weight_kg: dailyReportSummary.sale_total_weight_kg,
 				customer_count: dailyReportSummary.customer_count,
 				dominant_channel: dailyReportSummary.dominant_channel,
 				channel_totals: dailyReportSummary.channel_totals
-			},
-			receivable: {
+			} : null,
+			receivable: (perms.business || perms.cash) ? {
 				rows: receivableRows,
 				total_receivable: receivableTotal,
 				total_received: receivedTotal,
 				gap_amount: receivableGap,
 				collection_rate: collectionRate
-			},
-			distribution: {
+			} : null,
+			distribution: perms.anomaly ? {
 				labels: ['缺失类', '连续类', '整车类', '其他'],
 				values: distributionValues
-			},
-			inspection_due: {
-				total: {
-					overdue: dueOverdueTotal,
-					due_60d: due60Total,
-					total: dueOverdueTotal + due60Total
-				},
-				bottle: bottleDue,
-				gauge: gaugeDue,
-				valve: valveDue,
-				today: todayDate,
-				due_end: dueEndDate
-			},
+			} : null,
+			inspection_due: inspectionDueResult,
 			tank: tankSummary,
 			updated_at: Date.now()
 		}

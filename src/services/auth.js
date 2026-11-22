@@ -40,6 +40,23 @@ function generateRequestId() {
 	return `req_${now}_${rand}`
 }
 
+const authListeners = new Set()
+
+function notifyAuthChange() {
+	const current = getUser()
+	authListeners.forEach((listener) => {
+		try {
+			listener(current)
+		} catch (_) {}
+	})
+}
+
+export function onAuthChange(listener) {
+	if (typeof listener !== 'function') return () => {}
+	authListeners.add(listener)
+	return () => authListeners.delete(listener)
+}
+
 export function getToken() {
 	return readAuth(TOKEN_KEY, '')
 }
@@ -49,12 +66,14 @@ export function setToken(token) {
 	cache.set(TOKEN_KEY, token || '')
 	cache.delete(USER_KEY)
 	invalidateSession()
+	notifyAuthChange()
 }
 
 export function clearAuth() {
 	cache.clear()
 	invalidateSession()
 	try { uni.removeStorageSync(TOKEN_KEY) } finally { uni.removeStorageSync(USER_KEY) }
+	notifyAuthChange()
 }
 
 export function getUser() {
@@ -64,6 +83,7 @@ export function getUser() {
 export function setUser(user) {
 	uni.setStorageSync(USER_KEY, user || null)
 	if (nativeSnapshot) cache.set(USER_KEY, immutableUser(user))
+	notifyAuthChange()
 }
 
 export function getRoleTemplate() {

@@ -2,8 +2,12 @@
 	<button
 		class="btn"
 		:class="[kindClass, sizeClass]"
+		role="button"
+		:tabindex="disabled || loading ? -1 : 0"
+		:aria-disabled="disabled || loading"
 		:disabled="disabled || loading"
 		@click="onClick"
+		@keydown="onKeydown"
 	>
 		<view class="btn__inner">
 			<AppIcon v-if="icon" :name="icon" size="28rpx" class="btn__icon" />
@@ -31,7 +35,14 @@ const kindClass = computed(() => `btn--${props.kind}`)
 const sizeClass = computed(() => `btn--${props.size}`)
 
 function onClick(event) {
+	if (props.disabled || props.loading) return
 	emit('click', event)
+}
+
+function onKeydown(event) {
+	if (props.disabled || props.loading || !['Enter', ' '].includes(event?.key)) return
+	event.preventDefault()
+	if (!event.repeat) emit('click', event)
 }
 
 </script>
@@ -48,6 +59,11 @@ function onClick(event) {
 	transition: all 0.2s;
 	line-height: 1;
 	border: 1rpx solid transparent;
+	cursor: pointer;
+}
+.btn:focus-visible {
+	outline: 2px solid var(--crm-primary);
+	outline-offset: 2px;
 }
 .btn::after {
 	border: none;

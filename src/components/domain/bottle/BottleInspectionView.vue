@@ -12,6 +12,11 @@
 				</view>
 				<view class="quick-filter__actions">
 					<AppButton
+						size="sm"
+						:kind="isQuickFilterActive('all') ? 'primary' : 'neutral'"
+						@click="onQuickDueFilter('all')"
+						>全部待处理</AppButton>
+					<AppButton
 						v-for="module in moduleOptions"
 						:key="module.key"
 						size="sm"
@@ -324,22 +329,31 @@ function toIntegerInput(value) {
 }
 
 function applyInitialDueFilters() {
-	const moduleIndex = inspectionDueModuleOptions.findIndex((item) => item.value === normalizeString(props.initialInspectionDueModule).toLowerCase())
+	const rawModule = normalizeString(props.initialInspectionDueModule).toLowerCase()
+	const moduleIndex = !rawModule || rawModule === 'all'
+		? 0
+		: inspectionDueModuleOptions.findIndex((item) => item.value === rawModule)
 	const stateIndex = inspectionDueStateOptions.findIndex((item) => item.value === normalizeString(props.initialInspectionDueState).toLowerCase())
-	if (moduleIndex > 0 && stateIndex > 0) {
+	if (stateIndex > 0 && moduleIndex >= 0) {
 		filters.inspectionDueModuleIndex = moduleIndex
 		filters.inspectionDueStateIndex = stateIndex
-		if (inspectionDueStateOptions[stateIndex].value === 'overdue_or_due_60d') selectedModules.value = [inspectionDueModuleOptions[moduleIndex].value]
+		if (moduleIndex > 0 && inspectionDueStateOptions[stateIndex].value === 'overdue_or_due_60d') {
+			selectedModules.value = [inspectionDueModuleOptions[moduleIndex].value]
+		}
 	}
 }
 
 function isQuickFilterActive(moduleKey) {
-	return getInspectionDueModuleValue() === moduleKey && getInspectionDueStateValue() === 'overdue_or_due_60d' && activeOptions[filters.activeIndex]?.value === 'true'
+	const normalizedKey = normalizeString(moduleKey).toLowerCase()
+	const targetModule = normalizedKey === 'all' ? '' : normalizedKey
+	return getInspectionDueModuleValue() === targetModule && getInspectionDueStateValue() === 'overdue_or_due_60d' && activeOptions[filters.activeIndex]?.value === 'true'
 }
 
 function onQuickDueFilter(moduleKey) {
-	const moduleIndex = inspectionDueModuleOptions.findIndex((item) => item.value === moduleKey)
-	if (moduleIndex < 1) return
+	const normalizedKey = normalizeString(moduleKey).toLowerCase()
+	const isAll = !normalizedKey || normalizedKey === 'all'
+	const moduleIndex = isAll ? 0 : inspectionDueModuleOptions.findIndex((item) => item.value === normalizedKey)
+	if (!isAll && moduleIndex < 1) return
 	filters.keyword = ''
 	filters.statusIndex = 0
 	filters.activeIndex = 1
@@ -350,7 +364,7 @@ function onQuickDueFilter(moduleKey) {
 	filters.bottleNoNumericStart = ''
 	filters.bottleNoNumericEnd = ''
 	clearSelection()
-	selectedModules.value = [moduleKey]
+	if (!isAll) selectedModules.value = [normalizedKey]
 	onSearch(true)
 }
 

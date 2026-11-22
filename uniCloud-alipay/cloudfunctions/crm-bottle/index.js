@@ -969,9 +969,9 @@ function resolveInspectionDueField(moduleValue) {
 }
 
 function parseInspectionDueFilter(data = {}) {
-	const moduleValue = normalizeString(data.inspection_due_module ?? data.inspectionDueModule).toLowerCase()
+	const rawModuleValue = normalizeString(data.inspection_due_module ?? data.inspectionDueModule).toLowerCase()
 	const stateValue = normalizeString(data.inspection_due_state ?? data.inspectionDueState).toLowerCase()
-	if (!moduleValue && !stateValue) {
+	if (!rawModuleValue && !stateValue) {
 		return {
 			ok: true,
 			data: {
@@ -983,12 +983,10 @@ function parseInspectionDueFilter(data = {}) {
 			}
 		}
 	}
-	if (moduleValue && !stateValue) {
+	if (rawModuleValue && !stateValue) {
 		return { ok: false, msg: '到期提醒筛选缺少状态' }
 	}
-	if (!moduleValue && stateValue) {
-		return { ok: false, msg: '到期提醒筛选缺少模块' }
-	}
+	const moduleValue = rawModuleValue || 'all'
 	if (!INSPECTION_DUE_MODULES.includes(moduleValue)) {
 		return { ok: false, msg: '到期提醒模块无效' }
 	}
@@ -1194,6 +1192,11 @@ function buildBottleListWhereByFilter(data = {}) {
 	}
 
 	if (dueFilterResult.data.field) {
+		// The dashboard reminder and its destination must count the same physical cylinders.
+		conditions.push({
+			bottle_no: db.RegExp({ regexp: '^(?!0+$)(?!TRUCK-)(?!PDA-SCALE-)[A-Z0-9]', options: 'i' }),
+			equipment_type: dbCmd.neq('测试气瓶')
+		})
 		const validDateRx = db.RegExp({ regexp: '^\\d{4}-\\d{2}-\\d{2}$', options: '' })
 		const dueFields = dueFilterResult.data.field === 'all'
 			? ['bottle_next_check_date', 'pressure_gauge_next_check_date', 'safety_valve_next_check_date']

@@ -1,99 +1,59 @@
 <template>
 	<AppPage hideNav :bodyPadding="false">
 		<view class="dashboard">
-			<text v-if="dashboardIssue" role="alert" style="grid-column: 1 / -1">{{ dashboardIssue }}；运营状态尚未刷新。</text>
-			<view class="dashboard__sidebar">
+			<view
+				v-if="navDrawerOpen"
+				class="sidebar-backdrop"
+				@click="closeNavDrawer({ restoreFocus: true })"
+			></view>
+
+			<view
+				id="dashboard-sidebar"
+				role="navigation"
+				class="dashboard__sidebar"
+				:class="{ 'dashboard__sidebar--open': navDrawerOpen }"
+				:aria-hidden="drawerHidden ? 'true' : undefined"
+				:inert="drawerHidden || undefined"
+				aria-label="功能导航"
+			>
 				<view class="sidebar-menu">
-					<view class="brand">
-						<view class="brand__icon">
-							<AppIcon name="home" size="32rpx" />
+					<view class="brand-row">
+						<view class="brand">
+							<view class="brand__icon">
+								<AppIcon name="home" size="32rpx" />
+							</view>
+							<view class="brand__text">
+								<text class="brand__name">新拓能源</text>
+							</view>
 						</view>
-					<view class="brand__text">
-						<text class="brand__name">新拓能源</text>
-					</view>
+						<view
+							id="dashboard-drawer-close"
+							role="button"
+							:tabindex="drawerHidden ? -1 : 0"
+							aria-label="关闭功能导航"
+							class="drawer-close"
+							@click="closeNavDrawer({ restoreFocus: true })"
+							@keydown="onActivateKey($event, closeNavDrawer, { restoreFocus: true })"
+						>
+							<text>×</text>
+						</view>
 					</view>
 
-					<view class="nav-group">
-						<text class="nav-title">主导航</text>
-						<view v-if="canView('/pages/index/index')" class="nav-item nav-item--active" @click="go('/pages/index/index')">
-							<AppIcon name="home" size="24rpx" />
-							<text>工作台</text>
-						</view>
-						<view v-if="canView('/pages/sale/list')" class="nav-item" @click="go('/pages/sale/list')">
-							<AppIcon name="document" size="24rpx" />
-							<text>销售记录</text>
-						</view>
-						<view v-if="canView('/pages/customer/list')" class="nav-item" @click="go('/pages/customer/list?scene=statement')">
-							<AppIcon name="wallet" size="24rpx" />
-							<text>客户对账</text>
-						</view>
-						<view v-if="canView('/pages/cashier/receipt-intake')" class="nav-item" @click="go('/pages/cashier/receipt-intake')">
-							<AppIcon name="wallet" size="24rpx" />
-							<text>出纳收款登记</text>
-						</view>
-						<view v-if="canView('/pages/home-safety-inspection/home')" class="nav-item" @click="go('/pages/home-safety-inspection/home')">
-							<AppIcon name="document" size="24rpx" />
-							<text>入户安全巡检</text>
-						</view>
-						<view v-if="canView('/pages/station-safety-inspection/home')" class="nav-item" @click="go('/pages/station-safety-inspection/home')">
-							<AppIcon name="shield" size="24rpx" />
-							<text>厂站安全巡检</text>
-						</view>
-						<view v-if="canView('/pages/bottle/list')" class="nav-item" @click="go('/pages/bottle/list')">
-							<AppIcon name="bottle" size="24rpx" />
-							<text>钢瓶档案</text>
-						</view>
-						<view v-if="canView('/pages/bottle/inspection')" class="nav-item" @click="go('/pages/bottle/inspection')">
-							<AppIcon name="calendar" size="24rpx" />
-							<text>检验登记</text>
-						</view>
-						<view v-if="canView('/pages/vehicle/dispatch')" class="nav-item" @click="go('/pages/vehicle/dispatch')">
-							<AppIcon name="truck" size="24rpx" />
-							<text>车辆调度</text>
-						</view>
-						<view v-if="canView('/pages/vehicle/list')" class="nav-item" @click="go('/pages/vehicle/list')">
-							<AppIcon name="truck" size="24rpx" />
-							<text>车辆档案</text>
-						</view>
-						<view v-if="canView('/pages/rfid/sessions')" class="nav-item" @click="go('/pages/rfid/sessions')">
-							<AppIcon name="search" size="24rpx" />
-							<text>RFID 盘点</text>
-						</view>
-						<view v-if="canView('/pages/delivery/list')" class="nav-item" @click="go('/pages/delivery/list')">
-							<AppIcon name="user" size="24rpx" />
-							<text>配送员档案</text>
-						</view>
-						<view v-if="canView('/pages/filling/list')" class="nav-item" @click="go('/pages/filling/list')">
-							<AppIcon name="list" size="24rpx" />
-							<text>灌装记录</text>
-						</view>
-						<view v-if="canView('/pages/gas-in/list')" class="nav-item" @click="go('/pages/gas-in/list')">
-							<AppIcon name="truck" size="24rpx" />
-							<text>天然气库存</text>
-						</view>
-						<view v-if="canView('/pages/gas-closure/index')" class="nav-item" @click="go('/pages/gas-closure/index')">
-							<AppIcon name="check-circle" size="24rpx" />
-							<text>天然气闭环</text>
-						</view>
-						<view v-if="canView('/pages/bottle/loss')" class="nav-item" @click="go('/pages/bottle/loss')">
-							<AppIcon name="chart" size="24rpx" />
-							<text>损耗统计</text>
-						</view>
-						<view v-if="canView('/pages/accounting/report-summary')" class="nav-item" @click="go('/pages/accounting/report-summary')">
-							<AppIcon name="chart" size="24rpx" />
-							<text>财务报表</text>
-						</view>
-						<view v-if="canView('/pages/collection/task-list')" class="nav-item" @click="go('/pages/collection/task-list')">
-							<AppIcon name="credit-card" size="24rpx" />
-							<text>追款任务</text>
-						</view>
-						<view v-if="canView('/pages/log/list')" class="nav-item" @click="go('/pages/log/list')">
-							<AppIcon name="list" size="24rpx" />
-							<text>操作日志</text>
-						</view>
-						<view v-if="canView('/pages/user/list')" class="nav-item" @click="go('/pages/user/list')">
-							<AppIcon name="user" size="24rpx" />
-							<text>用户管理</text>
+					<view v-for="group in navGroups" :key="group.key" class="nav-group">
+						<text class="nav-title">{{ group.title }}</text>
+						<view
+							v-for="item in group.items"
+							:key="item.url"
+							role="button"
+							:tabindex="drawerHidden ? -1 : 0"
+							class="nav-item"
+							:class="{ 'nav-item--active': item.url === '/pages/index/index' }"
+							:aria-current="item.url === '/pages/index/index' ? 'page' : undefined"
+							@click="selectNavItem(item)"
+							@keydown="onActivateKey($event, selectNavItem, item)"
+						>
+							<AppIcon :name="item.icon" size="24rpx" />
+							<text class="nav-item__label">{{ item.label }}</text>
 						</view>
 					</view>
 				</view>
@@ -102,10 +62,34 @@
 			<view class="dashboard__main">
 				<view class="dashboard__topbar">
 					<view class="topbar-left">
-						<text class="breadcrumb">新拓能源 / 工作台</text>
-						<text class="page-title">工作台</text>
+						<view
+							id="dashboard-drawer-trigger"
+							role="button"
+							tabindex="0"
+							class="drawer-trigger"
+							:aria-expanded="navDrawerOpen"
+							aria-controls="dashboard-sidebar"
+							aria-label="打开功能导航"
+							@click="toggleNavDrawer"
+							@keydown="onActivateKey($event, toggleNavDrawer)"
+						>
+							<AppIcon name="list" size="26rpx" />
+							<text>导航</text>
+						</view>
+						<view class="topbar-title-wrap">
+							<text class="breadcrumb">新拓能源 / 工作台</text>
+							<text class="page-title">工作台</text>
+						</view>
 					</view>
 					<view class="topbar-right">
+						<AppButton
+							size="sm"
+							kind="ghost"
+							:disabled="quickLoading"
+							@click="refreshAllDashboard"
+						>
+							{{ quickLoading ? '刷新中…' : '刷新' }}
+						</AppButton>
 						<view class="session-chip">
 							<text class="session-chip__name">{{ currentUsername }}</text>
 							<text class="session-chip__role">{{ currentRoleLabel }}</text>
@@ -114,304 +98,256 @@
 					</view>
 				</view>
 
-				<view class="dashboard__content">
-					<OperatingBrief :can-view="canView" @navigate="go" />
-					<!-- KPI 横向一行 -->
+				<view v-if="dashboardIssue" class="dashboard-alert" role="alert">
+					<text class="dashboard-alert__text">
+						{{ dashboardIssue }}{{ quickLoaded ? '；以下保留上次成功读取结果。' : '；运营指标尚未更新。' }}
+					</text>
+					<AppButton size="sm" kind="outline" :disabled="quickLoading" @click="refreshQuickStatus">
+						重试
+					</AppButton>
+				</view>
+
+				<view class="dashboard__workspace" :class="{ 'dashboard__workspace--finance': isFinanceRole }">
+					<view v-if="quickActions.length" class="workspace-section area-actions">
+						<view class="section-head">
+							<text class="section-head__title">高频工作入口</text>
+							<text class="section-head__hint">{{ currentRoleLabel }}常用</text>
+						</view>
+						<view class="quick-grid">
+							<view
+								v-for="action in quickActions"
+								:key="action.key"
+								role="button"
+								tabindex="0"
+								class="quick-tile"
+								@click="openQuickAction(action)"
+								@keydown="onActivateKey($event, openQuickAction, action)"
+							>
+								<view class="quick-tile__icon" :class="action.tone">
+									<AppIcon :name="action.icon" color="#fff" size="28rpx" />
+								</view>
+								<text class="quick-tile__label">{{ action.label }}</text>
+							</view>
+						</view>
+					</view>
+
+					<view v-if="hasKpiCards" class="workspace-section area-kpi">
 						<view class="kpi-row">
 							<AppStatCard
+								v-if="canViewAnomaly"
 								class="kpi-card"
 								label="异常监控"
-							:value="stats.anomaly"
-							hint="待处理"
-							icon="alert"
-							:delta="kpiDelta.anomaly"
+								:value="stats.anomaly"
+								hint="全站待处理"
+								icon="alert"
+								:delta="kpiDelta.anomaly"
 								:trend="kpiTrend.anomaly"
+								:clickable="true"
 								@click="go('/pages/bottle/anomaly')"
 							/>
 							<AppStatCard
+								v-if="canViewInspection"
 								class="kpi-card"
 								label="检验到期提醒"
 								:value="stats.inspectionDue"
-								hint="项"
+								:hint="inspectionDueHint"
 								icon="calendar"
 								:delta="kpiDelta.inspectionDue"
-								@click="go('/pages/bottle/inspection')"
+								:clickable="true"
+								@click="goAllInspectionDue"
 							/>
+							<AppStatCard
+								v-if="canViewBottles"
+								class="kpi-card"
+								label="在户资产"
+								:value="stats.atCustomer"
+								hint="瓶"
+								icon="user"
+								:delta="kpiDelta.atCustomer"
+								:trend="kpiTrend.atCustomer"
+								:clickable="false"
+							/>
+							<AppStatCard
+								v-if="canViewBottles"
+								class="kpi-card"
+								label="在站库存"
+								:value="stats.inStation"
+								hint="瓶"
+								icon="bottle"
+								:delta="kpiDelta.inStation"
+								:trend="kpiTrend.inStation"
+								:clickable="false"
+							/>
+						</view>
 
-						<AppStatCard
-							class="kpi-card"
-							label="在户资产"
-							:value="stats.atCustomer"
-							hint="瓶"
-							icon="user"
-							:delta="kpiDelta.atCustomer"
-							:trend="kpiTrend.atCustomer"
+						<view v-if="canViewInspection" class="inspection-chips" aria-label="检验分项入口">
+							<text class="inspection-chips__label">检验分项（已过期或60天内到期）：</text>
+							<view
+								role="button"
+								tabindex="0"
+								class="inspection-chip"
+								@click="goInspectionDue('bottle')"
+								@keydown="onActivateKey($event, goInspectionDue, 'bottle')"
+							>
+								<text class="inspection-chip__name">瓶检</text>
+								<text class="inspection-chip__count">{{ formatInspectionDueCount(inspectionDue.bottle) }}</text>
+							</view>
+							<view
+								role="button"
+								tabindex="0"
+								class="inspection-chip"
+								@click="goInspectionDue('gauge')"
+								@keydown="onActivateKey($event, goInspectionDue, 'gauge')"
+							>
+								<text class="inspection-chip__name">表检</text>
+								<text class="inspection-chip__count">{{ formatInspectionDueCount(inspectionDue.gauge) }}</text>
+							</view>
+							<view
+								role="button"
+								tabindex="0"
+								class="inspection-chip"
+								@click="goInspectionDue('valve')"
+								@keydown="onActivateKey($event, goInspectionDue, 'valve')"
+							>
+								<text class="inspection-chip__name">阀检</text>
+								<text class="inspection-chip__count">{{ formatInspectionDueCount(inspectionDue.valve) }}</text>
+							</view>
+						</view>
+					</view>
+
+					<view v-if="canViewBoiler" class="workspace-section area-boiler">
+						<BoilerGasCard
+							:key="authRevision"
+							ref="boilerRef"
+							:activation="boilerActivation"
+							@ledger="go('/pages/boiler/ledger')"
 						/>
-						<AppStatCard
-							class="kpi-card"
-							label="在站库存"
-							:value="stats.inStation"
-							hint="瓶"
-							icon="bottle"
-							:delta="kpiDelta.inStation"
-							:trend="kpiTrend.inStation"
+					</view>
+
+					<view v-if="showBrief" class="workspace-section area-brief">
+						<OperatingBrief
+							:key="authRevision"
+							ref="briefRef"
+							:can-view="canView"
+							@navigate="go"
 						/>
 					</view>
 
-					<view class="tank-card tank-card--main">
-						<view class="tank-card__head">
-							<text class="rail-title">储罐监控</text>
-							<text :class="['tank-status', tankStatusClass]">{{ tankStatusLabel }}</text>
-						</view>
-						<view class="tank-card__body">
-							<view class="tank-gauge">
-								<view class="tank-gauge__shell">
-									<view class="tank-gauge__fill" :style="{ height: tankLevelFillHeight }"></view>
-									<text class="tank-gauge__percent">{{ tankPercentText }}</text>
+					<view v-if="canViewTank || canViewAnomaly || canViewInspection" class="dashboard__rail area-rail">
+						<view v-if="canViewTank" class="rail-card tank-card">
+							<view class="tank-card__head">
+								<text class="rail-title">储罐监控</text>
+								<text :class="['tank-status', tankCardState.statusClass]">{{ tankCardState.statusLabel }}</text>
+							</view>
+							<view class="tank-card__body">
+								<view class="tank-gauge">
+									<view class="tank-gauge__shell">
+										<view class="tank-gauge__fill" :style="{ height: tankCardState.fillHeight }"></view>
+										<text class="tank-gauge__percent">{{ tankCardState.percentText }}</text>
+									</view>
+									<view class="tank-gauge__legs">
+										<view></view>
+										<view></view>
+									</view>
+									<text class="tank-gauge__label">PLC 原始比例</text>
 								</view>
-								<view class="tank-gauge__legs">
-									<view></view>
-									<view></view>
-								</view>
-								<text class="tank-gauge__label">仪表比例</text>
-							</view>
-							<view class="tank-metrics">
-								<view class="tank-metric">
-									<text class="tank-metric__label">储罐压力</text>
-									<text class="tank-metric__value">{{ tankPressureText }}</text>
-								</view>
-								<view class="tank-metric">
-									<text class="tank-metric__label">修正液位</text>
-									<text class="tank-metric__value">{{ tankLevelText }}</text>
-								</view>
-								<view class="tank-metric">
-									<text class="tank-metric__label">估算储罐重量</text>
-									<text class="tank-metric__value">{{ tankWeightText }}</text>
-								</view>
-								<view class="tank-meta">
-									<text>{{ tankSampledAtText }}</text>
-									<text>{{ tankRawText }}</text>
-									<text>{{ tankMessageText }}</text>
+								<view class="tank-metrics">
+									<view class="tank-metric tank-metric--primary">
+										<text class="tank-metric__label">修正液位</text>
+										<text class="tank-metric__value">{{ tankLevelText }}</text>
+									</view>
+									<view class="tank-metric-pair">
+										<view class="tank-metric">
+											<text class="tank-metric__label">估算储罐重量</text>
+											<text class="tank-metric__value">{{ tankWeightText }}</text>
+										</view>
+										<view class="tank-metric">
+											<text class="tank-metric__label">储罐压力</text>
+											<text class="tank-metric__value">{{ tankCardState.pressureText }}</text>
+										</view>
+									</view>
+									<view class="tank-meta">
+										<text>{{ tankCardState.sampledAtText }}</text>
+										<text>{{ tankRawText }}</text>
+										<text>{{ tankCardState.filterBasisText }}</text>
+										<text :class="{ 'tank-meta__warn': tankCardState.isStale || Boolean(tankIssue) }">{{ tankCardState.messageText }}</text>
+									</view>
 								</view>
 							</view>
-						</view>
-					</view>
-
-
-					<BoilerGasCard :activation="boilerActivation" v-if="canView('/pages/boiler/ledger')" @ledger="go('/pages/boiler/ledger')" />
-
-					<AppSection class="dashboard-card" title="业务管理">
-						<view class="nav-grid">
-							<view v-if="canView('/pages/pda/sale-create') && canAction('/pages/pda/sale-create', 'create')" class="nav-grid-item" @click="go('/pages/pda/sale-create')">
-								<view class="nav-icon bg-sales"><AppIcon name="plus" color="#fff" size="30rpx" /></view>
-								<text class="nav-text">手机称重销售</text>
-							</view>
-							<view v-if="canAction('/pages/sale/edit', 'create')" class="nav-grid-item" @click="go('/pages/sale/edit')">
-								<view class="nav-icon bg-sales"><AppIcon name="plus" color="#fff" size="30rpx" /></view>
-								<text class="nav-text">新增销售</text>
-							</view>
-							<view v-if="canView('/pages/sale/list')" class="nav-grid-item" @click="go('/pages/sale/list')">
-								<view class="nav-icon bg-sales"><AppIcon name="document" color="#fff" size="30rpx" /></view>
-								<text class="nav-text">销售记录</text>
-							</view>
-							<view v-if="canView('/pages/customer/list')" class="nav-grid-item" @click="go('/pages/customer/list?scene=statement')">
-								<view class="nav-icon bg-finance"><AppIcon name="wallet" color="#fff" size="30rpx" /></view>
-								<text class="nav-text">客户对账</text>
-							</view>
-							<view v-if="canView('/pages/cashier/receipt-intake')" class="nav-grid-item" @click="go('/pages/cashier/receipt-intake')">
-								<view class="nav-icon bg-finance"><AppIcon name="wallet" color="#fff" size="30rpx" /></view>
-								<text class="nav-text">出纳收款登记</text>
-							</view>
-							<view v-if="canView('/pages/home-safety-inspection/home')" class="nav-grid-item" @click="go('/pages/home-safety-inspection/home')">
-								<view class="nav-icon bg-customer"><AppIcon name="document" color="#fff" size="30rpx" /></view>
-								<text class="nav-text">入户安全巡检</text>
-							</view>
-							<view v-if="canView('/pages/station-safety-inspection/home')" class="nav-grid-item" @click="go('/pages/station-safety-inspection/home')">
-								<view class="nav-icon bg-asset"><AppIcon name="shield" color="#fff" size="30rpx" /></view>
-								<text class="nav-text">厂站安全巡检</text>
-							</view>
-							<view v-if="canView('/pages/bottle/list')" class="nav-grid-item" @click="go('/pages/bottle/list')">
-								<view class="nav-icon bg-asset"><AppIcon name="bottle" color="#fff" size="30rpx" /></view>
-								<text class="nav-text">钢瓶档案</text>
-							</view>
-							<view v-if="canView('/pages/bottle/inspection')" class="nav-grid-item" @click="go('/pages/bottle/inspection')">
-								<view class="nav-icon bg-asset"><AppIcon name="calendar" color="#fff" size="30rpx" /></view>
-								<text class="nav-text">检验登记</text>
-							</view>
-							<view v-if="canView('/pages/vehicle/dispatch')" class="nav-grid-item" @click="go('/pages/vehicle/dispatch')">
-								<view class="nav-icon bg-asset"><AppIcon name="truck" color="#fff" size="30rpx" /></view>
-								<text class="nav-text">车辆调度</text>
-							</view>
-							<view v-if="canView('/pages/vehicle/list')" class="nav-grid-item" @click="go('/pages/vehicle/list')">
-								<view class="nav-icon bg-asset"><AppIcon name="truck" color="#fff" size="30rpx" /></view>
-								<text class="nav-text">车辆档案</text>
-							</view>
-							<view v-if="canView('/pages/rfid/sessions')" class="nav-grid-item" @click="go('/pages/rfid/sessions')">
-								<view class="nav-icon bg-asset"><AppIcon name="search" color="#fff" size="30rpx" /></view>
-								<text class="nav-text">RFID 盘点</text>
-							</view>
-							<view v-if="canView('/pages/delivery/list')" class="nav-grid-item" @click="go('/pages/delivery/list')">
-								<view class="nav-icon bg-customer"><AppIcon name="user" color="#fff" size="30rpx" /></view>
-								<text class="nav-text">配送员档案</text>
-							</view>
-							<view v-if="canView('/pages/filling/list')" class="nav-grid-item" @click="go('/pages/filling/list')">
-								<view class="nav-icon bg-asset"><AppIcon name="list" color="#fff" size="30rpx" /></view>
-								<text class="nav-text">灌装记录</text>
-							</view>
-							<view v-if="canView('/pages/gas-in/list')" class="nav-grid-item" @click="go('/pages/gas-in/list')">
-								<view class="nav-icon bg-asset"><AppIcon name="truck" color="#fff" size="30rpx" /></view>
-								<text class="nav-text">天然气库存</text>
-							</view>
-							<view v-if="canView('/pages/gas-closure/index')" class="nav-grid-item" @click="go('/pages/gas-closure/index')">
-								<view class="nav-icon bg-asset"><AppIcon name="check-circle" color="#fff" size="30rpx" /></view>
-								<text class="nav-text">天然气闭环</text>
-							</view>
-							<view v-if="canView('/pages/bottle/movement')" class="nav-grid-item" @click="go('/pages/bottle/movement')">
-								<view class="nav-icon bg-asset"><AppIcon name="search" color="#fff" size="30rpx" /></view>
-								<text class="nav-text">流转明细</text>
-							</view>
-							<view v-if="canView('/pages/bottle/anomaly')" class="nav-grid-item" @click="go('/pages/bottle/anomaly')">
-								<view class="nav-icon bg-alert"><AppIcon name="alert" color="#fff" size="30rpx" /></view>
-								<text class="nav-text">异常处理</text>
-							</view>
-							<view v-if="canView('/pages/bottle/loss')" class="nav-grid-item" @click="go('/pages/bottle/loss')">
-								<view class="nav-icon bg-alert"><AppIcon name="chart" color="#fff" size="30rpx" /></view>
-								<text class="nav-text">损耗统计</text>
-							</view>
-							<view v-if="canView('/pages/user/list')" class="nav-grid-item" @click="go('/pages/user/list')">
-								<view class="nav-icon bg-customer"><AppIcon name="user" color="#fff" size="30rpx" /></view>
-								<text class="nav-text">用户管理</text>
+							<view v-if="tankIssue || tankCardState.isStale" class="tank-card__actions">
+								<AppButton size="sm" kind="outline" :disabled="quickLoading" @click="refreshQuickStatus({ telemetryOnly: true })">
+									重试采样
+								</AppButton>
 							</view>
 						</view>
-					</AppSection>
 
-					<AppSection class="dashboard-card" title="财务核算">
-						<view class="nav-grid">
-							<view v-if="canView('/pages/accounting/voucher-list')" class="nav-grid-item" @click="go('/pages/accounting/voucher-list')">
-								<view class="nav-icon bg-finance"><AppIcon name="document" color="#fff" size="30rpx" /></view>
-								<text class="nav-text">凭证管理</text>
-							</view>
-							<view v-if="canView('/pages/accounting/account-list')" class="nav-grid-item" @click="go('/pages/accounting/account-list')">
-								<view class="nav-icon bg-finance"><AppIcon name="list" color="#fff" size="30rpx" /></view>
-								<text class="nav-text">会计科目</text>
-							</view>
-							<view v-if="canView('/pages/accounting/ledger-general')" class="nav-grid-item" @click="go('/pages/accounting/ledger-general')">
-								<view class="nav-icon bg-finance"><AppIcon name="search" color="#fff" size="30rpx" /></view>
-								<text class="nav-text">总账查询</text>
-							</view>
-							<view v-if="canView('/pages/accounting/ledger-sub')" class="nav-grid-item" @click="go('/pages/accounting/ledger-sub')">
-								<view class="nav-icon bg-finance"><AppIcon name="document" color="#fff" size="30rpx" /></view>
-								<text class="nav-text">明细账</text>
-							</view>
-							<view v-if="canView('/pages/accounting/trial-balance')" class="nav-grid-item" @click="go('/pages/accounting/trial-balance')">
-								<view class="nav-icon bg-finance"><AppIcon name="wallet" color="#fff" size="30rpx" /></view>
-								<text class="nav-text">试算平衡</text>
-							</view>
-							<view v-if="canView('/pages/accounting/report-summary')" class="nav-grid-item" @click="go('/pages/accounting/report-summary')">
-								<view class="nav-icon bg-finance"><AppIcon name="chart" color="#fff" size="30rpx" /></view>
-								<text class="nav-text">报表中心</text>
-							</view>
-							<view v-if="canView('/pages/accounting/receivable-detail')" class="nav-grid-item" @click="go('/pages/accounting/receivable-detail')">
-								<view class="nav-icon bg-finance"><AppIcon name="list" color="#fff" size="30rpx" /></view>
-								<text class="nav-text">往来明细</text>
-							</view>
-							<view v-if="canView('/pages/accounting/period-list')" class="nav-grid-item" @click="go('/pages/accounting/period-list')">
-								<view class="nav-icon bg-finance"><AppIcon name="calendar" color="#fff" size="30rpx" /></view>
-								<text class="nav-text">账期管理</text>
-							</view>
-							<view v-if="canView('/pages/log/list')" class="nav-grid-item" @click="go('/pages/log/list')">
-								<view class="nav-icon bg-finance"><AppIcon name="list" color="#fff" size="30rpx" /></view>
-								<text class="nav-text">操作日志</text>
-							</view>
-							<view v-if="canView('/pages/accounting/reconciliation-center')" class="nav-grid-item" @click="go('/pages/accounting/reconciliation-center')">
-								<view class="nav-icon bg-finance"><AppIcon name="search" color="#fff" size="30rpx" /></view>
-								<text class="nav-text">对账中心</text>
-							</view>
-						</view>
-					</AppSection>
-				</view>
-			</view>
-
-			<view class="dashboard__rail">
-				<view class="rail-card">
-					<text class="rail-title">快捷操作</text>
-					<view class="quick-actions">
-						<view v-if="canAction('/pages/sale/edit', 'create')" class="quick-btn bg-sales" @click="go('/pages/sale/edit')">
-							<AppIcon name="plus" color="#fff" size="36rpx" />
-							<text class="quick-btn-text">新增销售</text>
-						</view>
-						<view v-if="canAction('/pages/filling/list', 'create')" class="quick-btn bg-asset" @click="go('/pages/filling/list')">
-							<AppIcon name="bottle" color="#fff" size="36rpx" />
-							<text class="quick-btn-text">灌装入库</text>
-						</view>
-					</view>
-				</view>
-
-				<view class="rail-card tank-card">
-					<view class="tank-card__head">
-						<text class="rail-title">储罐监控</text>
-						<text :class="['tank-status', tankStatusClass]">{{ tankStatusLabel }}</text>
-					</view>
-					<view class="tank-card__body">
-						<view class="tank-gauge">
-							<view class="tank-gauge__shell">
-								<view class="tank-gauge__fill" :style="{ height: tankLevelFillHeight }"></view>
-								<text class="tank-gauge__percent">{{ tankPercentText }}</text>
-							</view>
-							<view class="tank-gauge__legs">
-								<view></view>
-								<view></view>
-							</view>
-							<text class="tank-gauge__label">仪表比例</text>
-						</view>
-						<view class="tank-metrics">
-							<view class="tank-metric">
-								<text class="tank-metric__label">储罐压力</text>
-								<text class="tank-metric__value">{{ tankPressureText }}</text>
-							</view>
-							<view class="tank-metric">
-								<text class="tank-metric__label">修正液位</text>
-								<text class="tank-metric__value">{{ tankLevelText }}</text>
-							</view>
-							<view class="tank-metric">
-								<text class="tank-metric__label">估算储罐重量</text>
-								<text class="tank-metric__value">{{ tankWeightText }}</text>
-							</view>
-							<view class="tank-meta">
-								<text>{{ tankSampledAtText }}</text>
-								<text>{{ tankRawText }}</text>
-								<text>{{ tankMessageText }}</text>
+						<view v-if="canViewAnomaly || canViewInspection" class="rail-card">
+							<text class="rail-title">今日待办</text>
+							<view class="todo-list">
+								<view
+									v-if="canViewAnomaly"
+									role="button"
+									tabindex="0"
+									class="todo-item"
+									@click="go('/pages/bottle/anomaly')"
+									@keydown="onActivateKey($event, go, '/pages/bottle/anomaly')"
+								>
+									<view class="todo-dot bg-alert"></view>
+									<text class="todo-text">异常待处理</text>
+									<text class="todo-count">{{ stats.anomaly }}</text>
+								</view>
+								<view
+									v-if="canViewInspection"
+									role="button"
+									tabindex="0"
+									class="todo-item"
+									@click="goAllInspectionDue"
+									@keydown="onActivateKey($event, goAllInspectionDue)"
+								>
+									<view class="todo-dot bg-asset"></view>
+									<text class="todo-text">全部到期待检（按瓶/全项）</text>
+									<text class="todo-count">{{ stats.inspectionDue }}</text>
+								</view>
+								<view
+									v-if="canViewInspection"
+									role="button"
+									tabindex="0"
+									class="todo-item"
+									@click="goInspectionDue('bottle')"
+									@keydown="onActivateKey($event, goInspectionDue, 'bottle')"
+								>
+									<view class="todo-dot bg-asset"></view>
+									<text class="todo-text">瓶检到期</text>
+									<text class="todo-count">{{ formatInspectionDueCount(inspectionDue.bottle) }}</text>
+								</view>
+								<view
+									v-if="canViewInspection"
+									role="button"
+									tabindex="0"
+									class="todo-item"
+									@click="goInspectionDue('gauge')"
+									@keydown="onActivateKey($event, goInspectionDue, 'gauge')"
+								>
+									<view class="todo-dot bg-asset"></view>
+									<text class="todo-text">表检到期</text>
+									<text class="todo-count">{{ formatInspectionDueCount(inspectionDue.gauge) }}</text>
+								</view>
+								<view
+									v-if="canViewInspection"
+									role="button"
+									tabindex="0"
+									class="todo-item"
+									@click="goInspectionDue('valve')"
+									@keydown="onActivateKey($event, goInspectionDue, 'valve')"
+								>
+									<view class="todo-dot bg-asset"></view>
+									<text class="todo-text">阀检到期</text>
+									<text class="todo-count">{{ formatInspectionDueCount(inspectionDue.valve) }}</text>
+								</view>
 							</view>
 						</view>
 					</view>
 				</view>
-
-					<view class="rail-card">
-						<text class="rail-title">今日待办</text>
-						<view class="todo-list">
-							<view class="todo-item" @click="go('/pages/bottle/anomaly')">
-								<view class="todo-dot bg-alert"></view>
-								<text class="todo-text">异常待处理</text>
-								<text class="todo-count">{{ stats.anomaly }}</text>
-							</view>
-							<view class="todo-item" @click="goInspectionDue('bottle')">
-								<view class="todo-dot bg-asset"></view>
-								<text class="todo-text">瓶检到期</text>
-								<text class="todo-count">{{ formatInspectionDueCount(inspectionDue.bottle) }}</text>
-							</view>
-							<view class="todo-item" @click="goInspectionDue('gauge')">
-								<view class="todo-dot bg-asset"></view>
-								<text class="todo-text">表检到期</text>
-								<text class="todo-count">{{ formatInspectionDueCount(inspectionDue.gauge) }}</text>
-							</view>
-							<view class="todo-item" @click="goInspectionDue('valve')">
-								<view class="todo-dot bg-asset"></view>
-								<text class="todo-text">阀检到期</text>
-								<text class="todo-count">{{ formatInspectionDueCount(inspectionDue.valve) }}</text>
-							</view>
-						</view>
-					</view>
-
 			</view>
 		</view>
 	</AppPage>
@@ -420,9 +356,8 @@
 <script setup>
 import BoilerGasCard from '@/components/domain/boiler/BoilerGasCard.vue'
 import { onShow, onHide } from '@dcloudio/uni-app'
-import { computed, onBeforeUnmount, onMounted, reactive, ref } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref } from 'vue'
 import AppPage from '@/components/base/AppPage.vue'
-import AppSection from '@/components/base/AppSection.vue'
 import AppStatCard from '@/components/base/AppStatCard.vue'
 import AppIcon from '@/components/base/AppIcon.vue'
 import AppButton from '@/components/base/AppButton.vue'
@@ -430,14 +365,22 @@ import OperatingBrief from './OperatingBrief.vue'
 import { useAuthGuard } from '@/composables/useAuthGuard'
 import { getDashboardSummaryV1 } from '@/services/dashboard'
 import { mapTankDisplay } from '@/services/mappers/tankDisplay'
-import { clearAuth, getUser } from '@/services/auth'
+import { deriveTankCardState } from '@/services/mappers/tankCardState'
+import { friendlyDashboardError } from '@/services/mappers/dashboardError'
+import { buildDashboardNavGroups, buildRoleQuickActions } from '@/services/dashboardNavigation'
+import { clearAuth, getUser, onAuthChange } from '@/services/auth'
 import { goLogin } from '@/services/navigation'
 import { normalizeRoleTemplate } from '@/services/pageAclRegistry'
-
 
 const { requireLogin, canPageAction, canViewPage } = useAuthGuard()
 requireLogin()
 const currentUser = ref(getUser() || null)
+const authRevision = ref(0)
+const navDrawerOpen = ref(false)
+const isCompactViewport = ref(typeof window !== 'undefined' ? window.innerWidth <= 1024 : false)
+const drawerHidden = computed(() => isCompactViewport.value && !navDrawerOpen.value)
+const briefRef = ref(null)
+const boilerRef = ref(null)
 
 const stats = reactive({
 	anomaly: '-',
@@ -445,6 +388,8 @@ const stats = reactive({
 	atCustomer: '-',
 	inStation: '-'
 })
+
+const inspectionDueHint = ref('项')
 
 const kpiDelta = reactive({
 	anomaly: '',
@@ -461,10 +406,11 @@ const kpiTrend = reactive({
 })
 
 const inspectionDue = reactive({
-	bottle: { overdue: 0, due_60d: 0 },
-	gauge: { overdue: 0, due_60d: 0 },
-	valve: { overdue: 0, due_60d: 0 }
+	bottle: null,
+	gauge: null,
+	valve: null
 })
+
 const tankTelemetry = reactive({
 	levelKpa: null,
 	correctedLevelKpa: null,
@@ -475,6 +421,8 @@ const tankTelemetry = reactive({
 	estimatedWeightT: null,
 	estimateVersion: '',
 	estimateStatus: 'unavailable',
+	displayStatus: '',
+	sourceSampledAt: null,
 	status: 'empty',
 	sampledAt: null,
 	updatedAt: null,
@@ -482,50 +430,33 @@ const tankTelemetry = reactive({
 })
 
 const QUICK_REFRESH_MS = 15000
+const KPI_REFRESH_MS = 90000
+const STALE_TICK_MS = 5000
 let quickTimer = null
+let staleTickTimer = null
 let pageVisible = false
 let quickPolling = false
 let quickRevision = 0
+let lastFullAttempt = 0
 let disposed = false
-const dashboardIssue = ref('')
+let stopAuthWatch = null
 
-const tankLevelPercent = computed(() => {
-	const num = Number(tankTelemetry.levelPercent)
-	if (tankTelemetry.levelPercent == null || !Number.isFinite(num)) return 0
-	return Math.min(Math.max(num, 0), 100)
-})
-const tankLevelFillHeight = computed(() => `${tankLevelPercent.value}%`)
-const tankPercentText = computed(() => {
-	if (tankTelemetry.levelPercent == null || !Number.isFinite(Number(tankTelemetry.levelPercent))) return '--%'
-	return `${Math.round(tankLevelPercent.value)}%`
-})
-const tankLevelText = computed(() => formatTankValue(tankTelemetry.correctedLevelKpa, 'kPa'))
-const tankPressureText = computed(() => formatTankValue(tankTelemetry.pressureMpa, 'MPa'))
-const tankWeightText = computed(() => formatTankValue(tankTelemetry.estimatedWeightT, '吨', 3))
-const tankRawText = computed(() => `PLC原值：液位 ${formatTankValue(tankTelemetry.levelKpa, 'kPa')} · 重量 ${formatTankValue(tankTelemetry.lngWeightT, '吨', 3)}`)
-const tankSampledAtText = computed(() =>
-	tankTelemetry.sampledAt ? `采集 ${formatDateTime(tankTelemetry.sampledAt)}` : '暂无采集时间'
+const quickLoading = ref(false)
+const quickLoaded = ref(false)
+const dashboardIssue = ref('')
+const tankIssue = ref('')
+const nowMs = ref(Date.now())
+
+const normalizedRole = computed(() =>
+	normalizeRoleTemplate(currentUser.value?.role_template || currentUser.value?.role || 'user')
 )
-const tankStatusLabel = computed(() => {
-	if (tankTelemetry.status === 'online') return '在线'
-	if (tankTelemetry.status === 'stale') return '数据延迟'
-	if (tankTelemetry.status === 'error') return '异常'
-	return '等待采集'
-})
-const tankStatusClass = computed(() => `tank-status--${tankTelemetry.status || 'empty'}`)
-const tankMessageText = computed(() => {
-	if (tankTelemetry.message) return tankTelemetry.message
-	if (tankTelemetry.status === 'online') return '现场网关在线'
-	if (tankTelemetry.status === 'stale') return '超过60秒未收到新数据'
-	if (tankTelemetry.status === 'error') return '采集异常'
-	return '等待现场网关上报'
-})
+const isFinanceRole = computed(() => normalizedRole.value === 'finance')
 
 const currentUsername = computed(() =>
 	String(currentUser.value?.nickname || currentUser.value?.username || '当前账号')
 )
 const currentRoleLabel = computed(() => {
-	const role = normalizeRoleTemplate(currentUser.value?.role_template || currentUser.value?.role || 'user')
+	const role = normalizedRole.value
 	if (role === 'superadmin') return '超级管理员'
 	if (role === 'admin') return '管理员'
 	if (role === 'finance') return '财务'
@@ -535,38 +466,64 @@ const currentRoleLabel = computed(() => {
 })
 
 function canView(pagePath) {
-	return canViewPage(pagePath)
+	void authRevision.value
+	return Boolean(currentUser.value) && canViewPage(pagePath)
 }
 
 function canAction(pagePath, action) {
-	return canPageAction(pagePath, action)
+	void authRevision.value
+	return Boolean(currentUser.value) && canPageAction(pagePath, action)
 }
 
+const canViewAnomaly = computed(() => canView('/pages/bottle/anomaly'))
+const canViewInspection = computed(() => canView('/pages/bottle/inspection'))
+const canViewBottles = computed(() => canView('/pages/bottle/list'))
+const canViewTank = computed(() => canView('/pages/gas-in/list'))
+const canViewBoiler = computed(() => canView('/pages/boiler/ledger'))
+const hasKpiCards = computed(() => canViewAnomaly.value || canViewInspection.value || canViewBottles.value)
+const hasQuickPermission = computed(() =>
+	canViewAnomaly.value || canViewInspection.value || canViewBottles.value || canViewTank.value
+)
+const showBrief = computed(() =>
+	canView('/pages/sale/list') ||
+	canView('/pages/cashier/receipt-intake') ||
+	canView('/pages/filling/list') ||
+	canView('/pages/customer/list') ||
+	(canView('/pages/gas-in/list') && canView('/pages/filling/list'))
+)
+
+const navGroups = computed(() => buildDashboardNavGroups({ canView }))
+const quickActions = computed(() =>
+	buildRoleQuickActions({
+		role: normalizedRole.value,
+		canView,
+		canAction
+	})
+)
+
+const tankCardState = computed(() =>
+	deriveTankCardState(tankTelemetry, {
+		now: nowMs.value,
+		quickLoading: quickLoading.value,
+		quickLoaded: quickLoaded.value,
+		quickError: tankIssue.value
+	})
+)
+const tankLevelText = computed(() => formatTankValue(tankTelemetry.correctedLevelKpa, 'kPa'))
+const tankWeightText = computed(() => formatTankValue(tankTelemetry.estimatedWeightT, '吨', 3))
+const tankRawText = computed(() => tankCardState.value.rawText)
+
 function formatNumber(value) {
+	if (value == null || value === '') return '-'
 	const num = Number(value)
 	if (!Number.isFinite(num)) return '-'
-	if (Math.abs(num) >= 10000) return `${(Math.round((num / 10000) * 10) / 10).toFixed(1)}w`
-	return Math.round(num).toString()
+	return Math.round(num).toLocaleString('zh-CN')
 }
 
 function formatTankValue(value, unit, digits = 2) {
 	const num = Number(value)
 	if (value == null || value === '' || !Number.isFinite(num)) return `-- ${unit}`
 	return `${num.toFixed(digits)} ${unit}`
-}
-
-function formatDateTime(value) {
-	const num = Number(value)
-	const date = Number.isFinite(num) ? new Date(num < 1000000000000 ? num * 1000 : num) : new Date(value)
-	const time = date.getTime()
-	if (!Number.isFinite(time)) return '-'
-	const y = date.getFullYear()
-	const m = String(date.getMonth() + 1).padStart(2, '0')
-	const d = String(date.getDate()).padStart(2, '0')
-	const h = String(date.getHours()).padStart(2, '0')
-	const min = String(date.getMinutes()).padStart(2, '0')
-	const s = String(date.getSeconds()).padStart(2, '0')
-	return `${y}-${m}-${d} ${h}:${min}:${s}`
 }
 
 function normalizeTankStatus(value) {
@@ -576,7 +533,8 @@ function normalizeTankStatus(value) {
 }
 
 function applyTankTelemetry(raw) {
-	const tank = mapTankDisplay(raw && typeof raw === 'object' ? raw : {})
+	const input = raw && typeof raw === 'object' ? raw : {}
+	const tank = typeof mapTankDisplay === 'function' ? mapTankDisplay(input) : input
 	const toNullableNumber = (value) => {
 		if (value == null || value === '') return null
 		const num = Number(value)
@@ -591,6 +549,8 @@ function applyTankTelemetry(raw) {
 	tankTelemetry.estimatedWeightT = toNullableNumber(tank.estimated_weight_t)
 	tankTelemetry.estimateVersion = String(tank.estimate_version || '')
 	tankTelemetry.estimateStatus = String(tank.estimate_status || 'unavailable')
+	tankTelemetry.displayStatus = String(tank.display_status || '')
+	tankTelemetry.sourceSampledAt = toNullableNumber(tank.source_sampled_at ?? tank.sourceSampledAt)
 	tankTelemetry.status = normalizeTankStatus(tank.status)
 	tankTelemetry.sampledAt = toNullableNumber(tank.sampled_at ?? tank.sampledAt)
 	tankTelemetry.updatedAt = toNullableNumber(tank.updated_at ?? tank.updatedAt)
@@ -602,77 +562,244 @@ function applyQuickStatus(data) {
 	stats.anomaly = formatNumber(kpi.anomaly_open)
 	stats.atCustomer = formatNumber(kpi.at_customer)
 	stats.inStation = formatNumber(kpi.in_station)
-	const dueData = data.inspection_due || {}
-	const dueTotal = dueData.total || {}
-	const dueOverdue = Number(dueTotal.overdue || 0)
-	const due60 = Number(dueTotal.due_60d || 0)
-	stats.inspectionDue = formatNumber(Number(dueTotal.total || dueOverdue + due60))
-	kpiDelta.inspectionDue = `过${dueOverdue}/近${due60}`
-	inspectionDue.bottle = {
-		overdue: Number(dueData.bottle?.overdue || 0),
-		due_60d: Number(dueData.bottle?.due_60d || 0)
-	}
-	inspectionDue.gauge = {
-		overdue: Number(dueData.gauge?.overdue || 0),
-		due_60d: Number(dueData.gauge?.due_60d || 0)
-	}
-	inspectionDue.valve = {
-		overdue: Number(dueData.valve?.overdue || 0),
-		due_60d: Number(dueData.valve?.due_60d || 0)
+
+	const dueData = data.inspection_due || null
+	if (dueData) {
+		const dueTotal = dueData.total || {}
+		const itemTotal = formatNumber(dueTotal.total)
+		const breakdown = formatInspectionDueCount(dueTotal)
+		const bottleStats = dueData.bottles
+		if (bottleStats?.total != null && formatNumber(bottleStats.total) !== '-') {
+			inspectionDueHint.value = '瓶'
+			stats.inspectionDue = formatNumber(bottleStats.total)
+			kpiDelta.inspectionDue = `${itemTotal}项 · ${breakdown}`
+		} else {
+			inspectionDueHint.value = '项'
+			stats.inspectionDue = itemTotal
+			kpiDelta.inspectionDue = breakdown
+		}
+		inspectionDue.bottle = dueData.bottle
+		inspectionDue.gauge = dueData.gauge
+		inspectionDue.valve = dueData.valve
+	} else {
+		stats.inspectionDue = '-'
+		inspectionDueHint.value = '项'
+		kpiDelta.inspectionDue = ''
+		inspectionDue.bottle = null
+		inspectionDue.gauge = null
+		inspectionDue.valve = null
 	}
 
-	applyTankTelemetry(data.tank)
+	applyTankTelemetry(data.tank || {})
 }
 
-async function refreshQuickStatus() {
-	if (quickPolling || !pageVisible || disposed) return
+async function refreshQuickStatus({ telemetryOnly = false } = {}) {
+	if (!hasQuickPermission.value || quickPolling || !pageVisible || disposed) return
+	const section = telemetryOnly ? 'tank' : 'quick'
+	if (!telemetryOnly) lastFullAttempt = Date.now()
 	const revision = ++quickRevision
 	quickPolling = true
+	quickLoading.value = true
 	try {
-		const res = await getDashboardSummaryV1({ section: 'quick' })
+		const res = await getDashboardSummaryV1({ section })
 		if (revision !== quickRevision || !pageVisible || disposed) return
-		if (res?.code !== 0 || res.data?.section !== 'quick') throw new Error(res?.msg || '运营状态读取未完成')
-		applyQuickStatus(res.data)
-		dashboardIssue.value = ''
+		if (res?.code !== 0 || res.data?.section !== section) {
+			throw new Error(res?.msg || '运营状态读取未完成')
+		}
+		if (telemetryOnly) applyTankTelemetry(res.data.tank || {})
+		else {
+			applyQuickStatus(res.data)
+			dashboardIssue.value = ''
+			quickLoaded.value = true
+		}
+		nowMs.value = Date.now()
+		tankIssue.value = ''
 	} catch (err) {
-		if (revision === quickRevision && pageVisible && !disposed) dashboardIssue.value = err?.message || '运营状态读取失败'
+		if (revision === quickRevision && pageVisible && !disposed) {
+			nowMs.value = Date.now()
+			tankIssue.value = friendlyDashboardError(err, '储罐状态读取失败，请点击重试')
+			if (!telemetryOnly) dashboardIssue.value = friendlyDashboardError(err, '运营状态读取失败，请点击重试')
+		}
 	} finally {
-		if (revision === quickRevision) quickPolling = false
+		if (revision === quickRevision) {
+			quickPolling = false
+			quickLoading.value = false
+		}
 	}
+}
+
+function stopStaleTick() {
+	if (staleTickTimer) clearInterval(staleTickTimer)
+	staleTickTimer = null
+}
+
+function startStaleTick() {
+	if (disposed || !pageVisible || !canViewTank.value || staleTickTimer) return
+	nowMs.value = Date.now()
+	staleTickTimer = setInterval(() => {
+		nowMs.value = Date.now()
+	}, STALE_TICK_MS)
 }
 
 function stopDashboardPolling() {
 	if (quickTimer) clearInterval(quickTimer)
 	quickTimer = null
+	stopStaleTick()
 	quickRevision += 1
 	quickPolling = false
+	quickLoading.value = false
 }
+
 function startDashboardPolling() {
-	if (disposed || !pageVisible || (typeof document !== 'undefined' && document.hidden) || quickTimer) return
+	if (disposed || !pageVisible || (typeof document !== 'undefined' && document.hidden)) return
+	if (canViewTank.value) startStaleTick()
+	if (!hasQuickPermission.value || quickTimer) return
 	refreshQuickStatus()
-	quickTimer = setInterval(refreshQuickStatus, QUICK_REFRESH_MS)
+	quickTimer = setInterval(() => {
+		refreshQuickStatus({ telemetryOnly: canViewTank.value && Date.now() - lastFullAttempt < KPI_REFRESH_MS })
+	}, canViewTank.value ? QUICK_REFRESH_MS : KPI_REFRESH_MS)
 }
+
+function refreshAllDashboard() {
+	if (hasQuickPermission.value) refreshQuickStatus()
+	if (showBrief.value && briefRef.value?.refreshAll) briefRef.value.refreshAll()
+	if (canViewBoiler.value && boilerRef.value?.refresh) boilerRef.value.refresh({ force: true })
+}
+
 function onVisibilityChange() {
 	if (typeof document !== 'undefined' && document.hidden) stopDashboardPolling()
 	else startDashboardPolling()
 }
+
+function onWindowResize() {
+	if (typeof window === 'undefined') return
+	const compact = window.innerWidth <= 1024
+	isCompactViewport.value = compact
+	if (!compact && navDrawerOpen.value) navDrawerOpen.value = false
+}
+
+function onWindowKeydown(event) {
+	if (event?.key === 'Escape' && navDrawerOpen.value) {
+		closeNavDrawer({ restoreFocus: true })
+	}
+	if (event?.key !== 'Tab' || !navDrawerOpen.value || typeof document === 'undefined') return
+	const items = document.getElementById('dashboard-sidebar')?.querySelectorAll('[tabindex="0"]')
+	if (!items?.length) return
+	const first = items[0], last = items[items.length - 1]
+	if ((event.shiftKey && document.activeElement === first) || (!event.shiftKey && document.activeElement === last)) {
+		event.preventDefault()
+		if (event.shiftKey) last.focus()
+		else first.focus()
+	}
+}
+
+function dashboardScope(user) {
+	return JSON.stringify([user?._id, user?.username, user?.role, user?.role_template, user?.page_permissions])
+}
+let currentScope = dashboardScope(currentUser.value)
+function syncUserSnapshot(next = getUser() || null) {
+	const scope = dashboardScope(next)
+	currentUser.value = next
+	if (currentScope === scope) return
+	currentScope = scope
+	stopDashboardPolling()
+	applyQuickStatus({})
+	applyTankTelemetry({})
+	quickLoaded.value = false
+	dashboardIssue.value = ''
+	tankIssue.value = ''
+	authRevision.value += 1
+	startDashboardPolling()
+}
+
 const boilerActivation = ref(0)
-onShow(() => { boilerActivation.value++; pageVisible = true; startDashboardPolling() })
-onHide(() => { pageVisible = false; stopDashboardPolling() })
-onMounted(() => {
+onShow(() => {
+	onWindowResize()
+	syncUserSnapshot()
+	boilerActivation.value++
 	pageVisible = true
 	startDashboardPolling()
+})
+onHide(() => {
+	pageVisible = false
+	closeNavDrawer()
+	stopDashboardPolling()
+})
+onMounted(() => {
+	onWindowResize()
+	pageVisible = true
+	stopAuthWatch = onAuthChange(syncUserSnapshot)
+	startDashboardPolling()
 	if (typeof document !== 'undefined') document.addEventListener('visibilitychange', onVisibilityChange)
+	if (typeof window !== 'undefined') {
+		window.addEventListener('keydown', onWindowKeydown)
+		window.addEventListener('resize', onWindowResize)
+	}
 })
 onBeforeUnmount(() => {
 	disposed = true
 	pageVisible = false
 	stopDashboardPolling()
+	if (stopAuthWatch) {
+		stopAuthWatch()
+		stopAuthWatch = null
+	}
 	if (typeof document !== 'undefined') document.removeEventListener('visibilitychange', onVisibilityChange)
+	if (typeof window !== 'undefined') {
+		window.removeEventListener('keydown', onWindowKeydown)
+		window.removeEventListener('resize', onWindowResize)
+	}
 })
+
+function focusElementById(id) {
+	if (typeof document === 'undefined') return
+	const target = document.getElementById(id)
+	if (target && typeof target.focus === 'function') {
+		target.focus()
+	}
+}
+
+function openNavDrawer() {
+	navDrawerOpen.value = true
+	nextTick(() => focusElementById('dashboard-drawer-close'))
+}
+
+function toggleNavDrawer() {
+	if (navDrawerOpen.value) {
+		closeNavDrawer({ restoreFocus: true })
+	} else {
+		openNavDrawer()
+	}
+}
+
+function closeNavDrawer({ restoreFocus = false } = {}) {
+	if (!navDrawerOpen.value) return
+	navDrawerOpen.value = false
+	if (restoreFocus) {
+		nextTick(() => focusElementById('dashboard-drawer-trigger'))
+	}
+}
+
+function selectNavItem(item) {
+	closeNavDrawer({ restoreFocus: false })
+	if (!item?.url || item.url === '/pages/index/index') return
+	go(item.url)
+}
+
+function onActivateKey(event, handler, arg) {
+	if (!['Enter', ' '].includes(event?.key)) return
+	event.preventDefault()
+	if (!event.repeat) handler(arg)
+}
 
 function go(url) {
 	uni.navigateTo({ url })
+}
+
+function openQuickAction(action) {
+	if (action.key !== 'boiler_reading') return go(action.url)
+	if (!boilerRef.value?.openReading()) return
+	nextTick(() => uni.pageScrollTo({ selector: '.area-boiler', duration: 0 }))
 }
 
 async function onLogout() {
@@ -690,9 +817,12 @@ async function onLogout() {
 }
 
 function formatInspectionDueCount(row) {
-	const overdue = Number(row?.overdue || 0)
-	const due60 = Number(row?.due_60d || 0)
-	return `过${overdue}/近${due60}`
+	if (!row) return '过-/近-'
+	return `过${formatNumber(row.overdue)}/近${formatNumber(row.due_60d)}`
+}
+
+function goAllInspectionDue() {
+	go('/pages/bottle/inspection?inspection_due_state=overdue_or_due_60d')
 }
 
 function goInspectionDue(module) {
@@ -701,57 +831,59 @@ function goInspectionDue(module) {
 </script>
 
 <style scoped>
-/* 全局布局 */
 .dashboard {
+	position: relative;
 	min-height: 100vh;
 	background: #f5f7fb;
 	display: grid;
-	grid-template-columns: 280px minmax(0, 1fr) 280px;
-	gap: 20px;
-	padding: 24px;
+	grid-template-columns: 240px minmax(0, 1fr);
+	gap: 18px;
+	padding: 20px;
 	box-sizing: border-box;
+}
+
+.sidebar-backdrop {
+	display: none;
 }
 
 .dashboard__sidebar {
 	background: #fff;
 	border: 1px solid #eef1f5;
 	border-radius: 20px;
-	padding: 20px;
+	padding: 18px 16px;
 	display: flex;
 	flex-direction: column;
-	gap: 24px;
+	gap: 18px;
 	box-shadow: 0 12px 28px rgba(15, 23, 42, 0.05);
+	align-self: start;
+	position: sticky;
+	top: 20px;
+	max-height: calc(100vh - 40px);
+	overflow-y: auto;
 }
 
-.dashboard__main {
-	display: flex;
-	flex-direction: column;
-	gap: 20px;
-	min-width: 0;
-}
-
-.dashboard__rail {
-	display: flex;
-	flex-direction: column;
-	gap: 16px;
-}
-
-/* 品牌与导航 */
 .sidebar-menu {
 	display: flex;
 	flex-direction: column;
-	gap: 24px;
+	gap: 18px;
+}
+
+.brand-row {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: 10px;
 }
 
 .brand {
 	display: flex;
-	gap: 12px;
+	gap: 10px;
 	align-items: center;
 }
 
 .brand__icon {
-	width: 40px;
-	height: 40px;
+	width: 38px;
+	height: 38px;
 	border-radius: 12px;
 	background: #eef2ff;
 	display: flex;
@@ -767,34 +899,64 @@ function goInspectionDue(module) {
 }
 
 .brand__name {
-	font-size: 18px;
+	font-size: 17px;
 	font-weight: 700;
 	color: #0f172a;
+}
+
+.drawer-close {
+	display: none;
+	min-width: 36px;
+	min-height: 36px;
+	align-items: center;
+	justify-content: center;
+	border-radius: 10px;
+	border: 1px solid #e2e8f0;
+	color: #334155;
+	font-size: 20px;
+	line-height: 1;
+	cursor: pointer;
 }
 
 .nav-group {
 	display: flex;
 	flex-direction: column;
-	gap: 8px;
+	gap: 4px;
 }
 
 .nav-title {
-	font-size: 12px;
+	font-size: 11px;
 	color: #94a3b8;
-	margin-bottom: 6px;
-	text-transform: uppercase;
-	letter-spacing: 1px;
+	padding: 0 8px;
+	margin-bottom: 4px;
+	letter-spacing: 0.6px;
 }
 
 .nav-item {
 	display: flex;
 	align-items: center;
-	gap: 12px;
-	padding: 10px 12px;
-	border-radius: 12px;
+	gap: 10px;
+	min-height: 40px;
+	padding: 8px 10px;
+	border-radius: 10px;
 	color: #475569;
-	font-size: 14px;
-	transition: all 0.2s ease;
+	font-size: 13px;
+	cursor: pointer;
+	transition: background-color 0.15s ease, color 0.15s ease;
+}
+
+.nav-item__label {
+	min-width: 0;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+@media (hover: hover) {
+	.nav-item:hover {
+		background: #f1f5f9;
+		color: #0f172a;
+	}
 }
 
 .nav-item:active {
@@ -807,30 +969,69 @@ function goInspectionDue(module) {
 	font-weight: 600;
 }
 
-/* 顶栏 */
+.nav-item:focus-visible,
+.drawer-trigger:focus-visible,
+.drawer-close:focus-visible,
+.quick-tile:focus-visible,
+.inspection-chip:focus-visible,
+.todo-item:focus-visible {
+	outline: 2px solid var(--crm-primary);
+	outline-offset: 2px;
+}
+
+.dashboard__main {
+	display: flex;
+	flex-direction: column;
+	gap: 16px;
+	min-width: 0;
+}
+
 .dashboard__topbar {
 	background: #fff;
 	border: 1px solid #eef1f5;
 	border-radius: 18px;
-	padding: 16px 20px;
+	padding: 14px 18px;
 	display: flex;
 	align-items: center;
-	gap: 16px;
+	gap: 14px;
 	justify-content: space-between;
+	flex-wrap: wrap;
 	box-shadow: 0 12px 28px rgba(15, 23, 42, 0.05);
 }
 
 .topbar-left {
 	display: flex;
+	align-items: center;
+	gap: 12px;
+	min-width: 0;
+}
+
+.topbar-title-wrap {
+	display: flex;
 	flex-direction: column;
-	gap: 4px;
+	gap: 2px;
+}
+
+.drawer-trigger {
+	display: none;
+	align-items: center;
+	gap: 6px;
+	min-height: 40px;
+	padding: 0 12px;
+	border-radius: 10px;
+	border: 1px solid #cbd5e1;
+	background: #f8fafc;
+	color: #0f172a;
+	font-size: 13px;
+	font-weight: 600;
+	cursor: pointer;
 }
 
 .topbar-right {
 	display: flex;
 	align-items: center;
 	justify-content: flex-end;
-	gap: 12px;
+	gap: 10px;
 	flex-wrap: wrap;
 }
 
@@ -840,7 +1041,7 @@ function goInspectionDue(module) {
 }
 
 .page-title {
-	font-size: 22px;
+	font-size: 20px;
 	font-weight: 700;
 	color: #0f172a;
 }
@@ -849,9 +1050,9 @@ function goInspectionDue(module) {
 	display: flex;
 	flex-direction: column;
 	align-items: flex-end;
-	gap: 2px;
-	padding: 6px 12px;
-	border-radius: 12px;
+	gap: 1px;
+	padding: 5px 10px;
+	border-radius: 10px;
 	border: 1px solid #e2e8f0;
 	background: #f8fafc;
 }
@@ -867,23 +1068,134 @@ function goInspectionDue(module) {
 	color: #64748b;
 }
 
-/* 内容区 */
-.dashboard__content {
+.dashboard-alert {
 	display: flex;
-	flex-direction: column;
-	gap: 20px;
+	align-items: center;
+	justify-content: space-between;
+	gap: 12px;
+	flex-wrap: wrap;
+	padding: 12px 16px;
+	border-radius: 14px;
+	border: 1px solid #fed7aa;
+	background: #fff7ed;
+	color: #9a3412;
 }
 
-/* KPI 横向一行 */
+.dashboard-alert__text {
+	font-size: 13px;
+	line-height: 1.5;
+	flex: 1;
+	min-width: 200px;
+}
+
+.dashboard__workspace {
+	display: grid;
+	grid-template-columns: minmax(0, 1fr) 296px;
+	grid-template-areas:
+		"actions rail"
+		"kpi rail"
+		"boiler rail"
+		"brief rail";
+	align-items: start;
+	gap: 16px;
+	min-width: 0;
+}
+
+.dashboard__workspace--finance {
+	grid-template-areas:
+		"actions rail"
+		"brief rail"
+		"kpi rail"
+		"boiler rail";
+}
+
+.workspace-section {
+	min-width: 0;
+}
+
+.area-actions { grid-area: actions; }
+.area-kpi { grid-area: kpi; }
+.area-boiler { grid-area: boiler; }
+.area-brief { grid-area: brief; }
+.area-rail { grid-area: rail; }
+
+.section-head {
+	display: flex;
+	align-items: baseline;
+	justify-content: space-between;
+	gap: 8px;
+	margin-bottom: 10px;
+}
+
+.section-head__title {
+	font-size: 15px;
+	font-weight: 600;
+	color: #0f172a;
+}
+
+.section-head__hint {
+	font-size: 12px;
+	color: #64748b;
+}
+
+.quick-grid {
+	display: grid;
+	grid-template-columns: repeat(auto-fill, minmax(136px, 1fr));
+	gap: 10px;
+}
+
+.quick-tile {
+	display: flex;
+	align-items: center;
+	gap: 10px;
+	min-height: 48px;
+	padding: 10px 12px;
+	border-radius: 14px;
+	background: #fff;
+	border: 1px solid #e2e8f0;
+	box-shadow: 0 6px 16px rgba(15, 23, 42, 0.04);
+	cursor: pointer;
+	transition: transform 0.15s ease, border-color 0.15s ease, background-color 0.15s ease;
+}
+
+@media (hover: hover) {
+	.quick-tile:hover {
+		border-color: #93c5fd;
+		background: #f8fafc;
+	}
+}
+
+.quick-tile:active {
+	transform: scale(0.98);
+}
+
+.quick-tile__icon {
+	width: 32px;
+	height: 32px;
+	border-radius: 10px;
+	display: flex;
+	align-items: center;
+	justify-content: center;
+	flex-shrink: 0;
+}
+
+.quick-tile__label {
+	font-size: 13px;
+	font-weight: 600;
+	color: #0f172a;
+	min-width: 0;
+	overflow-wrap: anywhere;
+}
+
 .kpi-row {
 	display: grid;
-	grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
-	gap: 16px;
+	grid-template-columns: repeat(auto-fit, minmax(170px, 1fr));
+	gap: 12px;
 }
 
 :deep(.kpi-card .stat__content) {
 	align-items: center;
-	gap: 16px;
+	gap: 14px;
 }
 
 :deep(.kpi-card .stat__value-wrap) {
@@ -896,97 +1208,83 @@ function goInspectionDue(module) {
 }
 
 :deep(.kpi-card .stat__icon) {
-	margin-left: 12px;
+	margin-left: 10px;
 }
 
-/* 导航网格 */
-.nav-grid {
-	display: grid;
-	grid-template-columns: repeat(4, 1fr);
-	gap: 16px;
-}
-
-.nav-grid-item {
-	display: flex;
-	flex-direction: column;
-	align-items: center;
-	gap: 10px;
-	padding: 12px;
+.inspection-chips {
+	margin-top: 10px;
+	padding: 10px 12px;
 	border-radius: 14px;
-	background: #f8fafc;
-	transition: all var(--crm-duration-fast) var(--crm-easing);
+	background: #fff;
+	border: 1px solid #eef1f5;
+	display: flex;
+	align-items: center;
+	flex-wrap: wrap;
+	gap: 8px;
 }
 
-.nav-grid-item:active {
-	background: #eef2ff;
-	transform: scale(0.96);
+.inspection-chips__label {
+	font-size: 12px;
+	color: #64748b;
+}
+
+.inspection-chip {
+	display: inline-flex;
+	align-items: center;
+	gap: 6px;
+	min-height: 36px;
+	padding: 4px 10px;
+	border-radius: 999px;
+	background: #f1f5f9;
+	color: #0f172a;
+	font-size: 12px;
+	cursor: pointer;
+	transition: background-color 0.15s ease;
 }
 
 @media (hover: hover) {
-	.nav-grid-item:hover {
-		background: #eef2ff;
+	.inspection-chip:hover {
+		background: #e2e8f0;
 	}
 }
 
-.nav-icon {
-	width: 48px;
-	height: 48px;
-	border-radius: 12px;
-	display: flex;
-	align-items: center;
-	justify-content: center;
-}
-
-.nav-text {
-	font-size: 13px;
-	color: #1e293b;
-	text-align: center;
-}
-
-/* 快捷操作按钮 */
-.quick-actions {
-	display: flex;
-	flex-direction: column;
-	gap: 12px;
-}
-
-.quick-btn {
-	display: flex;
-	align-items: center;
-	gap: 12px;
-	padding: 12px 16px;
-	border-radius: 14px;
-	color: #fff;
-	transition: all var(--crm-duration-fast) var(--crm-easing);
-}
-
-.quick-btn:active {
-	opacity: 0.8;
-	transform: scale(0.98);
-}
-
-.quick-btn-text {
-	font-size: 14px;
+.inspection-chip__name {
 	font-weight: 600;
 }
 
-.mini-caption {
-	font-size: 12px;
-	color: #94a3b8;
-	text-align: center;
+.inspection-chip__count {
+	color: #475569;
+	font-variant-numeric: tabular-nums;
+}
+
+.dashboard__rail {
+	display: flex;
+	flex-direction: column;
+	gap: 16px;
+	position: sticky;
+	top: 20px;
+}
+
+.rail-card {
+	background: #fff;
+	border: 1px solid #eef1f5;
+	border-radius: 16px;
+	padding: 14px;
+	display: flex;
+	flex-direction: column;
+	gap: 10px;
+	box-shadow: 0 10px 24px rgba(15, 23, 42, 0.06);
+	min-width: 0;
+}
+
+.rail-title {
+	font-size: 14px;
+	font-weight: 600;
+	color: #0f172a;
 }
 
 .tank-card {
 	gap: 12px;
-}
-
-.tank-card--main {
-	display: none;
-	background: #fff;
-	border: 1px solid #eef1f5;
-	border-radius: 18px;
-	padding: 16px;
-	box-shadow: 0 12px 28px rgba(15, 23, 42, 0.05);
 }
 
 .tank-card__head {
@@ -1002,6 +1300,9 @@ function goInspectionDue(module) {
 	border-radius: 999px;
 	font-size: 12px;
 	font-weight: 600;
+}
+
+.tank-status--empty {
 	background: #f1f5f9;
 	color: #64748b;
 }
@@ -1023,9 +1324,9 @@ function goInspectionDue(module) {
 
 .tank-card__body {
 	display: grid;
-	grid-template-columns: 110px minmax(0, 1fr);
+	grid-template-columns: 98px minmax(0, 1fr);
 	align-items: center;
-	gap: 14px;
+	gap: 12px;
 }
 
 .tank-gauge {
@@ -1037,11 +1338,11 @@ function goInspectionDue(module) {
 
 .tank-gauge__shell {
 	position: relative;
-	width: 88px;
-	height: 150px;
+	width: 82px;
+	height: 140px;
 	overflow: hidden;
 	border: 5px solid #1d4ed8;
-	border-radius: 44px 44px 22px 22px;
+	border-radius: 41px 41px 20px 20px;
 	background: #f8fafc;
 	box-shadow: inset 0 0 0 1px rgba(15, 23, 42, 0.08);
 }
@@ -1063,7 +1364,7 @@ function goInspectionDue(module) {
 	display: flex;
 	align-items: center;
 	justify-content: center;
-	font-size: 20px;
+	font-size: 19px;
 	font-weight: 700;
 	color: #0f172a;
 	text-shadow: 0 1px 2px rgba(255, 255, 255, 0.72);
@@ -1072,12 +1373,12 @@ function goInspectionDue(module) {
 .tank-gauge__legs {
 	display: flex;
 	justify-content: space-between;
-	width: 58px;
+	width: 54px;
 }
 
 .tank-gauge__legs view {
 	width: 10px;
-	height: 18px;
+	height: 16px;
 	border-radius: 0 0 6px 6px;
 	background: #94a3b8;
 }
@@ -1090,31 +1391,49 @@ function goInspectionDue(module) {
 .tank-metrics {
 	display: flex;
 	flex-direction: column;
-	gap: 10px;
+	gap: 8px;
+	min-width: 0;
+}
+
+.tank-metric-pair {
+	display: grid;
+	grid-template-columns: repeat(2, minmax(0, 1fr));
+	gap: 6px;
 	min-width: 0;
 }
 
 .tank-metric {
 	display: flex;
 	flex-direction: column;
-	gap: 4px;
-	padding: 10px 12px;
-	border-radius: 12px;
+	gap: 2px;
+	padding: 8px 10px;
+	border-radius: 10px;
 	background: #f8fafc;
 	border: 1px solid #eef2f7;
 	min-width: 0;
 }
 
+.tank-metric--primary {
+	background: #eff6ff;
+	border-color: #bfdbfe;
+}
+
 .tank-metric__label {
-	font-size: 12px;
-	color: #94a3b8;
+	font-size: 11px;
+	color: #64748b;
 }
 
 .tank-metric__value {
-	font-size: 20px;
+	font-size: 16px;
 	font-weight: 700;
 	color: #1d4ed8;
-	line-height: 1.2;
+	line-height: 1.25;
+	font-variant-numeric: tabular-nums;
+	overflow-wrap: anywhere;
+}
+
+.tank-metric--primary .tank-metric__value {
+	font-size: 20px;
 }
 
 .tank-meta {
@@ -1124,38 +1443,39 @@ function goInspectionDue(module) {
 	font-size: 12px;
 	line-height: 1.45;
 	color: #64748b;
+	overflow-wrap: anywhere;
 }
 
-/* 右侧栏卡片 */
-.rail-card {
-	background: #fff;
-	border: 1px solid #eef1f5;
-	border-radius: 16px;
-	padding: 14px;
+.tank-meta__warn {
+	color: #92400e;
+	font-weight: 500;
+}
+
+.tank-card__actions {
 	display: flex;
-	flex-direction: column;
-	gap: 10px;
-	box-shadow: 0 10px 24px rgba(15, 23, 42, 0.06);
+	justify-content: flex-end;
 }
 
-.rail-title {
-	font-size: 14px;
-	font-weight: 600;
-	color: #0f172a;
-}
-
-/* 待办列表 */
 .todo-list {
 	background: transparent;
-	overflow: hidden;
 }
 
 .todo-item {
 	display: flex;
 	align-items: center;
-	gap: 12px;
-	padding: 10px 0;
+	gap: 10px;
+	min-height: 44px;
+	padding: 8px 6px;
+	border-radius: 8px;
 	border-bottom: 1px solid #eef2f7;
+	cursor: pointer;
+	transition: background-color 0.15s ease;
+}
+
+@media (hover: hover) {
+	.todo-item:hover {
+		background: #f8fafc;
+	}
 }
 
 .todo-item:last-child {
@@ -1163,92 +1483,227 @@ function goInspectionDue(module) {
 }
 
 .todo-dot {
-	width: 10px;
-	height: 10px;
+	width: 9px;
+	height: 9px;
 	border-radius: 50%;
+	flex-shrink: 0;
 }
 
 .todo-text {
 	flex: 1;
-	font-size: 14px;
+	min-width: 0;
+	font-size: 13px;
 	color: #1e293b;
 }
 
 .todo-count {
-	font-size: 14px;
+	font-size: 13px;
 	font-weight: 600;
-	color: #64748b;
+	color: #475569;
+	font-variant-numeric: tabular-nums;
 }
 
-/* SLDS 语义色 */
 .bg-sales { background: var(--crm-action-sales); }
 .bg-customer { background: var(--crm-action-customer); }
 .bg-asset { background: var(--crm-action-asset); }
 .bg-alert { background: var(--crm-action-alert); }
 .bg-finance { background: var(--crm-action-finance); }
 
-/* 仪表盘卡片覆写 */
-.dashboard-card {
-	border-radius: 18px;
-	border: 1px solid #eef1f5;
-	box-shadow: 0 12px 28px rgba(15, 23, 42, 0.05);
-}
-
-.dashboard-card :deep(.section__header) {
-	background: transparent;
-	padding: 16px 20px;
-	border-bottom: 1px solid #f1f5f9;
-}
-
-.dashboard-card :deep(.section__title) {
-	font-size: 16px;
-}
-
-.dashboard-card :deep(.section__body) {
-	padding: 20px;
-}
-
-/* 响应式 */
 @media (max-width: 1280px) {
 	.dashboard {
-		grid-template-columns: 240px minmax(0, 1fr);
+		grid-template-columns: 220px minmax(0, 1fr);
+		gap: 16px;
+		padding: 16px;
 	}
+
+	.dashboard__workspace {
+		grid-template-columns: minmax(0, 1fr);
+		grid-template-areas:
+			"actions"
+			"rail"
+			"kpi"
+			"boiler"
+			"brief";
+	}
+
+	.dashboard__workspace--finance {
+		grid-template-areas:
+			"actions"
+			"brief"
+			"rail"
+			"kpi"
+			"boiler";
+	}
+
 	.dashboard__rail {
-		display: none;
-	}
-	.tank-card--main {
-		display: flex;
-		flex-direction: column;
+		position: static;
+		display: grid;
+		grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));
+		align-items: start;
 	}
 }
 
 @media (max-width: 1024px) {
 	.dashboard {
 		grid-template-columns: 1fr;
-		padding: 16px;
-	}
-	.dashboard__sidebar {
-		display: none;
-	}
-	.kpi-row {
-		grid-template-columns: repeat(2, minmax(0, 1fr));
+		padding: 14px;
 	}
 
-	.topbar-right {
-		width: 100%;
-		justify-content: space-between;
+	.drawer-trigger {
+		display: inline-flex;
 	}
-	.session-chip {
-		align-items: flex-start;
+
+	.drawer-close {
+		display: inline-flex;
+	}
+
+	.sidebar-backdrop {
+		display: block;
+		position: fixed;
+		inset: 0;
+		z-index: 40;
+		background: rgba(15, 23, 42, 0.45);
+	}
+
+	.dashboard__sidebar {
+		position: fixed;
+		top: 0;
+		left: 0;
+		bottom: 0;
+		z-index: 50;
+		width: min(296px, 84vw);
+		max-height: 100vh;
+		border-radius: 0 20px 20px 0;
+		transform: translateX(-105%);
+		visibility: hidden;
+		pointer-events: none;
+		transition: transform 0.2s ease;
+	}
+
+	.dashboard__sidebar--open {
+		transform: translateX(0);
+		visibility: visible;
+		pointer-events: auto;
+	}
+
+	.kpi-row {
+		grid-template-columns: repeat(2, minmax(0, 1fr));
 	}
 }
 
 @media (max-width: 768px) {
-	.kpi-row {
-		grid-template-columns: 1fr;
+	.dashboard {
+		padding: 10px;
 	}
-	.nav-grid {
+
+	.dashboard__main {
+		gap: 10px;
+	}
+
+	.dashboard__topbar {
+		padding: 10px 12px;
+		gap: 8px;
+	}
+
+	.topbar-title-wrap {
+		display: none;
+	}
+
+	.topbar-right {
+		flex: 1;
+		min-width: 0;
+		gap: 6px;
+		justify-content: space-between;
+	}
+
+	.session-chip {
+		align-items: flex-start;
+		min-width: 0;
+		max-width: 9em;
+		overflow-wrap: anywhere;
+	}
+
+	.dashboard__workspace,
+	.dashboard__workspace--finance {
+		gap: 10px;
+		grid-template-areas:
+			"actions"
+			"rail"
+			"kpi"
+			"boiler"
+			"brief";
+	}
+
+	.section-head {
+		margin-bottom: 6px;
+	}
+
+	.quick-grid {
 		grid-template-columns: repeat(2, minmax(0, 1fr));
+		gap: 8px;
+	}
+
+	.quick-tile {
+		box-sizing: border-box;
+		min-height: 48px;
+		padding: 7px 10px;
+		gap: 8px;
+	}
+
+	.quick-tile__icon {
+		width: 28px;
+		height: 28px;
+	}
+
+	.kpi-row {
+		grid-template-columns: repeat(2, minmax(0, 1fr));
+		gap: 10px;
+	}
+
+	.dashboard__rail {
+		grid-template-columns: 1fr;
+		gap: 10px;
+	}
+
+	.rail-card {
+		padding: 12px;
+		gap: 8px;
+	}
+
+	.tank-card__body {
+		grid-template-columns: 74px minmax(0, 1fr);
+		gap: 10px;
+		align-items: start;
+	}
+
+	.tank-gauge__shell {
+		width: 68px;
+		height: 100px;
+		border-width: 4px;
+	}
+
+	.tank-gauge__legs {
+		width: 44px;
+	}
+
+	.tank-gauge__legs view {
+		height: 10px;
+	}
+
+	.tank-metric {
+		padding: 6px 8px;
+	}
+
+	.todo-item {
+		min-height: 40px;
+		padding: 6px 4px;
+	}
+}
+
+@media (max-width: 360px) {
+	.kpi-row,
+	.tank-metric-pair {
+		grid-template-columns: 1fr;
 	}
 }
 </style>

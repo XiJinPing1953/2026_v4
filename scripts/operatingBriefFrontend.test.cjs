@@ -863,4 +863,10 @@ test('physical daily totals remain readable when monetary export evidence is unr
 	const malformed = report(range).data
 	malformed.sale_weights[0].source_id = 'unrelated-sale'
 	assert.throws(() => h.mapDashboardDailyReport(malformed, range), /逐单净气量/)
+	const restricted = report(range).data
+	restricted.authorized = { sales: true, fillings: true, export: false }
+	const totalsOnly = h.mapDashboardDailyReport(restricted, range)
+	assert.equal(totalsOnly.rows[0].saleWeightKg, 3.123)
+	assert.equal(totalsOnly.exportable, false)
+	assert.equal(totalsOnly.saleIds, null)
 })

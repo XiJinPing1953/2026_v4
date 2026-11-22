@@ -1,5 +1,15 @@
 <template>
-	<view class="stat" :class="{ 'stat--wide': String(value).length > 8 || label.length > 8 }" @click="$emit('click')">
+	<view
+		class="stat"
+		:class="{
+			'stat--wide': String(value).length > 8 || label.length > 8,
+			'stat--clickable': clickable
+		}"
+		:role="clickable ? 'button' : undefined"
+		:tabindex="clickable ? 0 : undefined"
+		@click="onActivate"
+		@keydown="onKeydown"
+	>
 		<view class="stat__meta">
 			<text class="stat__label">{{ label }}</text>
 			<view class="stat__meta-right">
@@ -29,10 +39,22 @@ const props = defineProps({
 	hint: { type: String, default: '' },
 	icon: { type: String, default: '' },
 	delta: { type: String, default: '' },
-	trend: { type: String, default: '' } // up | down | flat
+	trend: { type: String, default: '' }, // up | down | flat
+	clickable: { type: Boolean, default: false }
 })
 
-defineEmits(['click'])
+const emit = defineEmits(['click'])
+
+function onActivate(event) {
+	if (!props.clickable) return
+	emit('click', event)
+}
+
+function onKeydown(event) {
+	if (!props.clickable || !['Enter', ' '].includes(event?.key)) return
+	event.preventDefault()
+	if (!event.repeat) emit('click', event)
+}
 
 const trendClass = computed(() => {
 	if (props.trend === 'up') return 'stat__delta--up'
@@ -60,11 +82,18 @@ const trendLabel = computed(() => {
 	box-shadow: 0 10px 20px rgba(15, 23, 42, 0.05);
 	transition: all var(--crm-duration-fast) var(--crm-easing);
 }
-.stat:active {
+.stat--clickable {
+	cursor: pointer;
+}
+.stat--clickable:focus-visible {
+	outline: 2px solid var(--crm-primary);
+	outline-offset: 2px;
+}
+.stat--clickable:active {
 	background: #f8fafc;
 }
 @media (hover: hover) {
-	.stat:hover {
+	.stat--clickable:hover {
 		background: #f8fafc;
 	}
 }

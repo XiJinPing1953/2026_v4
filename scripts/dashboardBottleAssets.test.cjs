@@ -48,3 +48,23 @@ test('counts follow activation and movement instead of a fixed total', async () 
 	r = await invoke(main, 'summaryV1', { section: 'quick' })
 	assert.equal(r.data.kpi.in_station, 5)
 })
+
+test('a tank heartbeat neither recounts cylinder assets nor reads them without tank permission', async () => {
+	const { tables } = setup()
+	const reads = []
+	const db = makeDb(tables, {
+		get(name, rows) { reads.push(name); return { data: rows } },
+		count(name, total) { reads.push(name); return { total } }
+	})
+	const main = loadHandler('crm-dashboard', db)
+	const result = await invoke(main, 'summaryV1', { section: 'tank' })
+	assert.equal(result.code, 0)
+	assert.equal(result.data.section, 'tank')
+	assert.ok(result.data.tank)
+	assert.ok(!reads.includes('crm_bottles'))
+	assert.ok(!reads.includes('crm_customers'))
+	tables.crm_users[0] = { _id: 'viewer', token: 'test', role: 'user',
+		page_permissions: { '/pages/index/index': { view: true }, '/pages/gas-in/list': { view: false } } }
+	const denied = await invoke(main, 'summaryV1', { section: 'tank' })
+	assert.equal(denied.code, 403)
+})
