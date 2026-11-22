@@ -108,90 +108,88 @@
 				</view>
 
 				<view class="dashboard__workspace">
-					<view v-if="canViewTank" class="rail-card tank-card area-tank">
-						<view class="tank-card__head">
-							<text class="rail-title">储罐监控</text>
-							<text :class="['tank-status', tankCardState.statusClass]">{{ tankCardState.statusLabel }}</text>
-						</view>
-						<view class="tank-card__body">
-							<view class="tank-gauge">
-								<view class="tank-gauge__shell">
-									<view class="tank-gauge__fill" :style="{ height: tankCardState.fillHeight }"></view>
-									<text class="tank-gauge__percent">{{ tankCardState.percentText }}</text>
-								</view>
-								<view class="tank-gauge__legs">
-									<view></view>
-									<view></view>
-								</view>
-								<text class="tank-gauge__label">PLC 原始比例</text>
+					<view v-if="canViewTank || canViewBoiler || quickActions.length" class="workspace-field">
+						<view v-if="canViewTank" class="rail-card tank-card area-tank">
+							<view class="tank-card__head">
+								<text class="rail-title">储罐监控</text>
+								<text :class="['tank-status', tankCardState.statusClass]">{{ tankCardState.statusLabel }}</text>
 							</view>
-							<view class="tank-metrics">
-								<view class="tank-kpi-strip">
-									<view class="tank-metric tank-metric--primary">
-										<text class="tank-metric__label">修正液位</text>
-										<text class="tank-metric__value">{{ tankLevelText }}</text>
+							<view class="tank-card__body">
+								<view class="tank-gauge">
+									<view class="tank-gauge__shell">
+										<view class="tank-gauge__fill" :style="{ height: tankCardState.fillHeight }"></view>
+										<text class="tank-gauge__percent">{{ tankCardState.percentText }}</text>
 									</view>
-									<view class="tank-metric-pair">
-										<view class="tank-metric">
-											<text class="tank-metric__label">估算储罐重量</text>
-											<text class="tank-metric__value">{{ tankWeightText }}</text>
+									<view class="tank-gauge__legs">
+										<view></view>
+										<view></view>
+									</view>
+									<text class="tank-gauge__label">PLC 原始比例</text>
+								</view>
+								<view class="tank-metrics">
+									<view class="tank-kpi-strip">
+										<view class="tank-metric tank-metric--primary">
+											<text class="tank-metric__label">修正液位</text>
+											<text class="tank-metric__value">{{ tankLevelText }}</text>
 										</view>
-										<view class="tank-metric">
-											<text class="tank-metric__label">储罐压力</text>
-											<text class="tank-metric__value">{{ tankCardState.pressureText }}</text>
+										<view class="tank-metric-pair">
+											<view class="tank-metric">
+												<text class="tank-metric__label">估算储罐重量</text>
+												<text class="tank-metric__value">{{ tankWeightText }}</text>
+											</view>
+											<view class="tank-metric">
+												<text class="tank-metric__label">储罐压力</text>
+												<text class="tank-metric__value">{{ tankCardState.pressureText }}</text>
+											</view>
 										</view>
 									</view>
+									<view class="tank-meta">
+										<text>{{ tankCardState.sampledAtText }}</text>
+										<text :class="{ 'tank-meta__warn': tankCardState.isStale || Boolean(tankIssue) }">{{ tankCardState.messageText }}</text>
+									</view>
 								</view>
-								<view class="tank-meta">
-									<text>{{ tankCardState.sampledAtText }}</text>
-									<text :class="{ 'tank-meta__warn': tankCardState.isStale || Boolean(tankIssue) }">{{ tankCardState.messageText }}</text>
+							</view>
+							<view v-if="tankIssue || tankCardState.isStale" class="tank-card__actions">
+								<AppButton size="sm" kind="outline" :disabled="quickLoading" @click="refreshQuickStatus({ telemetryOnly: true })">
+									重试采样
+								</AppButton>
+							</view>
+						</view>
+
+						<view v-if="canViewBoiler" class="workspace-section area-boiler">
+							<BoilerGasCard
+								:key="authRevision"
+								ref="boilerRef"
+								:activation="boilerActivation"
+								@ledger="go('/pages/boiler/ledger')"
+							/>
+						</view>
+
+						<view v-if="quickActions.length" class="workspace-section area-actions">
+							<view class="section-head">
+								<text class="section-head__title">高频工作入口</text>
+								<text class="section-head__hint">{{ currentRoleLabel }}常用</text>
+							</view>
+							<view class="quick-grid">
+								<view
+									v-for="action in quickActions"
+									:key="action.key"
+									role="button"
+									tabindex="0"
+									class="quick-tile"
+									@click="openQuickAction(action)"
+									@keydown="onActivateKey($event, openQuickAction, action)"
+								>
+									<view class="quick-tile__icon" :class="action.tone">
+										<AppIcon :name="action.icon" color="#fff" size="28rpx" />
+									</view>
+									<text class="quick-tile__label">{{ action.label }}</text>
 								</view>
 							</view>
 						</view>
-						<view v-if="tankIssue || tankCardState.isStale" class="tank-card__actions">
-							<AppButton size="sm" kind="outline" :disabled="quickLoading" @click="refreshQuickStatus({ telemetryOnly: true })">
-								重试采样
-							</AppButton>
-						</view>
 					</view>
 
-					<view v-if="canViewBoiler" class="workspace-section area-boiler">
-						<BoilerGasCard
-							:key="authRevision"
-							ref="boilerRef"
-							:activation="boilerActivation"
-							@ledger="go('/pages/boiler/ledger')"
-						/>
-					</view>
-
-					<view v-if="quickActions.length" class="workspace-section area-actions">
-						<view class="section-head">
-							<text class="section-head__title">高频工作入口</text>
-							<text class="section-head__hint">{{ currentRoleLabel }}常用</text>
-						</view>
-						<view class="quick-grid">
-							<view
-								v-for="action in quickActions"
-								:key="action.key"
-								role="button"
-								tabindex="0"
-								class="quick-tile"
-								@click="openQuickAction(action)"
-								@keydown="onActivateKey($event, openQuickAction, action)"
-							>
-								<view class="quick-tile__icon" :class="action.tone">
-									<AppIcon :name="action.icon" color="#fff" size="28rpx" />
-								</view>
-								<text class="quick-tile__label">{{ action.label }}</text>
-							</view>
-						</view>
-					</view>
-
-					<view
-						v-if="hasKpiCards || canViewAnomaly || canViewInspection"
-						class="workspace-overview-row"
-						:class="{ 'workspace-overview-row--single': !(hasKpiCards && (canViewAnomaly || canViewInspection)) }"
-					>
+					<view v-if="hasKpiCards || showBrief" class="workspace-office">
 						<view v-if="hasKpiCards" class="workspace-section area-kpi">
 							<view class="kpi-row">
 								<AppStatCard
@@ -341,15 +339,15 @@
 								</view>
 							</view>
 						</view>
-					</view>
 
-					<view v-if="showBrief" class="workspace-section area-brief">
-						<OperatingBrief
-							:key="authRevision"
-							ref="briefRef"
-							:can-view="canView"
-							@navigate="go"
-						/>
+						<view v-if="showBrief" class="workspace-section area-brief">
+							<OperatingBrief
+								:key="authRevision"
+								ref="briefRef"
+								:can-view="canView"
+								@navigate="go"
+							/>
+						</view>
 					</view>
 				</view>
 			</view>
@@ -381,7 +379,8 @@ requireLogin()
 const currentUser = ref(getUser() || null)
 const authRevision = ref(0)
 const navDrawerOpen = ref(false)
-const isCompactViewport = ref(typeof window !== 'undefined' ? window.innerWidth <= 1024 : false)
+const DRAWER_MAX_WIDTH = 1199
+const isCompactViewport = ref(typeof window !== 'undefined' ? window.innerWidth <= DRAWER_MAX_WIDTH : false)
 const drawerHidden = computed(() => isCompactViewport.value && !navDrawerOpen.value)
 const briefRef = ref(null)
 const boilerRef = ref(null)
@@ -675,7 +674,7 @@ function onVisibilityChange() {
 
 function onWindowResize() {
 	if (typeof window === 'undefined') return
-	const compact = window.innerWidth <= 1024
+	const compact = window.innerWidth <= DRAWER_MAX_WIDTH
 	isCompactViewport.value = compact
 	if (!compact && navDrawerOpen.value) navDrawerOpen.value = false
 }
@@ -1090,23 +1089,13 @@ function goInspectionDue(module) {
 	min-width: 200px;
 }
 
-.dashboard__workspace {
+.dashboard__workspace,
+.workspace-field,
+.workspace-office {
 	display: flex;
 	flex-direction: column;
 	gap: 16px;
 	min-width: 0;
-}
-
-.workspace-overview-row {
-	display: grid;
-	grid-template-columns: minmax(0, 1fr) 300px;
-	gap: 16px;
-	align-items: start;
-	min-width: 0;
-}
-
-.workspace-overview-row--single {
-	grid-template-columns: minmax(0, 1fr);
 }
 
 .workspace-section {
@@ -1249,14 +1238,6 @@ function goInspectionDue(module) {
 .inspection-chip__count {
 	color: #475569;
 	font-variant-numeric: tabular-nums;
-}
-
-.dashboard__rail {
-	display: flex;
-	flex-direction: column;
-	gap: 16px;
-	position: sticky;
-	top: 20px;
 }
 
 .rail-card {
@@ -1518,13 +1499,9 @@ function goInspectionDue(module) {
 		gap: 16px;
 		padding: 16px;
 	}
-
-	.workspace-overview-row {
-		grid-template-columns: minmax(0, 1fr);
-	}
 }
 
-@media (max-width: 1024px) {
+@media (max-width: 1199px) {
 	.dashboard {
 		grid-template-columns: 1fr;
 		padding: 14px;
@@ -1541,19 +1518,22 @@ function goInspectionDue(module) {
 	.sidebar-backdrop {
 		display: block;
 		position: fixed;
-		inset: 0;
+		inset: var(--window-top, 0px) 0 0;
 		z-index: 40;
 		background: rgba(15, 23, 42, 0.45);
 	}
 
 	.dashboard__sidebar {
 		position: fixed;
-		top: 0;
+		top: var(--window-top, 0px);
 		left: 0;
 		bottom: 0;
 		z-index: 50;
 		width: min(296px, 84vw);
-		max-height: 100vh;
+		height: calc(100vh - var(--window-top, 0px));
+		max-height: calc(100dvh - var(--window-top, 0px));
+		align-self: auto;
+		box-sizing: border-box;
 		border-radius: 0 20px 20px 0;
 		transform: translateX(-105%);
 		visibility: hidden;
@@ -1569,6 +1549,110 @@ function goInspectionDue(module) {
 
 	.kpi-row {
 		grid-template-columns: repeat(2, minmax(0, 1fr));
+	}
+}
+
+@media (min-width: 1025px) {
+	.dashboard {
+		width: 100%;
+		max-width: 1840px;
+		margin-inline: auto;
+	}
+
+	.dashboard__workspace {
+		display: grid;
+		grid-template-columns: minmax(0, 1fr) clamp(320px, 31%, 436px);
+		align-items: start;
+	}
+
+	.workspace-office {
+		grid-area: 1 / 1;
+		container: office / inline-size;
+	}
+
+	.workspace-field {
+		grid-area: 1 / 2;
+	}
+
+	.workspace-office:only-child,
+	.workspace-field:only-child {
+		grid-column: 1 / -1;
+	}
+
+	.workspace-field:only-child {
+		width: 100%;
+		max-width: 760px;
+	}
+
+	.kpi-row,
+	.quick-grid {
+		grid-template-columns: repeat(2, minmax(0, 1fr));
+	}
+
+	.kpi-card {
+		display: flex;
+		flex-direction: column;
+	}
+
+	:deep(.kpi-card .stat__content) {
+		margin-top: auto;
+	}
+
+	:deep(.kpi-card .stat__meta) {
+		flex-wrap: wrap;
+		gap: 4px 6px;
+	}
+
+	.kpi-card:only-child {
+		grid-column: 1 / -1;
+	}
+
+	.quick-tile {
+		box-sizing: border-box;
+		min-height: 46px;
+		padding: 7px 10px;
+	}
+
+	.tank-card__body {
+		grid-template-columns: 70px minmax(0, 1fr);
+		gap: 10px;
+	}
+
+	.tank-gauge__shell {
+		width: 58px;
+		height: 94px;
+		border-width: 4px;
+	}
+
+	.tank-kpi-strip {
+		grid-template-columns: minmax(0, 1fr);
+	}
+
+	.tank-metric {
+		padding: 6px 8px;
+	}
+
+	.todo-list {
+		display: grid;
+		grid-template-columns: repeat(2, minmax(0, 1fr));
+		gap: 4px 12px;
+	}
+
+	.todo-item {
+		box-sizing: border-box;
+		border-bottom: 0;
+		background: #f8fafc;
+		padding-inline: 10px;
+	}
+}
+
+@container office (min-width: 720px) {
+	.kpi-row {
+		grid-template-columns: repeat(auto-fit, minmax(160px, 1fr));
+	}
+
+	.todo-list {
+		grid-template-columns: repeat(3, minmax(0, 1fr));
 	}
 }
 
@@ -1605,7 +1689,8 @@ function goInspectionDue(module) {
 	}
 
 	.dashboard__workspace,
-	.workspace-overview-row {
+	.workspace-field,
+	.workspace-office {
 		gap: 10px;
 	}
 

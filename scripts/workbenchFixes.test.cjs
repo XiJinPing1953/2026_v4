@@ -530,7 +530,8 @@ test('dashboard navigation removes empty finance group for normal users, orders 
 	const dashboardSrc = readRepoFile('src/components/domain/dashboard/DashboardHome.vue')
 	const templateSection = dashboardSrc.slice(0, dashboardSrc.indexOf('<script setup>'))
 	assert.ok(!dashboardSrc.includes('LPG'), 'inaccurate LPG subtitle must be removed')
-	assert.ok(!dashboardSrc.includes('workspace-top-row'), 'tank and boiler must stack vertically at all widths')
+	assert.equal((templateSection.match(/<BoilerGasCard\b/g) || []).length, 1, 'resizing must preserve the active reading form')
+	assert.equal((templateSection.match(/class="rail-card tank-card area-tank"/g) || []).length, 1)
 	assert.doesNotMatch(dashboardSrc, /tankRawText|filterBasisText|PLC原值|EMA30/)
 	assert.ok(!templateSection.includes('tank-card--main'), 'duplicate tank-card--main must be removed')
 	assert.ok(!templateSection.includes('title="财务核算"'), 'duplicate bottom 财务核算 grid must be removed')
@@ -554,10 +555,15 @@ test('dashboard navigation removes empty finance group for normal users, orders 
 	assert.match(dashboardSrc, /event\?\.key === 'Escape'/)
 
 	// 窄屏保留现场内容；收起抽屉时其导航项不可聚焦。
-	const under1280 = dashboardSrc.slice(dashboardSrc.indexOf('@media (max-width: 1280px)'))
-	assert.ok(!/\.dashboard__rail\s*\{[^}]*display:\s*none/.test(under1280))
-	const under1024 = dashboardSrc.slice(dashboardSrc.indexOf('@media (max-width: 1024px)'))
-	assert.match(under1024, /\.dashboard__sidebar[\s\S]*visibility:\s*hidden[\s\S]*pointer-events:\s*none/)
+	const drawerWidth = Number(dashboardSrc.match(/const DRAWER_MAX_WIDTH = (\d+)/)[1])
+	const drawerRules = dashboardSrc.slice(dashboardSrc.indexOf(`@media (max-width: ${drawerWidth}px)`), dashboardSrc.indexOf('@media (min-width: 1025px)'))
+	assert.match(drawerRules, /\.dashboard__sidebar[\s\S]*visibility:\s*hidden[\s\S]*pointer-events:\s*none/)
+	assert.match(drawerRules, /\.dashboard__sidebar\s*\{[^}]*top:\s*var\(--window-top,[^}]*height:\s*calc\(100vh - var\(--window-top,/, 'keep the close control below the H5 title bar and the menu within the viewport')
+	const desktopRules = dashboardSrc.slice(dashboardSrc.indexOf('@media (min-width: 1025px)'), dashboardSrc.indexOf('@media (max-width: 768px)'))
+	assert.match(desktopRules, /\.dashboard__workspace\s*\{[^}]*display:\s*grid/)
+	assert.match(desktopRules, /\.workspace-field\s*\{[^}]*grid-area:\s*1 \/ 2/)
+	assert.match(desktopRules, /\.workspace-office\s*\{[^}]*grid-area:\s*1 \/ 1/)
+	assert.ok(!/v-(?:show|if)="[^"]*(?:isCompactViewport|drawerHidden)[^"]*"[^{>]*class="workspace-(?:field|office)"/.test(templateSection))
 
 	// AppPage / AppButton / AppStatCard / AppBottleQueryFloat 键盘与门控验证
 	const appPageSrc = readRepoFile('src/components/base/AppPage.vue')
