@@ -1698,6 +1698,10 @@ function goInspectionDue(module) {
 		min-height: 40px;
 		padding: 6px 4px;
 	}
+
+	.todo-item .todo-text {
+		flex: 0 1 auto;
+	}
 }
 
 @media (max-width: 360px) {
