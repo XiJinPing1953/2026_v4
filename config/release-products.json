@@ -6,67 +6,16 @@
   },
   "products": {
     "web": {
-      "version": "2026.11.22-workbench-boiler.1",
+      "version": "2026.11.23-workbench-desktop.1",
       "output": "dist/build/web",
-      "acceptance": "首页储罐、锅炉与工作入口顺序，完整累计表数录入显示、跨日用量与台账、分项检验和按权限读取。",
+      "acceptance": "Chrome 正式站大屏左右分栏、简报首屏可见，手机储罐、锅炉和常用入口顺序，抽屉关闭和抄表展开态。",
       "deploymentScope": {
-        "baseCommit": "1c3782231ba4dd12364bb09194271a906b559ab9",
+        "baseCommit": "93dc83666fab73700df55d287ef865a67489c3ff",
         "sourceFiles": [
-          "src/components/base/AppBottleQueryFloat.vue",
-          "src/components/base/AppButton.vue",
-          "src/components/base/AppPage.vue",
-          "src/components/base/AppStatCard.vue",
-          "src/components/domain/boiler/BoilerGasCard.vue",
-          "src/components/domain/boiler/BoilerLedger.vue",
-          "src/components/domain/boiler/BoilerReadingForm.vue",
-          "src/components/domain/bottle/BottleInspectionView.vue",
-          "src/components/domain/dashboard/DashboardHome.vue",
-          "src/components/domain/dashboard/OperatingBrief.vue",
-          "src/components/domain/dashboard/OperatingBriefInsights.vue",
-          "src/composables/dashboard/useOperatingBrief.js",
-          "src/pages/bottle/inspection.vue",
-          "src/services/auth.js",
-          "src/services/dashboardNavigation.js",
-          "src/services/mappers/dashboardError.js",
-          "src/services/mappers/operatingBrief.js",
-          "src/services/mappers/tankCardState.js",
-          "src/services/mappers/tankDisplay.js",
-          "uniCloud-alipay/cloudfunctions/crm-bottle/index.js",
-          "uniCloud-alipay/cloudfunctions/crm-dashboard/index.js",
-          "uniCloud-alipay/cloudfunctions/crm-dashboard/operatingBrief.js",
-          "uniCloud-alipay/cloudfunctions/crm-dashboard/operatingBriefAnalysis.js",
-          "uniCloud-alipay/cloudfunctions/crm-dashboard/operatingBriefFinanceRead.js",
-          "uniCloud-alipay/cloudfunctions/crm-dashboard/pageAclRegistry.js",
-          "uniCloud-alipay/cloudfunctions/crm-dashboard/pageAclRegistryLocal.js",
-          "uniCloud-alipay/cloudfunctions/crm-gas-in/boilerService.js"
+          "src/components/domain/dashboard/DashboardHome.vue"
         ],
-        "functions": [
-          "crm-bottle",
-          "crm-dashboard",
-          "crm-gas-in"
-        ],
-        "databaseFiles": [],
-        "aclCanonicalRevisions": {
-          "crm-bottle": {
-            "registry": {
-              "commit": "b334c9da11936983d6b1514da2ee95b786d42f71",
-              "sha256": "01ceeccab063663d13b505fcec00017891af9105f250a1b141daf2c643f050c3"
-            }
-          },
-          "crm-gas-in": {
-            "registry": {
-              "commit": "7e1a84f8ce9c13f2ea3be23140b2ca88854569ea",
-              "sha256": "09a7fe30ed13f1250c286d4aa258fbb21d93cb29c8f0ec30c567f803c75aca3d"
-            }
-          }
-        },
-        "contractCanonicalRevisions": {
-          "uniCloud-alipay/cloudfunctions/crm-gas-in/tankTelemetryLocal.js": {
-            "source": "uniCloud-alipay/cloudfunctions/common/tankTelemetry.js",
-            "commit": "e7814cfe26dc1c974d95928f4e105a482d2a4b5d",
-            "sha256": "0c8e0bbf931ce2e6a37195ee95178cea6bc8779f8b8b2c288685596620a8fa6a"
-          }
-        }
+        "functions": [],
+        "databaseFiles": []
       },
       "integrityScope": "deployment"
     },
