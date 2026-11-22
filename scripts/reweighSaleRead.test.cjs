@@ -183,3 +183,20 @@ test('verification repairs missing links and re-reads before publishing coverage
  await finishIndex(db)
  assert.deepEqual((await indexedSales(db, db.command, '263', Infinity)).map(row => row._id), ['late'])
 })
+
+test('maintenance resumes through a rolling deployment and an expired session without restarting verification', async () => {
+ const { runCoverage } = require('./buildSaleBottleIndex.cjs')
+ const replies = [{code:400,msg:'未知 action'}, {code:0,data:{phase:'verify',scanned:0}},
+  {code:401}, {code:0,data:{phase:'ready',scanned:12}}]
+ let logins = 0
+ const restarts = [], sleeps = []
+ const login = async () => {
+  logins++
+  return {call: async (_name, _action, input) => { restarts.push(input.reverify); return replies.shift() }}
+ }
+ const result = await runCoverage({spaceId:'test',batchSize:5,reverify:true},login,ms => sleeps.push(ms),() => {})
+ assert.equal(result.scanned, 12)
+ assert.equal(logins,2)
+ assert.deepEqual(restarts,[true,true,false,false])
+ assert.deepEqual(sleeps,[2000])
+})
