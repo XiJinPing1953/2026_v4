@@ -20,63 +20,66 @@
       "integrityScope": "deployment"
     },
     "cloud": {
-      "version": "2026.11.22-workbench-boiler.1",
+      "version": "2026.11.23-bottle-sale.1",
       "output": "release/cloud",
-      "acceptance": "首页储罐、锅炉与工作入口顺序，完整累计表数录入显示、跨日用量与台账、分项检验和按权限读取。",
+      "acceptance": "核对单瓶销售依据、来源写入、PDA 即时销售资料与历史索引覆盖。",
       "integrityScope": "deployment",
       "deploymentScope": {
-        "baseCommit": "a34e7d0def31b9b5368c6da90f07dc58c7524925",
+        "baseCommit": "75c3b4399dfc93450e3e9aa9807285d4e4f51f1e",
         "sourceFiles": [
-          "src/components/base/AppBottleQueryFloat.vue",
-          "src/components/base/AppButton.vue",
-          "src/components/base/AppPage.vue",
-          "src/components/base/AppStatCard.vue",
-          "src/components/domain/boiler/BoilerGasCard.vue",
-          "src/components/domain/boiler/BoilerLedger.vue",
-          "src/components/domain/boiler/BoilerReadingForm.vue",
-          "src/components/domain/bottle/BottleInspectionView.vue",
-          "src/components/domain/dashboard/DashboardHome.vue",
-          "src/components/domain/dashboard/OperatingBrief.vue",
-          "src/components/domain/dashboard/OperatingBriefInsights.vue",
-          "src/composables/dashboard/useOperatingBrief.js",
-          "src/pages/bottle/inspection.vue",
-          "src/services/auth.js",
-          "src/services/dashboardNavigation.js",
-          "src/services/mappers/dashboardError.js",
-          "src/services/mappers/operatingBrief.js",
-          "src/services/mappers/tankCardState.js",
-          "src/services/mappers/tankDisplay.js",
+          "src/components/domain/pda/PdaNativeSaleView.vue",
+          "src/composables/pda/usePdaNativeSale.js",
+          "src/composables/pda/usePdaSaleForm.js",
+          "src/manifest.json",
+          "uniCloud-alipay/cloudfunctions/common/saleBottleIndex.js",
+          "uniCloud-alipay/cloudfunctions/crm-bottle/aliasRepair.js",
           "uniCloud-alipay/cloudfunctions/crm-bottle/index.js",
-          "uniCloud-alipay/cloudfunctions/crm-dashboard/index.js",
-          "uniCloud-alipay/cloudfunctions/crm-dashboard/operatingBrief.js",
-          "uniCloud-alipay/cloudfunctions/crm-dashboard/operatingBriefAnalysis.js",
-          "uniCloud-alipay/cloudfunctions/crm-dashboard/operatingBriefFinanceRead.js",
-          "uniCloud-alipay/cloudfunctions/crm-dashboard/pageAclRegistry.js",
-          "uniCloud-alipay/cloudfunctions/crm-dashboard/pageAclRegistryLocal.js",
-          "uniCloud-alipay/cloudfunctions/crm-gas-in/boilerService.js"
+          "uniCloud-alipay/cloudfunctions/crm-bottle/saleBottleIndexLocal.js",
+          "uniCloud-alipay/cloudfunctions/crm-filling/index.js",
+          "uniCloud-alipay/cloudfunctions/crm-filling/reweighService.js",
+          "uniCloud-alipay/cloudfunctions/crm-filling/saleBottleIndexLocal.js",
+          "uniCloud-alipay/cloudfunctions/crm-sale/buildSaleBottleIndex.js",
+          "uniCloud-alipay/cloudfunctions/crm-sale/index.js",
+          "uniCloud-alipay/cloudfunctions/crm-sale/mobileSaleContext.js",
+          "uniCloud-alipay/cloudfunctions/crm-sale/mobileSaleCreate.js",
+          "uniCloud-alipay/cloudfunctions/crm-sale/saleBottleIndexLocal.js",
+          "uniCloud-alipay/cloudfunctions/crm-sale/saleSourceWrite.js",
+          "uniCloud-alipay/database/crm_sale_bottle_refs.schema.json"
         ],
         "functions": [
+          "crm-sale",
           "crm-bottle",
-          "crm-dashboard",
-          "crm-gas-in"
+          "crm-filling"
         ],
-        "databaseFiles": [],
+        "databaseFiles": [
+          "crm_sale_bottle_refs.schema.json"
+        ],
         "aclCanonicalRevisions": {
+          "crm-sale": {
+            "registry": {
+              "commit": "e162288e34345b0bf223a46d5c898c303feb16dd",
+              "sha256": "c5414274da0b0eab175341df8e9ecfa3c219e61860df64613aff1599dd7dd641"
+            },
+            "helper": {
+              "commit": "e162288e34345b0bf223a46d5c898c303feb16dd",
+              "sha256": "2b7c980403ffb09218bd751f43999e12e82d8e263e060bfa47c4266a70ce0edb"
+            }
+          },
           "crm-bottle": {
             "registry": {
               "commit": "b334c9da11936983d6b1514da2ee95b786d42f71",
               "sha256": "01ceeccab063663d13b505fcec00017891af9105f250a1b141daf2c643f050c3"
             }
-          }
-        },
-        "contractCanonicalRevisions": {
-          "uniCloud-alipay/cloudfunctions/crm-gas-in/tankTelemetryLocal.js": {
-            "source": "uniCloud-alipay/cloudfunctions/common/tankTelemetry.js",
-            "commit": "e7814cfe26dc1c974d95928f4e105a482d2a4b5d",
-            "sha256": "0c8e0bbf931ce2e6a37195ee95178cea6bc8779f8b8b2c288685596620a8fa6a"
+          },
+          "crm-filling": {
+            "registry": {
+              "commit": "1636a3cc6a2c54346c5304c646865e3760852cf0",
+              "sha256": "839ca630591d5646c70c4a1dcc0f9cd9052417c598a8b9e4a7a1d4938aebc2d0"
+            }
           }
         }
-      }
+      },
+      "publishedSourceCommit": "00301645c2d0049e1eb97f4d2a14d8e1db434d5e"
     },
     "tank-gateway": {
       "version": "1.0.3",
@@ -126,23 +129,23 @@
       "integrityScope": "deployment"
     },
     "pda": {
-      "version": "1.0.90",
+      "version": "1.0.91",
       "output": "release/pda",
-      "acceptance": "安卓出回瓶仅使用高德。未授权、无坐标和超时均不再发起系统定位。",
+      "acceptance": "1.0.90 原生基座上，销售页空闲不轮询，开始录瓶、确认和保存时取当前车辆与价格。",
       "deploymentScope": {
-        "baseCommit": "25b5325061ac9820d8212c79cb69e1d332c3f7f1",
+        "baseCommit": "e02ad24b510e5937260d51bc382c449909786891",
         "sourceFiles": [
           "src/components/domain/pda/PdaNativeSaleView.vue",
           "src/composables/pda/usePdaNativeSale.js",
-          "src/manifest.json",
-          "src/services/pda/amapSaleLocation.js"
+          "src/composables/pda/usePdaSaleForm.js",
+          "src/manifest.json"
         ],
         "functions": [],
         "databaseFiles": []
       },
       "integrityScope": "deployment",
-      "artifactType": "apk",
-      "publishedSourceCommit": "15a1b73445e8ca8cc57c971b828eaae46fda01b8"
+      "artifactType": "wgt",
+      "publishedSourceCommit": "a820637c3d658ff63388571a8708c12fce257436"
     }
   }
 }
