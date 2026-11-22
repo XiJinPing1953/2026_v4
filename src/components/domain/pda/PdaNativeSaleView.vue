@@ -2,6 +2,7 @@
 	<AppPage class="pda-compact-page pda-compact-page--inner native-sale" hideBottleQuery>
 		<text v-if="sale.crewNotice.value" class="warning-text">{{ sale.crewNotice.value }}</text>
 		<text v-if="sale.contextIssue.value || sale.vehicleNotice.value" class="warning-text">{{ sale.contextIssue.value || sale.vehicleNotice.value }}</text>
+		<AppButton v-if="sale.contextIssue.value && !submissionLocked" kind="outline" :disabled="busy" @click="sale.restartContext()">重新核对销售资料</AppButton>
 		<AppButton v-if="sale.vehicleRevoked.value && !submissionLocked" kind="outline" :disabled="busy" @click="discard">放弃本单草稿</AppButton>
 		<view class="printer-bar">
 			<text class="printer-status">{{ driverSaleFeedback(printer.status.value, '打印机连接异常，请重新连接。') }}</text>
