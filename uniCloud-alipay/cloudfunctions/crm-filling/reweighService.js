@@ -1,5 +1,6 @@
 'use strict'
 
+const { SALE_FIELDS, bottleNumbers, indexedSales } = require('./saleBottleIndexLocal')
 const { fingerprint } = require('./fillingPayloadLocal')
 const { calculateReweighWeights } = require('./reweighRules')
 const { resolveMeasuredReweighContext, bottleKey, outgoingFacts } = require('./returnReweighRules')
@@ -23,9 +24,17 @@ async function allRows(collection, where, command, accept = () => true, maxPages
 			if (!row._id || (cursor && String(row._id) <= cursor)) throw new Error('复秤依据分页异常，请稍后重试')
 			cursor = String(row._id); if (accept(row)) rows.push(row)
 		}
-		if (result.data.length < 200) return rows
+		if (!result.data.length || (maxPages !== Infinity && result.data.length < 200)) return rows
 	}
 	throw new Error('该瓶历史记录超出复秤核查范围，请人工核查')
+}
+
+async function readBottleSales(database, command, no, deadline) {
+	const indexed = await indexedSales(database, command, no, deadline)
+	if (indexed !== null) return indexed
+	// Until coverage has been verified, older source documents may have no link.
+	return allRows(database.collection('crm_sale_records').field(SALE_FIELDS), {}, command,
+		row => bottleNumbers(row).has(bottleNo(no)), Infinity, deadline)
 }
 
 function createReweighService({ db, operations, submitCreate, stableId, now = Date.now }) {
@@ -33,13 +42,9 @@ function createReweighService({ db, operations, submitCreate, stableId, now = Da
 	async function readInputs(no, database = db) {
 		const values = [no]
 		if (/^\d+$/.test(no)) values.push(Number(no))
-		// Alipay can silently miss nested array matches without array indexes. Read
-		// projected source rows completely, then match locally; never trust an empty match.
-		const saleFields = ['back_items', 'out_items', 'agent_sale_items']
 		const reads = [
 			() => allRows(database.collection('crm_bottles'), { bottle_no: command.in(values) }, command),
-			() => allRows(database.collection('crm_sale_records').field({ _id: true, date: true, biz_mode: true, created_at: true, updated_at: true, back_items: true, out_items: true, agent_sale_items: true }), {}, command,
-				row => saleFields.some(field => Array.isArray(row[field]) && row[field].some(item => bottleNo(item.bottle_no) === bottleNo(no))), Infinity, Date.now() + (database === db ? 45000 : 6000)),
+			() => readBottleSales(database, command, no, Date.now() + (database === db ? 45000 : 6000)),
 			() => allRows(database.collection('crm_fillings'), { bottle_no: command.in(values) }, command),
 			() => allRows(database.collection('crm_bottle_movements'), { bottle_no: command.in(values), source_type: command.in(['manual', 'manual_fix']) }, command)
 		]
@@ -176,4 +181,4 @@ function createReweighService({ db, operations, submitCreate, stableId, now = Da
 	return { preview, submit, validateSources, readInputs }
 }
 
-module.exports = { createReweighService, allRows }
+module.exports = { createReweighService, allRows, readBottleSales }

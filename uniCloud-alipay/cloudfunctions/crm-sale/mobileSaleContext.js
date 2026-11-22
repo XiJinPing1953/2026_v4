@@ -4,11 +4,8 @@ const { createHash } = require('crypto')
 const PAGE = '/pages/pda/sale-create'
 const text = value => String(value || '').trim()
 const first = response => Array.isArray(response?.data) ? response.data[0] : response?.data
-const pause = ms => new Promise(resolve => setTimeout(resolve, ms))
-
-// One foreground subscription covers the account and its selected customer's entire
-// settlement chain. Return only after a relevant value changes or the watch expires.
-function createMobileSaleContext({ db, resolveCustomerRefs, resolvePricing, hasPermission, isAdmin, wait = pause }) {
+// Read one authoritative snapshot. Older PDA packages still send the last version.
+function createMobileSaleContext({ db, resolveCustomerRefs, resolvePricing, hasPermission, isAdmin }) {
   function authorized(actor, token) {
     return actor && actor.token === token && actor.is_active !== false && hasPermission(actor, PAGE, 'create')
   }
@@ -61,15 +58,13 @@ function createMobileSaleContext({ db, resolveCustomerRefs, resolvePricing, hasP
   async function watch(user, data) {
     const customerId = text(data.customerId)
     if (customerId.length > 128) return { code: 400, msg: '客户标识无效' }
-    for (let attempt = 0; ; attempt++) {
-      const actor = attempt === 0 ? user : first(await db.collection('crm_users').doc(user._id).get())
-      if (!authorized(actor, user.token)) return { code: 403, msg: '销售权限已变化' }
-      const current = await resolveDue(actor)
-      if (!authorized(current, user.token)) return { code: 403, msg: '销售权限已变化' }
-      const result = await snapshot(current, customerId)
-      if (result.version !== data.version || attempt >= 5) return { code: 0, data: result }
-      await wait(2000)
-    }
+    if (!authorized(user, user.token)) return { code: 403, msg: '销售权限已变化' }
+    const current = await resolveDue(user)
+    if (!authorized(current, user.token)) return { code: 403, msg: '销售权限已变化' }
+    const result = await snapshot(current, customerId)
+    // Old clients retry a changed snapshot after 100 ms, and an unchanged response after 2 s.
+    if (data.version === result.version) return { code: 304, msg: '销售资料未变化' }
+    return { code: 0, data: result }
   }
 
   // Serialize first-bottle selection, office rebind and ticket completion on the

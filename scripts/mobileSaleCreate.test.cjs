@@ -692,3 +692,26 @@ test('camelCase filling source cannot bypass return direction or missing token v
   assert.notEqual(response.code,0);assert.equal(h.tables.crm_sale_records.length,0);assert.equal(h.tables[M.OPERATIONS].length,0)
  }
 })
+
+test('unchanged PDA context returns after one snapshot, with immediate current data after a price update',async()=>{
+ let reads=0
+ const h=harness({read:async name=>{if(name==='crm_customers') reads++}})
+ const initial=await h.invoke('watchMobileSaleContextV1',{customerId:'customer-1'})
+ assert.equal(initial.code,0)
+ const once=reads; reads=0
+ const unchanged=await h.invoke('watchMobileSaleContextV1',{customerId:'customer-1',version:initial.data.version})
+ assert.equal(unchanged.code,304); assert.equal(reads,once)
+ h.tables.crm_customers[0].default_unit_price=9
+ const updated=await h.invoke('watchMobileSaleContextV1',{customerId:'customer-1',version:initial.data.version})
+ assert.equal(updated.code,0);assert.equal(updated.data.customer.default_unit_price,9)
+})
+
+test('only a superadmin can advance or reverify bottle sale history coverage', async () => {
+  const h = harness(), action = 'advanceSaleBottleIndexV1'
+  for (const token of ['reader', 'operator']) {
+    assert.equal((await h.invoke(action, { reverify:true }, token)).code, 403)
+  }
+  assert.equal(h.tables.crm_sale_bottle_refs?.length || 0, 0)
+  assert.equal((await h.invoke(action, {}, 'admin')).data.phase, 'verify')
+  assert.equal((await h.invoke(action, {}, 'admin')).data.phase, 'ready')
+})

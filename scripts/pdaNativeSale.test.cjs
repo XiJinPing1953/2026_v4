@@ -817,3 +817,40 @@ test('hiding during a failed presubmit check leaves an interrupted location on t
 	assert.equal(h.requests.length, 0)
 	assert.equal(h.panel.outRows.value[0].scanLocation.errorCode, 'interrupted_background')
 })
+
+test('an idle foreground ticket issues no follow-up context requests and foreground resume reads a changed vehicle', async t => {
+ let calls=0, vehicle='FIRST'
+ const h=await harness(t,{role:'pda_operator',defaults:{vehicle_id:'first',vehicle_no:vehicle},watchContext:async id=>{
+  calls++
+  return {code:0,data:{customerId:id,customer:null,bound:true,vehicleId:vehicle.toLowerCase(),vehicleNo:vehicle,version:vehicle}}
+ }})
+ await new Promise(resolve=>setImmediate(resolve))
+ const initial=calls
+ assert.ok(initial>0)
+ await new Promise(resolve=>setTimeout(resolve,260))
+ assert.equal(calls,initial)
+ h.panel.sale.setForeground(false)
+ vehicle='SECOND'
+ h.panel.sale.setForeground(true)
+ await new Promise(resolve=>setImmediate(resolve))
+ assert.equal(h.panel.sale.form.value.vehicleNo,'SECOND')
+ assert.equal(calls,initial+1)
+})
+
+test('starting an order after an office rebind picks up its new truck and price without leaving the page', async t => {
+ let truck = '', price = 7
+ const h = await harness(t, {role:'pda_operator', watchContext:async id => ({
+  code:0, data:{customerId:id, bound:true, vehicleId:truck, vehicleNo:truck,
+   customer:id ? {...customer, default_unit_price:price} : null}
+ })})
+ h.panel.selectCustomer(customer)
+ await new Promise(resolve => setImmediate(resolve))
+ assert.match(h.panel.sale.contextIssue.value, /尚未绑定车辆/)
+ truck = 'NEW'; price = 15
+ await h.panel.sale.restartContext()
+ assert.equal(h.panel.sale.contextIssue.value, '')
+ truck = 'LATEST'; price = 16
+ assert.equal(await h.panel.go(2), true)
+ assert.equal(h.panel.sale.form.value.vehicleNo, truck)
+ assert.equal(h.panel.sale.form.value.unitPrice, '16')
+})

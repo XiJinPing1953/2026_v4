@@ -1,0 +1,13 @@
+{
+  "bsonType": "object",
+  "description": "Server-owned bottle to sale IDs and resumable coverage checkpoint",
+  "permission": { "read": false, "create": false, "update": false, "delete": false },
+  "properties": {
+    "_id": { "bsonType": "string" },
+    "bottle_no": { "bsonType": "string" },
+    "sale_id": { "bsonType": "string" },
+    "phase": { "bsonType": "string" },
+    "cursor": { "bsonType": "string" },
+    "scanned": { "bsonType": "number" }
+  }
+}

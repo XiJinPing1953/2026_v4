@@ -3,7 +3,7 @@ const { authorizeMobileSaleEffect } = require('./mobileSaleEffectsLocal')
 
 const { inventoryTon, kgToTon } = require('./gasInventoryPrecisionLocal')
 const { resolveWeighingCorrection } = require('./weighingCorrection')
-const { createReweighService } = require('./reweighService')
+const { createReweighService, readBottleSales } = require('./reweighService')
 const { createReturnReweighService } = require('./returnReweighService')
 const { createReweighRecordsService } = require('./reweighRecords')
 
@@ -1968,18 +1968,7 @@ async function findLatestBackBasisByBottleNo(bottleNo, date) {
 	if (!normalizedBottleNo || !normalizedDate) return null
 	const basisByMovement = await findLatestBackBasisByBottleNoFromMovements(normalizedBottleNo, normalizedDate)
 	if (basisByMovement) return basisByMovement
-	const basisBySales = await findLatestBackBasisByBottleNoFromSales(normalizedBottleNo, normalizedDate)
-	if (basisBySales) return basisBySales
-	return findLatestBackBasisByBottleNoByRecentScan(normalizedBottleNo, normalizedDate)
-}
-
-function buildBackBottleWhereCandidates(normalizedBottleNo) {
-	const candidates = [{ 'back_items.bottle_no': normalizedBottleNo }]
-	if (/^\d+$/.test(normalizedBottleNo)) {
-		const asNumber = Number(normalizedBottleNo)
-		if (Number.isFinite(asNumber)) candidates.push({ 'back_items.bottle_no': asNumber })
-	}
-	return candidates
+	return findLatestBackBasisInBottleHistory(normalizedBottleNo, normalizedDate)
 }
 
 async function fetchSaleDocsByIds(saleIds = []) {
@@ -2071,42 +2060,12 @@ async function findLatestBackBasisByBottleNoFromMovements(normalizedBottleNo, no
 	return null
 }
 
-async function findLatestBackBasisByBottleNoFromSales(normalizedBottleNo, normalizedDate) {
-	const whereCandidates = buildBackBottleWhereCandidates(normalizedBottleNo)
-	const where = whereCandidates.length > 1
-		? dbCmd.and([{ date: dbCmd.lte(normalizedDate) }, dbCmd.or(whereCandidates)])
-		: { date: dbCmd.lte(normalizedDate), ...whereCandidates[0] }
-	const res = await sales
-		.where(where)
-		.field({ _id: true, date: true, updated_at: true, created_at: true, back_items: true })
-		.orderBy('date', 'desc')
-		.orderBy('updated_at', 'desc')
-		.orderBy('created_at', 'desc')
-		.limit(120)
-		.get()
-	const rows = Array.isArray(res.data) ? res.data : []
-	for (let i = 0; i < rows.length; i += 1) {
-		const basis = pickBasisFromSaleDocByBottleNo(rows[i] || {}, normalizedBottleNo, normalizedDate)
-		if (basis) return basis
-	}
-	return null
-}
-
-async function findLatestBackBasisByBottleNoByRecentScan(normalizedBottleNo, normalizedDate) {
-	const res = await sales
-		.where({
-			date: dbCmd.lte(normalizedDate),
-			back_items: dbCmd.neq([])
-		})
-		.field({ _id: true, date: true, updated_at: true, created_at: true, back_items: true })
-		.orderBy('date', 'desc')
-		.orderBy('updated_at', 'desc')
-		.orderBy('created_at', 'desc')
-		.limit(240)
-		.get()
-	const rows = Array.isArray(res.data) ? res.data : []
-	for (let i = 0; i < rows.length; i += 1) {
-		const basis = pickBasisFromSaleDocByBottleNo(rows[i] || {}, normalizedBottleNo, normalizedDate)
+async function findLatestBackBasisInBottleHistory(normalizedBottleNo, normalizedDate) {
+	const rows = await readBottleSales(db, dbCmd, normalizedBottleNo, Date.now() + 45000)
+	rows.sort((a, b) => String(b.date || '').localeCompare(String(a.date || '')) ||
+		Number(b.updated_at || 0) - Number(a.updated_at || 0) || Number(b.created_at || 0) - Number(a.created_at || 0))
+	for (const row of rows) {
+		const basis = pickBasisFromSaleDocByBottleNo(row, normalizedBottleNo, normalizedDate)
 		if (basis) return basis
 	}
 	return null

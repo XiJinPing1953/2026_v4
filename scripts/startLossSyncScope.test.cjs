@@ -288,3 +288,19 @@ test('历史多、回瓶多：当日销售只处理当日及以后灌装，一�
 	assert.equal(res.data.counts.scanned, 8)
 	assert.ok(fake.stats.readsByTable.crm_fillings <= 8)
 })
+
+test('无回瓶流水时，超过 240 张其他销售单仍可选中最近的旧格式回瓶原单', async () => {
+	const fake = createFakeDb(), fn = loadCrmFilling(fake.db)
+	const sales = fake.table('crm_sale_records')
+	for (let i = 0; i < 245; i++) {
+		sales.push({ _id: 'other-' + i, date: '2026-11-16', back_items: [{ bottle_no: 'other', gross: 150 }] })
+	}
+	sales.push({ _id: 'early', date: '2026-11-01', back_items: [{ bottle_no: '25', gross: 123 }] },
+		{ _id: 'eligible', date: '2026-11-10', back_items: [{ bottle_no: ' 25 ', gross: 130 }] },
+		{ _id: 'future', date: '2026-11-18', back_items: [{ bottle_no: 25, gross: 140 }] })
+	const filling = { _id: 'fill', bottle_no: '25', date: '2026-11-17', record_type: 'normal_fill',
+		weight_start: 120, weight_end: 170, fill_weight: 50, created_at: 1000 }
+	await fn.replaceFillingStartLossAdjustmentForDoc(filling, user)
+	assert.equal(adjustments(fake)[0].context.basis_ref, 'eligible')
+	assert.equal(adjustments(fake)[0].loss_weight, 10)
+})

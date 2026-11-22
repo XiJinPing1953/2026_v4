@@ -1,5 +1,6 @@
 'use strict'
 
+const { updateSaleRefs } = require('./saleBottleIndexLocal')
 const { touchBottleSources } = require('./bottleSourceGuardLocal')
 const { context: webSaveContext } = require('./webSaleSave')
 const numbers = doc => ['out_items', 'back_items', 'agent_sale_items'].flatMap(field => (doc?.[field] || []).map(row => row.bottle_no))
@@ -27,6 +28,7 @@ async function writeSaleSource(db, before, after, write) {
 		}
 		await guardSaleSource(tx, db.command, before, after)
 		const result = await write(tx)
+		await updateSaleRefs(tx, before?._id || result.id, before, after)
 		if (webSave) await webSave.record(tx, before, after, result)
 		await tx.commit()
 		if (webSave) webSave.saved = true

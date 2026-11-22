@@ -7,6 +7,7 @@ try {
 	console.warn('[crm-bottle] fallback to local pageAcl helpers', err && err.message)
 	;({ ensureActionAcl } = require('./pageAclLocal'))
 }
+const { updateSaleRefs } = require('./saleBottleIndexLocal')
 const db = uniCloud.database()
 const dbCmd = db.command
 const {
@@ -3056,7 +3057,21 @@ async function cleanupDuplicatesV1(user, data, requestId) {
 	}
 	for (let i = 0; i < plan.sale_row_patches.length; i += 1) {
 		const item = plan.sale_row_patches[i]
-		await saleRecords.doc(item._id).update(item.patch)
+		const tx = await db.startTransaction()
+		try {
+			const ref = tx.collection('crm_sale_records').doc(item._id)
+			const response = await ref.get()
+			const current = Array.isArray(response.data) ? response.data[0] : response.data
+			if (!current || Object.keys(item.patch).some(field => JSON.stringify(current[field]) !== JSON.stringify(item.before[field]))) {
+				throw Error('销售单瓶档引用已变化，请重新核对')
+			}
+			await ref.update(item.patch)
+			await updateSaleRefs(tx, item._id, current, { ...current, ...item.patch })
+			await tx.commit()
+		} catch (error) {
+			await tx.rollback().catch(() => {})
+			throw error
+		}
 	}
 	for (let i = 0; i < plan.remove_docs.length; i += 1) {
 		await bottles.doc(plan.remove_docs[i]._id).remove()

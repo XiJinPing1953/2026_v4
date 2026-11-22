@@ -1,4 +1,5 @@
 'use strict'
+const { updateSaleRefs } = require('./saleBottleIndexLocal')
 // Fixed, administrator-only identity correction requested on 2026-10-19.
 const crypto = require('crypto')
 const PAIRS = ['46', '37', '34', '11', '57', '59', '61', '63'].map(n => ['X' + n, 'X0' + n])
@@ -136,6 +137,7 @@ async function repair({ db, data, user, helpers }) {
     }
     for (const w of existing.plan.writes) {
       const col = tx.collection(w.table).doc(w.id)
+      if (w.table === 'crm_sale_records') await updateSaleRefs(tx, w.id, w.before, w.after)
       if (!w.after) { const r = await col.remove(); if (Number(r.deleted) !== 1) throw Error('删除数不符') }
       else { const patch = Object.fromEntries(Object.entries(w.after).filter(([k, v]) => k !== '_id' && digest(v) !== digest(w.before[k]))); const r = await col.update(patch); if (Number(r.updated) !== 1) throw Error('更新数不符') }
       count++

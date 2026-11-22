@@ -361,7 +361,15 @@ export function usePdaNativeSale({ locate, stopLocation }) {
 	async function go(next) {
 		if (!editable() || next < 1 || next > 4) return false
 		if (next < step.value) { selectStep(next); return true }
-		if (next !== step.value + 1 || sale.contextIssue.value) return false
+		if (next !== step.value + 1) return false
+		if ((next === 2 && form.value.customerId) || next === 4) {
+			const requestedStep = step.value, customerId = form.value.customerId, generation = epoch
+			const refreshed = await sale.restartContext()
+			if (!editable() || epoch !== generation || step.value !== requestedStep || form.value.customerId !== customerId) return false
+			if (sale.contextIssue.value) return fail(sale.contextIssue.value)
+			if (!refreshed) return fail('暂时无法核对销售资料，请联网后重试')
+		}
+		if (sale.contextIssue.value) return false
 		if (step.value === 1) {
 			if (!form.value.customerId || selectedCustomer.value?._id !== form.value.customerId || selectedCustomer.value?.is_active === false) return fail('请先选择客户')
 			const pricing = resolvePdaCustomerPricing(selectedCustomer.value)

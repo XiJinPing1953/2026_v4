@@ -114,7 +114,6 @@ export function usePdaSaleForm(initialValues = {}, printing = null) {
 	const vehicleNotice = ref('')
 	let foreground = false
 	let contextEpoch = 0
-	let contextTimer
 	let printingOperation = ''
 	let recoveryDelay = 4500
 	let missingSince = 0
@@ -317,6 +316,8 @@ export function usePdaSaleForm(initialValues = {}, printing = null) {
 	if (typeof window !== 'undefined') window.addEventListener('pagehide', persistDraft)
 	onBeforeUnmount(() => {
 		disposed = true
+		clearTimeout(recoveryTimer)
+		if (foreground) uni.offNetworkStatusChange?.(networkChanged)
 		persistDraft()
 		if (typeof window !== 'undefined') window.removeEventListener('pagehide', persistDraft)
 	})
@@ -371,7 +372,6 @@ export function usePdaSaleForm(initialValues = {}, printing = null) {
 
 	function restartContext() {
 		const epoch = ++contextEpoch
-		clearTimeout(contextTimer)
 		clearTimeout(recoveryTimer)
 		if (!printing || !foreground || !online || disposed || !ownerMatches()) return
 		if (frozenSubmission.value) {
@@ -385,25 +385,20 @@ export function usePdaSaleForm(initialValues = {}, printing = null) {
 		if (!canEdit()) return
 		const original = form.value, id = draftId, customerId = original.customerId
 		const valid = () => epoch === contextEpoch && !disposed && canEdit() && form.value === original && draftId === id && original.customerId === customerId
-		async function poll(version = '') {
+		// The next customer, ticket, foreground or network event requests its own snapshot.
+		// Saving always performs a separate fresh read before freezing the payload.
+		return watchMobileSaleContext(customerId, '', valid).then(result => {
 			if (!valid()) return
-			let delay = 2000
-			try {
-				const result = await watchMobileSaleContext(customerId, version, valid)
-				if (!valid()) return
-				if (result.code === 0 && result.data?.customerId === customerId) {
-					if (!version || version !== result.data.version) applyContext(result.data)
-					version = result.data.version
-					delay = 100
-				} else if ([401, 403].includes(result.code)) {
-					version = ''
-					vehicleRevoked.value = true
-					contextIssue.value = '销售权限已变化，本单称重已保留，请联系办公室。'
-				}
-			} catch { /* Resume this subscription after a temporary network failure. */ }
-			if (valid()) contextTimer = setTimeout(() => poll(version), delay)
-		}
-		void poll()
+			if (result.code === 0 && result.data?.customerId === customerId) {
+				applyContext(result.data)
+				return true
+			}
+			if ([401, 403].includes(result.code)) {
+				vehicleRevoked.value = true
+				contextIssue.value = '销售权限已变化，本单称重已保留，请联系办公室。'
+			}
+			return false
+		}).catch(() => false)
 	}
 	function networkChanged(state) { online = state.isConnected !== false; restartContext() }
 	function setForeground(value) {

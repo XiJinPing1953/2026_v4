@@ -1,5 +1,6 @@
 'use strict'
 const { assertCustomerAdjustmentSourceMutable } = require('./customerAdjustmentGuardLocal')
+const { advanceSaleBottleIndex } = require('./buildSaleBottleIndex')
 const { writeSaleSource } = require('./saleSourceWrite')
 const webSave = require('./webSaleSave')
 const { webStartLossDateFrom, webStartLossJobKey, runStartLossStep } = require('./webStartLossScope')
@@ -80,6 +81,7 @@ const PAGE_ACTION_RULES = {
 	]
 }
 const SUPERADMIN_ONLY_ACTIONS = [
+	'advanceSaleBottleIndexV1',
 	'resumeWebSaleOperationV1',
 	'classifyLegacyM3SettlementV1',
 	'backfillAgentSaleBottleMovementsV1',
@@ -5480,7 +5482,7 @@ async function removeV2(user, data, requestId, token) {
 		if (isMissingCollectionError(err)) sideWarnings.push('库存流水未同步删除（缺集合）')
 		else throw err
 	}
-	await sales.doc(recordId).remove()
+	await writeSaleSource(db, saleDoc, null, tx => tx.collection('crm_sale_records').doc(recordId).remove())
 	const startLossSyncRes = await syncFillingStartLossAdjustments(
 		user,
 		token,
@@ -5837,6 +5839,7 @@ const main = async (event, context) => {
 	})
 	if (!acl.ok) return { code: acl.code || 403, msg: acl.msg || '无权限执行该操作' }
 
+	if (action === 'advanceSaleBottleIndexV1') return { code: 0, data: await advanceSaleBottleIndex(db, data.batchSize, data.reverify === true) }
 	if (action === 'saveWebV1') return webSaleService.submit(user, data, requestId, token)
 	if (action === 'getWebSaveResultV1') return webSaleService.getResult(user, data)
 	if (action === 'resumeWebSaleOperationV1') {

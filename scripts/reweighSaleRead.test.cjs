@@ -85,3 +85,101 @@ test('source guard cannot hide changes to captured facts or bypass complete retu
  i.returnRecord.sales_snapshot_version=2;i.returnRecord.outgoing_facts=[]
  assert.match(resolveMeasuredReweighContext(i).msg,/出瓶记录已变化/)
 })
+
+const { advanceSaleBottleIndex } = require('../uniCloud-alipay/cloudfunctions/crm-sale/buildSaleBottleIndex')
+const { writeSaleSource } = require('../uniCloud-alipay/cloudfunctions/crm-sale/saleSourceWrite')
+const { indexedSales, TABLE, CHECKPOINT, refKey } = require('../uniCloud-alipay/cloudfunctions/common/saleBottleIndex')
+
+async function finishIndex(db) {
+ let state
+ do { state = await advanceSaleBottleIndex(db, 10) } while (state.phase !== 'ready')
+}
+
+// Count the rows actually requested from the sales table, including unsuccessful lookups.
+function observeSalesReads(db) {
+ let rows = 0, calls = 0
+ function wrap(q) {
+  return new Proxy(q, { get(target, key) {
+   if (key === 'get') return async () => {
+    const result = await target.get()
+    calls++
+    rows += Array.isArray(result.data) ? result.data.length : Number(Boolean(result.data))
+    return result
+   }
+   if (['doc','where','orderBy','limit','field'].includes(key)) return (...args) => wrap(target[key](...args))
+   return target[key]
+  } })
+ }
+ return { database: { collection: name => name === 'crm_sale_records' ? wrap(db.collection(name)) : db.collection(name) },
+  counts: () => ({ rows, calls }) }
+}
+
+test('verified bottle lookup hydrates only its sales across pages, including numeric and historical mixed-case keys', async () => {
+ const db = makeDatabase()
+ for (let n=0; n<405; n++) {
+  const id = 's' + String(n).padStart(3,'0')
+  const item = { bottle_no: n % 2 ? ' X 01 ' : 'x01' }
+  const doc = { _id:id, out_items:[{bottle_no:'other'}] }
+  if (n % 3 === 0) doc[['back_items','out_items','agent_sale_items'][(n / 3) % 3]] = [item, item]
+  if (n === 1) doc.back_items = [{bottle_no:263}]
+  db.data('crm_sale_records').set(id, doc)
+ }
+ await advanceSaleBottleIndex(db)
+ assert.equal(await indexedSales(db,db.command,'X01',Infinity),null)
+ await finishIndex(db)
+ const spy = observeSalesReads(db)
+ const matched = await indexedSales(spy.database,db.command,'X01',Infinity)
+ const expected = [...db.data('crm_sale_records').keys()].filter((_,n)=>n%3===0)
+ assert.deepEqual(matched.map(r=>r._id),expected)
+ assert.deepEqual(spy.counts(),{rows:135,calls:2})
+ assert.deepEqual(await indexedSales(spy.database,db.command,'never-seen',Infinity),[])
+ assert.deepEqual(spy.counts(),{rows:135,calls:2})
+ assert.deepEqual((await indexedSales(db,db.command,'263',Infinity)).map(s=>s._id),['s001'])
+ const tx=await db.startTransaction()
+ try {assert.deepEqual(await indexedSales(tx,db.command,'X01',Infinity),matched)} finally {await tx.rollback()}
+})
+
+test('resumable coverage includes a newly inserted earlier ID, changed directions and deletes atomically', async () => {
+ const db=makeDatabase(), source='crm_sale_records'
+ const old={_id:'m',out_items:[{bottle_no:'A'}]}
+ db.data(source).set('m',old)
+ await advanceSaleBottleIndex(db,1)
+ const early={_id:'a',agent_sale_items:[{bottle_no:'B'}]}
+ await writeSaleSource(db,null,early,tx=>tx.collection(source).add(early))
+ const moved={...old,out_items:[],back_items:[{bottle_no:'C'}]}
+ await writeSaleSource(db,old,moved,tx=>tx.collection(source).doc('m').update(moved))
+ await finishIndex(db)
+ const ids=async no=>(await indexedSales(db,db.command,no,Infinity)).map(s=>s._id)
+ assert.deepEqual(await ids('A'),[]); assert.deepEqual(await ids('B'),['a']); assert.deepEqual(await ids('C'),['m'])
+ const changed={...moved,out_items:[{bottle_no:'Z'}]}
+ db.setFault((name,op)=>{if(name===TABLE&&op==='add') throw Error('索引失败')})
+ await assert.rejects(writeSaleSource(db,moved,changed,tx=>tx.collection(source).doc('m').update(changed)),/索引失败/)
+ assert.deepEqual(db.data(source).get('m'),moved)
+ assert.deepEqual(await ids('Z'),[]); assert.deepEqual(await ids('C'),['m'])
+ db.setFault(null)
+ await writeSaleSource(db,early,null,tx=>tx.collection(source).doc('a').remove())
+ assert.deepEqual(await ids('B'),[])
+})
+
+test('verification repairs missing links and re-reads before publishing coverage', async () => {
+ const db = makeDatabase()
+ db.data('crm_sale_records').set('late', { _id:'late', back_items:[{bottle_no:'263'}] })
+ await finishIndex(db)
+ await advanceSaleBottleIndex(db, 5, true)
+ const key = refKey('263', 'late')
+ db.data(TABLE).delete(key)
+ db.setFault((table, op) => { if (table === TABLE && op === 'add') throw Error('写入中断') })
+ await assert.rejects(advanceSaleBottleIndex(db), /写入中断/)
+ assert.equal(db.data(TABLE).get(CHECKPOINT).cursor, '')
+ db.setFault(null)
+ const state = await advanceSaleBottleIndex(db)
+ assert.equal(state.phase, 'verify')
+ assert.equal(state.cursor, '')
+ assert.equal(await indexedSales(db, db.command, '263', Infinity), null)
+ db.data(TABLE).get(key).sale_id = 'wrong'
+ await assert.rejects(advanceSaleBottleIndex(db), /覆盖校验未完成/)
+ assert.equal(db.data(TABLE).get(CHECKPOINT).phase, 'verify')
+ db.data(TABLE).get(key).sale_id = 'late'
+ await finishIndex(db)
+ assert.deepEqual((await indexedSales(db, db.command, '263', Infinity)).map(row => row._id), ['late'])
+})
