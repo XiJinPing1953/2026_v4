@@ -492,3 +492,87 @@ test('outflow categories include all pages and count repeated cylinder filling e
 	assert.equal(channelMap(result).local.count, 0)
 	assert.equal(channelMap(result).other.count, 0)
 })
+
+const boilerReading = (day, volume) => ({ _id: day + '_1', kind: 'reading', day, value: Math.round(volume * 10000) })
+const boilerRequest = { outflow_basis: 'boiler_v1' }
+const boilerNow = Date.parse('2026-11-23T12:30:00+08:00')
+function meterTables() {
+	const logs = ['01', '07', '16', '17', '18', '21', '22', '23'].map((d, i) => log('boundary' + d,
+		Date.parse('2026-11-' + d + 'T00:00:00+08:00') - 1000, 35 - i))
+	return setup({ crm_operation_logs: [...logs, log('current', boilerNow - 1000, 27)],
+		crm_boiler_meter_events: [['07', 0], ['16', 549.4], ['17', 608.1], ['18', 672.8], ['21', 790.5], ['23', 921.5]]
+			.map(([day, v]) => boilerReading('2026-11-' + day, v)),
+		crm_fillings: [filling('inside', 42, { date: '2026-11-21', filling_time: '2026-11-21-10' }),
+			filling('today', 11, { date: '2026-11-23', filling_time: '2026-11-23-10' })] })
+}
+
+test('whole measured intervals contribute once to registered outflow and loss; uncovered month retains a labeled subtotal', async () => {
+	const db = makeDb(meterTables())
+	const month = await run(db, { ...boilerRequest, period: 'month' }, boilerNow)
+	assert.equal(month.code, 0, month.msg)
+	assert.equal(month.data.outflow.known_weight_kg, 671.456)
+	assert.equal(month.data.estimated_loss_kg, null)
+	const meter = channelMap(month).boiler
+	assert.deepEqual([meter.known_volume_m3, meter.known_weight_kg, meter.known_count], [921.5, 618.456, 5])
+	assert.deepEqual(meter.measured_range, { start: '2026-11-07', end: '2026-11-22' })
+	const aligned = await run(db, { ...boilerRequest, period: 'month', measured_interval: true }, boilerNow)
+	assert.equal(aligned.data.measured_interval, true)
+	assert.equal(aligned.data.outflow.complete, true)
+	assert.equal(aligned.data.status, 'available')
+	assert.equal(aligned.data.recorded_outflow_kg, 660.456)
+	assert.equal(aligned.data.estimated_loss_kg, round(aligned.data.estimated_consumption_kg - 660.456))
+	assert.equal(aligned.data.period_started_at, Date.parse('2026-11-07T00:00:00+08:00'))
+	assert.equal(aligned.data.period_ended_at, Date.parse('2026-11-23T00:00:00+08:00'))
+	assert.equal(db.writes.length, 0)
+})
+
+test('a day inside a multi-day span receives no allocation; interval button re-reads matching tank and filling dates', async () => {
+	const db = makeDb(meterTables()), data = { ...boilerRequest, period: 'yesterday' }
+	const single = await run(db, data, boilerNow)
+	assert.equal(single.data.estimated_loss_kg, null)
+	assert.equal(channelMap(single).boiler.known_count, 0)
+	assert.deepEqual(channelMap(single).boiler.measured_range, { start: '2026-11-21', end: '2026-11-22' })
+	const both = await run(db, { ...data, measured_interval: true }, boilerNow)
+	assert.equal(channelMap(both).boiler.known_volume_m3, 131)
+	assert.equal(both.data.recorded_outflow_kg, 129.919)
+	assert.equal(both.data.estimated_loss_kg, round(both.data.estimated_consumption_kg - 129.919))
+	const today = await run(db, { ...boilerRequest, period: 'today' }, boilerNow)
+	assert.equal(today.data.outflow.known_weight_kg, 11)
+	assert.equal(channelMap(today).boiler.measured_range, null)
+	assert.equal(today.data.estimated_loss_kg, null)
+})
+
+test('same-day exchange uses old closing and new start, zero is measured, and missing old closing stays pending', async () => {
+	const tables = meterTables()
+	const day = '2026-11-22'
+	const swap = { _id: day + '_2_1000', kind: 'exchange', day, value: 10000, closing: 50000 }
+	tables.crm_boiler_meter_events = [boilerReading(day, 5), swap, boilerReading('2026-11-23', 1)]
+	const data = { ...boilerRequest, period: 'yesterday' }
+	const db = makeDb(tables)
+	assert.equal(channelMap(await run(db, data, boilerNow)).boiler.weight_kg, 0)
+	swap.closing += 14900
+	assert.equal(channelMap(await run(db, data, boilerNow)).boiler.weight_kg, 1)
+	swap.closing = null
+	const pending = await run(db, data, boilerNow)
+	assert.equal(pending.data.status, 'insufficient_data')
+	assert.equal(channelMap(pending).boiler.known_count, 0)
+	assert.equal(pending.data.estimated_loss_kg, null)
+})
+
+test('meter corrections during the combined read invalidate the calculation', async () => {
+	let reads = 0
+	const db = makeDb(meterTables(), { get(name, rows) {
+		return { data: name === 'crm_boiler_meter_operations' ? [{ version: ++reads }] : rows }
+	} })
+	assert.equal((await run(db, { ...boilerRequest, period: 'month' }, boilerNow)).code, 409)
+})
+
+test('cached four-channel clients receive the same boiler-inclusive daily outflow and loss', async () => {
+	const db = makeDb(meterTables()), now = Date.parse('2026-11-18T12:00:00+08:00')
+	const legacy = await run(db, { period: 'yesterday' }, now)
+	const current = await run(db, { period: 'yesterday', ...boilerRequest }, now)
+	assert.equal(legacy.data.outflow.channels.length, 4)
+	assert.equal(channelMap(legacy).other.weight_kg, 43.423)
+	assert.equal(legacy.data.recorded_outflow_kg, current.data.recorded_outflow_kg)
+	assert.equal(legacy.data.estimated_loss_kg, current.data.estimated_loss_kg)
+})

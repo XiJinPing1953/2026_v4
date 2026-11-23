@@ -5,6 +5,8 @@ const { resolveRange, VERSION } = require('./operatingBrief')
 const { deriveTankEstimate, TANK_ESTIMATE_VERSION } = require('./tankTelemetry')
 const { summarizeGasOutflow } = require('./gasOutflow')
 
+const boilerMeter = require('./boilerOutflow')
+
 const DAY = 86400000
 const OFFSET = 8 * 3600000
 const MAX_SAMPLE_AGE = 90000
@@ -159,9 +161,20 @@ function sumInbound(rows, range, endAt, issues) {
 }
 
 async function readTankLoss(db, data = {}, now = Date.now()) {
-	const range = resolveRange({ section: 'tank_loss', period: data.period }, now)
-	if (!range) return { code: 400, msg: '请选择今天、昨天或本月' }
+	const selectedRange = resolveRange({ section: 'tank_loss', period: data.period }, now)
+	if (!selectedRange) return { code: 400, msg: '请选择今天、昨天或本月' }
 	const started = Date.now(), command = db.command, queries = []
+	const withMeterChannel = data.outflow_basis === 'boiler_v1'
+	const meterVersion = await guardedRead('crm_boiler_meter_operations', () => boilerMeter.revision(db))
+	const intervals = await guardedRead('crm_boiler_meter_events', () => boilerMeter.readIntervals(db, selectedRange))
+	let boiler = null, range = selectedRange
+	if (withMeterChannel || intervals) {
+		boiler = boilerMeter.summarizeIntervals(intervals || [], range)
+		if (withMeterChannel && data.measured_interval === true && boiler.measured_range) {
+			range = { ...boiler.measured_range, today: selectedRange.today }
+			boiler = boilerMeter.summarizeIntervals(intervals, range)
+		}
+	}
 	const startAt = dayStart(range.start)
 	const nextDay = dayText(dayStart(range.end) + DAY)
 	const endAt = range.end === range.today ? now : dayStart(nextDay)
@@ -182,7 +195,12 @@ async function readTankLoss(db, data = {}, now = Date.now()) {
 		issues.push({ code: 'gateway_changed', message: '期初与期末主罐采样网关不同，无法确认同一来源' })
 	}
 	const inboundKg = sumInbound(inbound, range, endAt, issues)
-	const outflow = summarizeGasOutflow(fillings, { resolveTime: row => businessTime(row, 'filling', range, endAt) })
+	const fillingOutflow = summarizeGasOutflow(fillings, { resolveTime: row => businessTime(row, 'filling', range, endAt) })
+	let outflow = fillingOutflow
+	if (boiler) {
+		outflow = boilerMeter.includeBoiler(outflow, boiler)
+		if (!withMeterChannel) outflow = boilerMeter.legacyChannels(outflow)
+	}
 	const outflowKg = outflow.weight_kg
 	issues.push(...outflow.issues)
 	for (const { name, where, count } of queries) {
@@ -194,6 +212,9 @@ async function readTankLoss(db, data = {}, now = Date.now()) {
 			])])).limit(1).get()
 			if (!Array.isArray(changed.data) || changed.data.length) throw new FinancialReadError('records_changed_during_tank_loss', { source: name, read_started_at: started })
 		})
+	}
+	if (meterVersion !== await guardedRead('crm_boiler_meter_operations', () => boilerMeter.revision(db))) {
+		throw new FinancialReadError('meter_changed_during_tank_loss', { source: 'crm_boiler_meter_events' })
 	}
 	const canCalculateLoss = issues.length === 0
 	const consumption = opening && closing && opening.gateway_id === closing.gateway_id && inboundKg != null
@@ -216,6 +237,7 @@ async function readTankLoss(db, data = {}, now = Date.now()) {
 	const levelChange = opening && closing && opening.gateway_id === closing.gateway_id
 		? Math.round((closing.level_kpa - opening.level_kpa) * 1000) / 1000 : null
 	return { code: 0, data: { section: 'tank_loss', version: VERSION, period: data.period || 'yesterday', range,
+		...(withMeterChannel ? { outflow_basis: 'boiler_v1', selected_range: selectedRange, measured_interval: range !== selectedRange } : {}),
 		complete: true, status, opening, closing, level_change_kpa: levelChange,
 		inbound_kg: inboundKg, recorded_outflow_kg: outflowKg, outflow,
 		estimated_consumption_kg: consumption, estimated_loss_kg: loss, issues,

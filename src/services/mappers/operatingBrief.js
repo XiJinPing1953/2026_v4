@@ -233,25 +233,48 @@ function requireDebtRanking(ranking, debtAvailable, receivable, customerCount) {
 	}
 }
 
-function requireGasOutflow(outflow, recordedWeight) {
-	if (!outflow || typeof outflow.complete !== 'boolean' || !Array.isArray(outflow.channels) || outflow.channels.length !== 4) invalidSummary()
+function requireGasOutflow(outflow, recordedWeight, withBoiler) {
+	if (!outflow || typeof outflow.complete !== 'boolean' || !Array.isArray(outflow.channels) || outflow.channels.length !== (withBoiler ? 5 : 4)) invalidSummary()
 	requireIssues(outflow.issues)
 	if (outflow.complete ? outflow.issues.length !== 0 : outflow.issues.length === 0) invalidSummary()
 	requireValues(outflow, ['weight_kg'], outflow.complete, { nonnegative: ['weight_kg'] })
 	if (outflow.weight_kg !== recordedWeight) invalidSummary()
 	const keys = ['bottle', 'local', 'vehicle', 'other'], seen = new Set()
+	if (withBoiler) keys.push('boiler')
 	for (const row of outflow.channels) {
 		if (!row || !keys.includes(row.key) || seen.has(row.key) || typeof row.label !== 'string' || !row.label ||
-			typeof row.complete !== 'boolean' || row.count_unit !== (row.key === 'bottle' ? '瓶次' : '次')) invalidSummary()
+			typeof row.complete !== 'boolean' || row.count_unit !== (row.key === 'boiler' ? '段' : row.key === 'bottle' ? '瓶次' : '次')) invalidSummary()
 		seen.add(row.key)
 		requireValues(row, ['weight_kg', 'count'], row.complete, { nonnegative: ['weight_kg'], counts: ['count'] })
 	}
 	if (outflow.complete !== outflow.channels.every(row => row.complete)) invalidSummary()
+	if (withBoiler) {
+		const meter = outflow.channels.find(row => row.key === 'boiler')
+		requireValues(meter, ['known_weight_kg', 'known_count', 'known_volume_m3'], true, {
+			nonnegative: ['known_weight_kg', 'known_volume_m3'], counts: ['known_count']
+		})
+		if (!isNumber(meter.rate) || meter.rate <= 0 || meter.complete && (meter.known_weight_kg !== meter.weight_kg || meter.count !== meter.known_count)) invalidSummary()
+		const measured = meter.measured_range
+		if (measured != null && (!isDay(measured.start) || !isDay(measured.end) || measured.end < measured.start)) invalidSummary()
+		const fillings = outflow.channels.filter(row => row.key !== 'boiler')
+		if (fillings.every(row => row.complete)) {
+			const grams = fillings.reduce((total, row) => total + Math.round(row.weight_kg * 1000), Math.round(meter.known_weight_kg * 1000))
+			if (outflow.known_weight_kg !== grams / 1000 || outflow.complete && recordedWeight !== outflow.known_weight_kg) invalidSummary()
+		} else if (outflow.known_weight_kg !== null) invalidSummary()
+	}
 }
 
-export function mapOperatingTankLoss(data, period) {
+export function mapOperatingTankLoss(data, period, measuredInterval = false) {
 	requireComplete(data, 'tank_loss')
-	requirePeriod(data, period)
+	const withBoiler = data.outflow_basis === 'boiler_v1'
+	requirePeriod(withBoiler ? { ...data, range: data.selected_range } : data, period)
+	if (withBoiler) {
+		const range = data.range, selected = data.selected_range
+		if (!isDay(range?.start) || !isDay(range.end) || range.start > range.end || range.today !== selected.today) invalidSummary()
+		if (data.measured_interval === true) {
+			if (!measuredInterval || range.end >= range.today || range.end < selected.start || range.start > selected.end) invalidSummary()
+		} else if (data.measured_interval !== false || range.start !== selected.start || range.end !== selected.end) invalidSummary()
+	}
 	if (!['available', 'needs_review', 'insufficient_data'].includes(data.status) || !Array.isArray(data.issues)) throw new Error('估算损耗数据读取未完成')
 	const available = data.status === 'available'
 	const hasEvidence = data.status !== 'insufficient_data'
@@ -277,7 +300,7 @@ export function mapOperatingTankLoss(data, period) {
 	if (data.inbound_kg != null && data.inbound_kg < 0) invalidSummary()
 	if (data.estimated_consumption_kg != null && (!data.opening || !data.closing || data.inbound_kg === null ||
 		data.opening.gateway_id && data.closing.gateway_id && data.opening.gateway_id !== data.closing.gateway_id)) invalidSummary()
-	requireGasOutflow(data.outflow, data.recorded_outflow_kg)
+	requireGasOutflow(data.outflow, data.recorded_outflow_kg, withBoiler)
 	if (hasEvidence && !data.outflow.complete) invalidSummary()
 	// The previous deployed endpoint labelled negative estimates available.
 	// Downgrade that known shape during rollout without hiding its signed basis.

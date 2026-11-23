@@ -870,3 +870,25 @@ test('physical daily totals remain readable when monetary export evidence is unr
 	assert.equal(totalsOnly.exportable, false)
 	assert.equal(totalsOnly.saleIds, null)
 })
+
+test('home shows registered subtotal and loads the whole measured interval separately from daily figures', async () => {
+	const { readTankLoss } = require('../uniCloud-alipay/cloudfunctions/crm-dashboard/tankLoss')
+	const { makeDb } = require('./lib/accountingTestHarness.cjs')
+	const now = Date.parse('2026-11-23T09:00:00+08:00')
+	const db = makeDb({ crm_boiler_meter_events: [ ['21', 0], ['23', 1310000] ].map(([day, value]) => ({
+		_id: '2026-11-' + day + '_1', day: '2026-11-' + day, kind: 'reading', value
+	})) })
+	const h = harness({ fetchTankLoss: (period, measured_interval) =>
+		readTankLoss(db, { period, measured_interval, outflow_basis: 'boiler_v1' }, now) })
+	h.state.setVisible(true); await settle()
+	assert.match(await renderBrief(h), /按抄表区间核算 · 2026-11-21 — 2026-11-22/)
+	await h.state.setMeasuredInterval(true)
+	const aligned = await renderBrief(h)
+	assert.match(aligned, /站内锅炉自用/); assert.match(aligned, /87.919 kg/); assert.match(aligned, /131 m³ ÷ 1.49/)
+	assert.match(aligned, /返回昨日统计/)
+	h.state.selectPeriod('month'); await settle()
+	assert.equal(h.state.measuredInterval.value, false)
+	const monthly = await renderBrief(h)
+	assert.match(monthly, /已核出罐小计/); assert.match(monthly, /已核 87.919 kg/)
+	assert.equal(h.state.tankLoss.value.estimated_loss_kg, null)
+})
