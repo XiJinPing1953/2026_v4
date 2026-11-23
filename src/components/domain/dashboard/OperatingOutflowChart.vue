@@ -1,10 +1,11 @@
 <template>
 	<view class="outflow-chart" aria-label="登记出罐分类">
 		<view v-for="row in rows" :key="row.key" class="outflow-chart__row">
-			<view class="outflow-chart__labels"><text>{{ row.label }}</text><text>{{ row.complete ? number(row.weight_kg) + ' kg · ' + row.count + ' ' + row.count_unit : '待核' }}</text></view>
-			<view class="outflow-chart__track" aria-hidden="true"><view v-if="row.complete && row.weight_kg > 0" class="outflow-chart__bar" :style="{ width: (row.weight_kg / maximum * 100) + '%' }" /></view>
+			<view class="outflow-chart__labels"><text>{{ row.label }}</text><text>{{ channelText(row) }}</text></view>
+			<text v-if="row.key === 'boiler'" class="outflow-chart__note">{{ row.known_count ? number(row.known_volume_m3, 4) + ' m³ ÷ ' + row.rate + ' m³/kg' : '气化率 ' + row.rate + ' m³/kg' }}</text>
+			<view class="outflow-chart__track" aria-hidden="true"><view v-if="shownWeight(row) > 0" class="outflow-chart__bar" :style="{ width: (shownWeight(row) / maximum * 100) + '%' }" /></view>
 		</view>
-		<text class="outflow-chart__note">各渠道共用比例尺，同一截止时点；{{ outflow?.complete ? '四项合计为登记出罐量。' : '部分来源待核，暂不计算完整总量与占比。' }}</text>
+		<text class="outflow-chart__note">{{ outflow?.complete ? '各项合计为已登记出罐量。' : '完整抄表区间计入小计，未核用量待补。' }}</text>
 	</view>
 </template>
 <script setup>
@@ -13,8 +14,14 @@ const props = defineProps({ outflow: { type: Object, default: null } })
 const rows = computed(() => props.outflow?.channels || [
 	{ key: 'bottle', label: '钢瓶充装' }, { key: 'local', label: '地方车' }, { key: 'vehicle', label: '车辆燃气加注' }, { key: 'other', label: '整车补气及其他' }
 ])
-const maximum = computed(() => Math.max(1, ...rows.value.filter(row => row.complete).map(row => row.weight_kg)))
-const number = value => Number(value).toLocaleString('en-US', { maximumFractionDigits: 3 })
+const shownWeight = row => row.weight_kg ?? row.known_weight_kg ?? 0
+const maximum = computed(() => Math.max(1, ...rows.value.map(shownWeight)))
+const number = (value, digits = 3) => Number(value).toLocaleString('en-US', { maximumFractionDigits: digits })
+function channelText(row) {
+	if (row.complete) return number(row.weight_kg) + ' kg · ' + row.count + ' ' + row.count_unit
+	if (row.known_count > 0) return '已核 ' + number(row.known_weight_kg) + ' kg · ' + row.known_count + ' 段'
+	return '待核'
+}
 </script>
 <style scoped>
 .outflow-chart { margin-top: 12px; }

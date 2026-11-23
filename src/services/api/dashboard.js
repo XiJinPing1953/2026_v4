@@ -24,10 +24,10 @@ export function getOperatingCurrentV1() {
 	})
 }
 
-export function getOperatingTankLossV1(period) {
+export function getOperatingTankLossV1(period, measuredInterval = false) {
 	return callCloud('crm-dashboard', {
 		action: 'summaryV1',
-		data: { section: 'tank_loss', period },
+		data: { section: 'tank_loss', period, outflow_basis: 'boiler_v1', measured_interval: measuredInterval },
 		timeout: 60000
 	})
 }

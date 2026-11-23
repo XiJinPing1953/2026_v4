@@ -6,80 +6,50 @@
   },
   "products": {
     "web": {
-      "version": "2026.11.23-workbench-desktop.1",
+      "version": "2026.11.23-boiler-outflow.1",
       "output": "dist/build/web",
-      "acceptance": "Chrome 正式站大屏左右分栏、简报首屏可见，手机储罐、锅炉和常用入口顺序，抽屉关闭和抄表展开态。",
+      "acceptance": "锅炉晨读按 1.49 m³/kg 计站内自用；核对跨日、缺读、区间出罐合计及同范围估算损耗。",
       "deploymentScope": {
-        "baseCommit": "38286c5e00e5668b038c2f1b5d22b2bfc7186b10",
+        "baseCommit": "a62f047ca7ab85a5d4e2e9bb5f3db90105d6c438",
         "sourceFiles": [
-          "src/components/domain/dashboard/DashboardHome.vue"
+          "src/components/domain/dashboard/OperatingBrief.vue",
+          "src/components/domain/dashboard/OperatingOutflowChart.vue",
+          "src/composables/dashboard/useOperatingBrief.js",
+          "src/services/api/dashboard.js",
+          "src/services/mappers/operatingBrief.js",
+          "uniCloud-alipay/cloudfunctions/crm-dashboard/boilerMeterLocal.js",
+          "uniCloud-alipay/cloudfunctions/crm-dashboard/boilerOutflow.js",
+          "uniCloud-alipay/cloudfunctions/crm-dashboard/tankLoss.js"
         ],
-        "functions": [],
+        "functions": [
+          "crm-dashboard"
+        ],
         "databaseFiles": []
       },
       "integrityScope": "deployment"
     },
     "cloud": {
-      "version": "2026.11.23-bottle-sale.1",
+      "version": "2026.11.23-boiler-outflow.1",
       "output": "release/cloud",
-      "acceptance": "核对单瓶销售依据、来源写入、PDA 即时销售资料与历史索引覆盖。",
+      "acceptance": "锅炉晨读按 1.49 m³/kg 计站内自用；核对跨日、缺读、区间出罐合计及同范围估算损耗。",
       "integrityScope": "deployment",
       "deploymentScope": {
-        "baseCommit": "75c3b4399dfc93450e3e9aa9807285d4e4f51f1e",
+        "baseCommit": "a62f047ca7ab85a5d4e2e9bb5f3db90105d6c438",
         "sourceFiles": [
-          "src/components/domain/pda/PdaNativeSaleView.vue",
-          "src/composables/pda/usePdaNativeSale.js",
-          "src/composables/pda/usePdaSaleForm.js",
-          "src/manifest.json",
-          "uniCloud-alipay/cloudfunctions/common/saleBottleIndex.js",
-          "uniCloud-alipay/cloudfunctions/crm-bottle/aliasRepair.js",
-          "uniCloud-alipay/cloudfunctions/crm-bottle/index.js",
-          "uniCloud-alipay/cloudfunctions/crm-bottle/saleBottleIndexLocal.js",
-          "uniCloud-alipay/cloudfunctions/crm-filling/index.js",
-          "uniCloud-alipay/cloudfunctions/crm-filling/reweighService.js",
-          "uniCloud-alipay/cloudfunctions/crm-filling/saleBottleIndexLocal.js",
-          "uniCloud-alipay/cloudfunctions/crm-sale/buildSaleBottleIndex.js",
-          "uniCloud-alipay/cloudfunctions/crm-sale/index.js",
-          "uniCloud-alipay/cloudfunctions/crm-sale/mobileSaleContext.js",
-          "uniCloud-alipay/cloudfunctions/crm-sale/mobileSaleCreate.js",
-          "uniCloud-alipay/cloudfunctions/crm-sale/saleBottleIndexLocal.js",
-          "uniCloud-alipay/cloudfunctions/crm-sale/saleSourceWrite.js",
-          "uniCloud-alipay/database/crm_sale_bottle_refs.schema.json"
+          "src/components/domain/dashboard/OperatingBrief.vue",
+          "src/components/domain/dashboard/OperatingOutflowChart.vue",
+          "src/composables/dashboard/useOperatingBrief.js",
+          "src/services/api/dashboard.js",
+          "src/services/mappers/operatingBrief.js",
+          "uniCloud-alipay/cloudfunctions/crm-dashboard/boilerMeterLocal.js",
+          "uniCloud-alipay/cloudfunctions/crm-dashboard/boilerOutflow.js",
+          "uniCloud-alipay/cloudfunctions/crm-dashboard/tankLoss.js"
         ],
         "functions": [
-          "crm-sale",
-          "crm-bottle",
-          "crm-filling"
+          "crm-dashboard"
         ],
-        "databaseFiles": [
-          "crm_sale_bottle_refs.schema.json"
-        ],
-        "aclCanonicalRevisions": {
-          "crm-sale": {
-            "registry": {
-              "commit": "e162288e34345b0bf223a46d5c898c303feb16dd",
-              "sha256": "c5414274da0b0eab175341df8e9ecfa3c219e61860df64613aff1599dd7dd641"
-            },
-            "helper": {
-              "commit": "e162288e34345b0bf223a46d5c898c303feb16dd",
-              "sha256": "2b7c980403ffb09218bd751f43999e12e82d8e263e060bfa47c4266a70ce0edb"
-            }
-          },
-          "crm-bottle": {
-            "registry": {
-              "commit": "b334c9da11936983d6b1514da2ee95b786d42f71",
-              "sha256": "01ceeccab063663d13b505fcec00017891af9105f250a1b141daf2c643f050c3"
-            }
-          },
-          "crm-filling": {
-            "registry": {
-              "commit": "1636a3cc6a2c54346c5304c646865e3760852cf0",
-              "sha256": "839ca630591d5646c70c4a1dcc0f9cd9052417c598a8b9e4a7a1d4938aebc2d0"
-            }
-          }
-        }
-      },
-      "publishedSourceCommit": "00301645c2d0049e1eb97f4d2a14d8e1db434d5e"
+        "databaseFiles": []
+      }
     },
     "tank-gateway": {
       "version": "1.0.3",

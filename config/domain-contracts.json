@@ -2,6 +2,10 @@
   "version": 1,
   "copies": [
     {
+      "source": "uniCloud-alipay/cloudfunctions/crm-gas-in/boilerMeter.js",
+      "targets": ["uniCloud-alipay/cloudfunctions/crm-dashboard/boilerMeterLocal.js"]
+    },
+    {
       "source": "uniCloud-alipay/cloudfunctions/common/saleBottleIndex.js",
       "targets": [
         "uniCloud-alipay/cloudfunctions/crm-filling/saleBottleIndexLocal.js",

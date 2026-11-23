@@ -42,6 +42,7 @@ export function useOperatingBrief(options = {}) {
 	const currentLoading = ref(false)
 	const currentError = ref('')
 	const currentStale = ref(false)
+	const measuredInterval = ref(false)
 	const tankLoss = ref(null)
 	const tankLossLoading = ref(false)
 	const tankLossError = ref('')
@@ -103,6 +104,7 @@ export function useOperatingBrief(options = {}) {
 	function selectPeriod(value) {
 		if (!['yesterday', 'today', 'month'].includes(value) || value === period.value) return
 		period.value = value
+		measuredInterval.value = false
 		closeSources()
 		result.value = null
 		error.value = ''
@@ -113,6 +115,12 @@ export function useOperatingBrief(options = {}) {
 		refreshTankLoss()
 		return refresh()
 	}
+	function setMeasuredInterval(value) {
+		measuredInterval.value = value
+		tankLoss.value = null
+		tankLossStale.value = false
+		return refreshTankLoss()
+	}
 	async function refreshTankLoss({ background = false } = {}) {
 		if (!visible || disposed || (background && tankLossLoading.value) || !canReadTankLoss()) return
 		const request = ++tankLossRevision
@@ -120,10 +128,10 @@ export function useOperatingBrief(options = {}) {
 		tankLossLoading.value = true
 		tankLossError.value = ''
 		try {
-			const response = await fetchTankLoss(selected)
+			const response = await fetchTankLoss(selected, measuredInterval.value)
 			if (request !== tankLossRevision || !visible || disposed || !canReadTankLoss()) return
 			if (response?.code !== 0) throw new Error(response?.msg || '估算损耗读取失败')
-			tankLoss.value = mapOperatingTankLoss(response.data, selected)
+			tankLoss.value = mapOperatingTankLoss(response.data, selected, measuredInterval.value)
 			tankLossStale.value = false
 		} catch (err) {
 			if (request !== tankLossRevision || !visible || disposed || !canReadTankLoss()) return
@@ -337,7 +345,7 @@ export function useOperatingBrief(options = {}) {
 		sources, sourceQuery, sourcesLoading, sourcesError, openSources, closeSources, moreSources,
 		period, result, loading, error, stale, refresh, selectPeriod, setVisible, dispose,
 		current, currentLoading, currentError, currentStale, refreshCurrent, refreshAll,
-		tankLoss, tankLossLoading, tankLossError, tankLossStale, refreshTankLoss,
+		tankLoss, tankLossLoading, tankLossError, tankLossStale, refreshTankLoss, measuredInterval, setMeasuredInterval,
 		reportOpen, reportPreset, reportRange, report, reportLoading, reportError, reportStale,
 		reportCanExport, exporting, exportError, toggleReport, selectReportPreset, refreshReport, prepareExport
 	}
