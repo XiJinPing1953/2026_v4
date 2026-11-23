@@ -15,6 +15,7 @@ function database(tables, hooks = {}) {
       if (hooks.read) await hooks.read(name, rows, opts)
       return { data: clone(rows) }
     } })
+    base.command.set = value => ({ $set: value })
     function wrap(name, query) {
       return new Proxy(query, { get(q, key) {
         if (['where','doc','field','orderBy','skip','limit'].includes(key)) return (...args) => wrap(name, q[key](...args))
@@ -37,7 +38,12 @@ function database(tables, hooks = {}) {
             if (journal && hooks.txWrite) await hooks.txWrite(name, patch)
             if (!journal && hooks.write) await hooks.write(name, patch)
             const row = state[name].find(r => r._id === found._id), before = clone(row)
-            Object.assign(row, clone(patch))
+            for (const [field, value] of Object.entries(clone(patch))) {
+              if (value && typeof value === 'object' && field === 'mobile_sale_vehicle_ticket' && row[field] === null && !('$set' in value)) {
+                throw Error('Cannot create a nested field in a null ticket')
+              }
+              row[field] = value && typeof value === 'object' && '$set' in value ? value.$set : value
+            }
             ;(journal || writes).push({ kind:'update', name, id:row._id, before, row:clone(row) })
           }
           return { updated: rows.length }
@@ -714,4 +720,83 @@ test('only a superadmin can advance or reverify bottle sale history coverage', a
   assert.equal(h.tables.crm_sale_bottle_refs?.length || 0, 0)
   assert.equal((await h.invoke(action, {}, 'admin')).data.phase, 'verify')
   assert.equal((await h.invoke(action, {}, 'admin')).data.phase, 'ready')
+})
+
+test('null vehicle reservation after the preceding print can be claimed by the next draft', async () => {
+  const h = harness(), owner = h.tables.crm_users[0]
+  owner.mobile_sale_vehicle_ticket = null
+  const claim = { mode:'claim', ticket:'new-draft-ticket', vehicleId:'vehicle-test', vehicleNo:'TEST' }
+  assert.equal((await h.invoke('setMobileSaleVehicleTicketV1', claim)).code, 0)
+  assert.equal(h.tables.crm_users[0].mobile_sale_vehicle_ticket.id, claim.ticket)
+})
+
+test('original weighed draft can recover a lost reservation and retries save only once', async () => {
+  const h = harness(), input = h.input('retry-after-vehicle-rejection')
+  h.tables.crm_users[0].mobile_sale_vehicle_ticket = null
+  Object.assign(input.payload.base, { vehicleId:'vehicle-test', vehicleTicket:'original-weighing-ticket' })
+  const first = await h.invoke('createMobileV1', input)
+  assert.equal(first.data.source_saved, true, first.msg)
+  assert.equal(h.tables.crm_users[0].mobile_sale_vehicle_ticket.saved, true)
+  assert.equal((await h.invoke('createMobileV1', input)).data.sale_id, first.data.sale_id)
+  await h.invoke('setMobileSaleVehicleTicketV1', { mode:'release', ticket:input.payload.base.vehicleTicket })
+  const replay = await h.invoke('createMobileV1', { ...input, operation_id:'different-operation-after-print' })
+  assert.equal(replay.data.sale_id, first.data.sale_id)
+  assert.equal(h.tables.crm_sale_records.length, 1)
+})
+
+test('lost reservation recovery rejects a wrong car, missing vehicle ID, scheduled move and a competing draft', async () => {
+  for (const scenario of ['car','id','missing-id','pending','occupied']) {
+    const h = harness(), input = h.input()
+    Object.assign(input.payload.base, {vehicleId:'vehicle-test',vehicleTicket:'original-weighing-ticket'})
+    const user = h.tables.crm_users[0]
+    user.mobile_sale_vehicle_ticket = null
+    if (scenario === 'car') input.payload.base.carNo = 'OTHER'
+    if (scenario === 'id') input.payload.base.vehicleId = 'other'
+    if (scenario === 'missing-id') delete input.payload.base.vehicleId
+    if (scenario === 'pending') user.mobile_sale_pending_vehicle = {vehicle_no:'NEXT',vehicle_id:'next',apply_by:Date.now()+60000}
+    if (scenario === 'occupied') user.mobile_sale_vehicle_ticket = { id:'competing-ticket', vehicle_id:'vehicle-test', saved:false }
+    assert.equal((await h.invoke('createMobileV1',input)).data.source_saved,false,scenario)
+    assert.equal(h.tables.crm_sale_records.length,0)
+  }
+})
+
+test('original mixed delivery after another sale survives a rotated operation and keeps both measured rows', async () => {
+  const h = harness()
+  h.tables.crm_bottles.push({_id:'bottle-2',bottle_no:'B2',tare_weight:2,is_active:true,status:'in_station'})
+  const preceding = h.input('preceding-customer-sale')
+  Object.assign(preceding.payload.outRows[0], {bottle_no:'B2',bottle_id:'bottle-2'})
+  preceding.payload.depositRows = []
+  assert.equal((await h.invoke('createMobileV1',preceding)).data.source_saved, true)
+  h.tables.crm_customers[0].default_unit_price = 8.5
+  const input = h.input('second-operation-after-rejection'), body = input.payload
+  Object.assign(body.base, {vehicleId:'vehicle-test',vehicleTicket:'original-mixed-ticket',unitPrice:8.5})
+  Object.assign(body.outRows[0], {gross:64,net:62})
+  body.backRows = [{...body.outRows[0],bottle_id:'bottle-2',bottle_no:'B2',gross:2.5,net:0.5}]
+  h.tables.crm_users[0].mobile_sale_vehicle_ticket = null
+  const res = await h.invoke('createMobileV1', input)
+  assert.equal(res.data.source_saved, true, res.msg)
+  const sale = h.tables.crm_sale_records.find(row => row._id === res.data.sale_id)
+  assert.equal(sale.out_items.length,1)
+  assert.equal(sale.back_items.length,1)
+  assert.equal((sale.out_items[0].net - sale.back_items[0].net) * sale.unit_price,522.75)
+  await h.invoke('setMobileSaleVehicleTicketV1', {mode:'release',ticket:body.base.vehicleTicket})
+  const retry = await h.invoke('createMobileV1',{...input,operation_id:'third-operation-after-print'})
+  assert.equal(retry.data.sale_id, res.data.sale_id)
+  assert.equal(h.tables.crm_sale_records.length,2)
+})
+
+test('reclaiming a printed draft cannot recreate a deleted sale under a fresh operation ID', async () => {
+  const h = harness(), input = h.input('rotated-operation-on-first-save')
+  const ticket = 'stable-ticket-before-rejection'
+  const claim = {mode:'claim',ticket,vehicleId:'vehicle-test',vehicleNo:'TEST'}
+  Object.assign(input.payload.base, {vehicleId:'vehicle-test',vehicleTicket:ticket})
+  const first = await h.invoke('createMobileV1',input)
+  assert.equal(first.data.source_saved, true)
+  await h.invoke('setMobileSaleVehicleTicketV1',{mode:'release',ticket})
+  h.tables.crm_sale_records.length = 0
+  assert.equal((await h.invoke('setMobileSaleVehicleTicketV1',claim)).code,0)
+  const restored = await h.invoke('createMobileV1',{...input,operation_id:'new-operation-on-restored-draft'})
+  assert.equal(restored.data.sale_id,first.data.sale_id)
+  assert.equal(restored.data.source_exists,false)
+  assert.equal(h.tables.crm_sale_records.length,0)
 })

@@ -9,8 +9,8 @@ function changed(message, errorCode = 'MOBILE_SALE_MASTER_CHANGED') {
 
 // Reuse the sale resolver, including delivery/customer pricing inheritance and
 // hidden-customer rules. Only mobile creation requires these frozen defaults.
-function createGuard({ db, resolveCustomerRefs, resolvePricing, isAdmin }) {
-  async function read(database, user, payload) {
+function createGuard({ db, resolveCustomerRefs, resolvePricing, isAdmin, checkTicketReceipt }) {
+  async function read(database, user, payload, operationId) {
     const refs = await resolveCustomerRefs(payload.base.customerId, database)
     if (!refs.ok) changed(refs.msg)
     // Preserve historical archive semantics: only explicit false disables a customer.
@@ -36,18 +36,22 @@ function createGuard({ db, resolveCustomerRefs, resolvePricing, isAdmin }) {
     if (scope && scheduled?.apply_by > 0 && scheduled.apply_by <= Date.now()) changed('换车已生效，本单称重已保留')
     const expired = active?.expires_at > 0 && active.expires_at <= Date.now()
     const reserved = active && ((!active.saved && !expired) || scheduled)
-    if (scope && (reserved || payload.base.vehicleTicket) && (active?.saved || !active || active.id !== payload.base.vehicleTicket || active.vehicle_id !== currentUser.mobile_sale_defaults?.vehicle_id)) {
+    const ticket = payload.base.vehicleTicket
+    const recover = Boolean(scope && ticket && !active && !scheduled && payload.base.vehicleId === text(currentUser.mobile_sale_defaults?.vehicle_id))
+    if (!recover && scope && (reserved || ticket) && (active?.saved || !active || active.id !== ticket || active.vehicle_id !== currentUser.mobile_sale_defaults?.vehicle_id)) {
       changed('本车销售草稿与当前绑定不一致，请联系办公室')
     }
-    return { refs, currentUser, signature: JSON.stringify({
+    // A resumed client may have already reclaimed this ticket with a new operation ID.
+    if (scope && ticket && (recover || ticket !== operationId)) await checkTicketReceipt(database, user, payload)
+    return { refs, currentUser, scope, signature: JSON.stringify({
       customers: refs.chain.map(row => [text(row._id), text(row.settlement_customer_id), row.is_active !== false]),
       pricing, vehicle: scope, vehicleId: scope ? text(currentUser.mobile_sale_defaults?.vehicle_id) : '',
-      authorization: authorization(currentUser)
+      authorization: authorization(currentUser), recover
     }) }
   }
-  async function capture(user, payload) { return (await read(db, user, payload)).signature }
-  async function lock(tx, user, payload, signature, doc) {
-    const current = await read(tx, user, payload)
+  async function capture(user, payload, operationId) { return (await read(db, user, payload, operationId)).signature }
+  async function lock(tx, user, payload, signature, doc, operationId) {
+    const current = await read(tx, user, payload, operationId)
     if (current.signature !== signature || text(doc.customer_id) !== text(current.refs.billingCustomer._id)
       || text(doc.delivery_customer_id || doc.customer_id) !== text(current.refs.deliveryCustomer._id)) {
       changed('客户归属或账号资料在保存期间发生变化，请重新核对')
@@ -58,9 +62,12 @@ function createGuard({ db, resolveCustomerRefs, resolvePricing, isAdmin }) {
     for (const [table, rows] of [['crm_customers', current.refs.chain], ['crm_users', [current.currentUser]]]) {
       for (const row of [...rows].sort((a, b) => String(a._id).localeCompare(String(b._id)))) {
         const patch = { updated_at: Math.max(Date.now(), Number(row.updated_at || 0) + 1) }
-        if (table === 'crm_users' && payload.base.vehicleTicket && row.mobile_sale_vehicle_ticket) {
+        if (table === 'crm_users' && payload.base.vehicleTicket && current.scope) {
           const savedAt = Date.now()
-          patch.mobile_sale_vehicle_ticket = { ...row.mobile_sale_vehicle_ticket, saved: true, saved_at: savedAt }
+          patch.mobile_sale_vehicle_ticket = db.command.set({
+            ...row.mobile_sale_vehicle_ticket, id: payload.base.vehicleTicket,
+            vehicle_id: row.mobile_sale_defaults.vehicle_id, saved: true, saved_at: savedAt
+          })
           if (row.mobile_sale_pending_vehicle) patch.mobile_sale_pending_vehicle = {
             ...row.mobile_sale_pending_vehicle, apply_by: Math.min(row.mobile_sale_pending_vehicle.apply_by || Infinity, savedAt + 90000)
           }

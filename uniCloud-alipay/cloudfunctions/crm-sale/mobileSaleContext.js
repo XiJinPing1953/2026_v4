@@ -94,10 +94,10 @@ function createMobileSaleContext({ db, resolveCustomerRefs, resolvePricing, hasP
           patch = transfer(defaults, pending)
         } else {
           if (!defaults.vehicle_id || defaults.vehicle_id !== data.vehicleId || defaults.vehicle_no !== data.vehicleNo) throw Error('车辆绑定已更新，请等车辆资料同步后再扫码')
-          if (active?.id !== ticket) patch = { mobile_sale_vehicle_ticket: { id: ticket, vehicle_id: defaults.vehicle_id, saved: false, expires_at: Date.now() + 12 * 60 * 60 * 1000 } }
+          if (active?.id !== ticket) patch = { mobile_sale_vehicle_ticket: db.command.set({ id: ticket, vehicle_id: defaults.vehicle_id, saved: false, expires_at: Date.now() + 12 * 60 * 60 * 1000 }) }
         }
       }
-      if (patch) await ref.update(patch)
+      if (patch && Number((await ref.update(patch)).updated) !== 1) throw Error('车辆资料正在更新，请稍后重试')
       await tx.commit()
       if (data.mode === 'claim' && patch?.mobile_sale_defaults) return { code: 409, msg: '新车绑定已生效，请重新扫码' }
       return { code: 0 }

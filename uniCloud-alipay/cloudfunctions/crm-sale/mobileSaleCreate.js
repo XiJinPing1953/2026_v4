@@ -116,7 +116,22 @@ function processingGuard(doc, now = Date.now()) {
     data: { sale_id: doc._id, source_saved: true, processing_state: 'processing', retry_after_seconds: Math.ceil(remaining / 1000) } }
 }
 function createService({ db, createSale, verifyFillingLabel, resolveCustomerRefs, resolvePricing, isAdmin }) {
-  const masters = createGuard({ db, resolveCustomerRefs, resolvePricing, isAdmin })
+  const masters = createGuard({ db, resolveCustomerRefs, resolvePricing, isAdmin, checkTicketReceipt })
+  // A released draft may still be open on an older PDA. Receipts survive source
+  // deletion. Legacy saves with a rotated operation ID used a different sale ID,
+  // but their digest includes the original vehicle ticket and both weighed rows.
+  async function checkTicketReceipt(database, user, payload) {
+    const operations = database.collection(OPERATIONS)
+    const owner = text(user._id)
+    const stableId = keyFor(user, payload.base.vehicleTicket)
+    const fingerprint = digest(payload)
+    const prior = first(await operations.where({ created_by: owner, sale_id: stableId }).limit(1).get())
+      || first(await operations.where({ created_by: owner, payload_digest: fingerprint }).limit(1).get())
+    if (prior?.sale_id) {
+      if (prior.payload_digest !== fingerprint) fail('这份草稿已有销售记录，请在本车记录中查看', 409, 'MOBILE_SALE_TICKET_SAVED')
+      throw Object.assign(new Error('Existing vehicle draft'), { mobileResult: await existingResult(prior, user) })
+    }
+  }
   const one = async (table, id) => first(await db.collection(table).where({ _id: id }).limit(1).get())
   async function writeState(operation, state, warnings, extra = {}) {
     let tx
@@ -320,7 +335,7 @@ function createService({ db, createSale, verifyFillingLabel, resolveCustomerRefs
         }
       }
       await assertBottles(payload)
-      const masterSignature = await masters.capture(user, payload)
+      const masterSignature = await masters.capture(user, payload, id)
       const labelChecks = []
       for (const row of payload.outRows.filter(row => row.weight_source === 'filling_reweigh')) {
         if (!verifyFillingLabel) fail('充装标签核对服务不可用',503,'FILLING_LABEL_INVALID')
@@ -332,13 +347,14 @@ function createService({ db, createSale, verifyFillingLabel, resolveCustomerRefs
         if (typeof db.startTransaction !== 'function') fail('当前数据库不支持事务，销售尚未保存', 503, 'MOBILE_SALE_TRANSACTION_UNAVAILABLE')
         const now = Date.now(), tx = await db.startTransaction()
         
+        const saleId = payload.base.vehicleTicket ? keyFor(user, payload.base.vehicleTicket) : key
         const effectToken = newToken()
-        operation = { _id: key, operation_id: id, payload_digest: fingerprint, sale_id: key, created_by: text(user._id),
+        operation = { _id: key, operation_id: id, payload_digest: fingerprint, sale_id: saleId, created_by: text(user._id),
           processing_state: 'processing', warnings: [], created_at: now, updated_at: now,
           side_effect_token_hash: tokenHash(effectToken), side_effect_claims: [] }
-        Object.assign(doc, { _id: key, mobile_create_operation_key: key, mobile_create_state: 'processing' })
+        Object.assign(doc, { _id: saleId, mobile_create_operation_key: key, mobile_create_state: 'processing' })
         try {
-          await masters.lock(tx, user, payload, masterSignature, doc)
+          await masters.lock(tx, user, payload, masterSignature, doc, id)
           await assertBottles(payload, tx)
           await guardSaleSource(tx, db.command, null, doc)
           for (const proof of labelChecks) {
@@ -351,11 +367,11 @@ function createService({ db, createSale, verifyFillingLabel, resolveCustomerRefs
           if (labelChecks.length) doc.mobile_filling_label_sources = labelChecks.map(proof => ({ filling_time:proof.filling_time, filling_id:proof.filling_id, operation_id:proof.operation_id, source_version:proof.source_version, label_token:proof.label_token, bottle_no:proof.bottle_no, tare_weight:proof.tare_weight, gross_weight:proof.gross_weight, net_weight:proof.net_weight }))
           await tx.collection(OPERATIONS).add(operation)
           await tx.collection(SALES).add(doc)
-          await updateSaleRefs(tx, key, null, doc)
+          await updateSaleRefs(tx, saleId, null, doc)
           await tx.commit()
           saved = true
           capability = { operation_key: key, token: effectToken }
-          return { id: key }
+          return { id: saleId }
         } catch (error) {
           try { await tx.rollback() } catch (_) { /* committed or unreachable */ }
           // Even a rolled-back loser can race a winner not visible to this read yet.
