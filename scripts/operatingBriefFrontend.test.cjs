@@ -892,3 +892,19 @@ test('home shows registered subtotal and loads the whole measured interval separ
 	assert.match(monthly, /已核出罐小计/); assert.match(monthly, /已核 87.919 kg/)
 	assert.equal(h.state.tankLoss.value.estimated_loss_kg, null)
 })
+
+test('production dashboard client retries an old cloud response once and never renders a filling-only balance as boiler-inclusive', async () => {
+	const old = { code: 0, data: { section: 'tank_loss' } }
+	const current = { code: 0, data: { section: 'tank_loss', outflow_basis: 'boiler_v1' } }
+	const ctx = vm.createContext({ callCloud: async () => replies.shift() })
+	let replies = [old, current]
+	vm.runInContext(strip('src/services/api/dashboard.js') + '\nthis.getTank = getOperatingTankLossV1', ctx)
+	assert.equal(await ctx.getTank('yesterday', true), current)
+	assert.equal(replies.length, 0)
+	replies = [old, old]
+	await assert.rejects(ctx.getTank('month'), /版本正在更新/)
+	const forbidden = { code: 403 }
+	replies = [forbidden, old]
+	assert.equal(await ctx.getTank('yesterday'), forbidden)
+	assert.equal(replies.length, 1)
+})

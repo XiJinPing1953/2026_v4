@@ -6,24 +6,16 @@
   },
   "products": {
     "web": {
-      "version": "2026.11.23-boiler-outflow.1",
+      "version": "2026.11.23-boiler-outflow.2",
       "output": "dist/build/web",
       "acceptance": "锅炉晨读按 1.49 m³/kg 计站内自用；核对跨日、缺读、区间出罐合计及同范围估算损耗。",
       "deploymentScope": {
-        "baseCommit": "a62f047ca7ab85a5d4e2e9bb5f3db90105d6c438",
+        "baseCommit": "f68346661edb8cbe1f99afa9a273038fd05fd84b",
         "sourceFiles": [
-          "src/components/domain/dashboard/OperatingBrief.vue",
-          "src/components/domain/dashboard/OperatingOutflowChart.vue",
           "src/composables/dashboard/useOperatingBrief.js",
-          "src/services/api/dashboard.js",
-          "src/services/mappers/operatingBrief.js",
-          "uniCloud-alipay/cloudfunctions/crm-dashboard/boilerMeterLocal.js",
-          "uniCloud-alipay/cloudfunctions/crm-dashboard/boilerOutflow.js",
-          "uniCloud-alipay/cloudfunctions/crm-dashboard/tankLoss.js"
+          "src/services/api/dashboard.js"
         ],
-        "functions": [
-          "crm-dashboard"
-        ],
+        "functions": [],
         "databaseFiles": []
       },
       "integrityScope": "deployment"
