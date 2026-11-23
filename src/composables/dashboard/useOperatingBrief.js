@@ -132,6 +132,7 @@ export function useOperatingBrief(options = {}) {
 			if (request !== tankLossRevision || !visible || disposed || !canReadTankLoss()) return
 			if (response?.code !== 0) throw new Error(response?.msg || '估算损耗读取失败')
 			tankLoss.value = mapOperatingTankLoss(response.data, selected, measuredInterval.value)
+			if (measuredInterval.value && response.data.measured_interval === false) measuredInterval.value = false
 			tankLossStale.value = false
 		} catch (err) {
 			if (request !== tankLossRevision || !visible || disposed || !canReadTankLoss()) return
