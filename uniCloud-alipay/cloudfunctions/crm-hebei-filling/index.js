@@ -1,6 +1,6 @@
 'use strict'
 const {createTransport}=require('./protocol')
-const {createService}=require('./worker')
+const {createService,createBridgeSettings}=require('./worker')
 const {day}=require('./plan')
 const {hasPagePermission}=require('./pageAclLocal')
 const crypto=require('crypto')
@@ -42,17 +42,22 @@ exports.main=async(event={},context={})=>{
    if(!admin)return {code:403,msg:'需要管理员权限'}
    return {code:0,data:await configureRuntime(data.runtime,user)}
   }
+  if(action==='getDailyTemperatureV1'||action==='setDailyTemperatureV1'){
+   const permission=action==='setDailyTemperatureV1'?'create':'view'
+   // Installed 1.0.92 clients still enter the same daily value on the post-fill page.
+   if(!hasPagePermission(user,'/pages/pda/return-reweigh',permission)&&!hasPagePermission(user,'/pages/pda/reweigh',permission))return {code:403,msg:'没有每日参考温度权限'}
+   const settings=createBridgeSettings({db})
+   if(action==='setDailyTemperatureV1')return {code:0,data:await settings.setTemperature(data,user)}
+   const date=day(Date.now())
+   const [config,temperature]=await Promise.all([settings.getConfig(),settings.temperature(date)])
+   return {code:0,data:{date,mode:config.mode,temperature}}
+  }
   const runtime=await runtimeConfig(),service=makeService(runtime)
-  if(['getDailyTemperatureV1','setDailyTemperatureV1','getFillingStatusV1'].includes(action)){
-   if(!hasPagePermission(user,'/pages/pda/reweigh',action==='setDailyTemperatureV1'?'create':'view'))return {code:403,msg:'没有罐装复秤权限'}
-   if(action==='setDailyTemperatureV1')return {code:0,data:await service.setTemperature(data,user)}
-   if(action==='getFillingStatusV1'){
+  if(action==='getFillingStatusV1'){
+    if(!hasPagePermission(user,'/pages/pda/reweigh','view'))return {code:403,msg:'没有罐装复秤权限'}
     if(typeof data.filling_id!=='string'||!data.filling_id||data.filling_id.length>160)return {code:400,msg:'缺少灌装记录编号'}
     const status=await service.status({filling_id:data.filling_id})
     return {code:0,data:{...(status.jobs[0]||{state:'outside_scope'}),automatic_submission:false}}
-   }
-   const config=await service.getConfig()
-   return {code:0,data:{date:day(Date.now()),mode:config.mode,temperature:await service.temperature()}}
   }
   if(!admin)return {code:403,msg:'需要管理员权限'}
   if(action==='capabilitiesV1')return {code:0,data:{version:1,mappings:runtime.index.records.length,temperature_mode:'manual_daily',automatic_submission:false,return_scan_automatic_submission:true,automatic_retry_after_attempt:false,config:await service.getConfig()}}

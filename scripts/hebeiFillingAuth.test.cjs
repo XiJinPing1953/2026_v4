@@ -3,6 +3,28 @@ const {makeDatabase}=require('./lib/fillingHarness.cjs')
 function setup(httpRequest){const db=makeDatabase();let calls=0;const file=path.resolve('uniCloud-alipay/cloudfunctions/crm-hebei-filling/index.js'),exports={};vm.runInNewContext(fs.readFileSync(file,'utf8'),{exports,require:createRequire(file),Date,console,uniCloud:{database:()=>db,httpclient:{request:async(...args)=>{calls++;if(httpRequest)return httpRequest(...args);throw Error('unexpected request')}}}});return {db,main:exports.main,calls:()=>calls}}
 test('untrusted event cannot pretend to be a platform timer',async()=>{const h=setup();assert.equal((await h.main({SOURCE:'timing',source:'timing',action:'runV1'},{})).code,401);assert.equal(h.calls(),0)})
 
+test('return scales share one daily temperature; return-only access does not grant filling history access', async () => {
+ const h=setup()
+ const page='/pages/pda/return-reweigh'
+ for (const role of ['hanging','floor','viewer']) {
+  h.db.data('crm_users').set(role,{_id:role,token:role,role:'user',page_permissions:{[page]:{view:true,create:role!=='viewer'}}})
+ }
+ const call=(token,action,data={})=>h.main({token,action,data})
+ const get=token=>call(token,'getDailyTemperatureV1')
+ const first=await get('floor')
+ assert.equal(first.code,0)
+ const date=first.data.date
+ assert.equal(first.data.temperature,null)
+ const set=(who,v)=>call(who,'setDailyTemperatureV1',{date,temperature_c:v})
+ assert.equal((await set('viewer',5)).code,403)
+ const results=await Promise.all([set('hanging',0),set('floor',0)])
+ assert.deepEqual(results.map(r=>r.code),[0,0])
+ assert.equal((await set('floor',9)).code,409)
+ for(const who of ['hanging','floor','viewer'])assert.equal((await get(who)).data.temperature.temperature_c,0)
+ assert.equal(h.db.data('crm_hebei_bridge_state').size,1)
+ assert.equal((await call('floor','getFillingStatusV1',{filling_id:'old'})).code,403)
+})
+
 test('return scan binds the CRM archive and verified index to a live read-only Hebei response', async () => {
  const calls = [], tag = '02546000371'
  const mapping = {crm_id:'b371',bottle_no:'371',tag,product_no:'P371',regulator_inner_no:'H371'}

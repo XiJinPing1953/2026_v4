@@ -1,4 +1,12 @@
 const test=require('node:test'),assert=require('node:assert/strict'),fs=require('fs'),vm=require('vm')
+test('only the two return weighing modes show daily temperature',()=>{
+ const view=fs.readFileSync('src/components/domain/pda/PdaReweighView.vue','utf8')
+ assert.match(view,/<PdaDailyTemperature v-if="isReturn"/)
+ for(const page of ['return-reweigh','floor-return-reweigh']){
+  const source=fs.readFileSync('src/pages/pda/'+page+'.vue','utf8')
+  assert.match(source,/<PdaReweighView[^>]*mode="return"/)
+ }
+})
 function component(file,api){
  const code=fs.readFileSync('src/components/domain/pda/'+file,'utf8').split('<script setup>')[1].split('</script>')[0].replace(/^import .*\n/gm,'')
  const watches=[],unmount=[],timers=[];let owner='u1'

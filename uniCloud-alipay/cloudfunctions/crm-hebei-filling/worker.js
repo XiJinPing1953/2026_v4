@@ -9,22 +9,27 @@ const canonical=v=>Array.isArray(v)?v.map(canonical):v&&typeof v==='object'?Obje
 const hash=v=>crypto.createHash('sha256').update(JSON.stringify(canonical(v))).digest('hex')
 const sourceHash=r=>hash(r?{_id:r._id,operation_id:r.operation_id,source_version:r.source_version,updated_at:r.updated_at,bottle_no:r.bottle_no,date:r.date,created_at:r.created_at,status:r.status,entry_source:r.entry_source,fill_weight:r.fill_weight,reweigh:r.reweigh}:null)
 const unverifiedStates=['attempting','unknown','accepted_pending_verify']
-function createService({db,transport,index,now=()=>Date.now()}) {
- const states=db.collection(STATES),jobs=db.collection(JOBS),fillings=db.collection('crm_fillings'),cmd=db.command
+function createBridgeSettings({db,now=()=>Date.now()}) {
+ const states=db.collection(STATES)
  async function getConfig(){
   const config=first(await states.doc('config').get())
   return {...config,mode:config?.mode==='preview'?'preview':'disabled'}
  }
- async function temperature(){return first(await states.doc('temperature_'+day(now())).get())}
+ async function temperature(date=day(now())){return first(await states.doc('temperature_'+date).get())}
  async function setTemperature(data,user) {
   const time=now(),date=day(time)
   if(data.date!==date)throw new Error('日期已变化，请刷新后填写当天温度')
   const v=data.temperature_c
   if(v===null||v===undefined||typeof v==='boolean'||String(v).trim()===''||!Number.isFinite(Number(v))||Number(v)<-60||Number(v)>60)throw new Error('请填写-60至60℃的有效温度')
   const value={_id:'temperature_'+date,site_id:'XTNY-001',reference_date:date,temperature_c:Number(v),unit:'°C',source:'人工查看天气后录入',observed_at:time,fetched_at:time,entered_by:user._id,entered_by_name:user.nickname||user.username||''}
-  try{await states.add(value)}catch(e){const existing=await temperature();if(!existing)throw e;if(existing.temperature_c!==value.temperature_c)throw new Error('当天温度已由其他人员填写，请刷新查看；已提交记录不自动改写');return existing}
+  try{await states.add(value)}catch(e){const existing=await temperature(date);if(!existing)throw e;if(existing.temperature_c!==value.temperature_c)throw new Error('当天温度已由其他人员填写，请刷新查看；已提交记录不自动改写');return existing}
   return value
  }
+ return {getConfig,temperature,setTemperature}
+}
+function createService({db,transport,index,now=()=>Date.now()}) {
+ const states=db.collection(STATES),jobs=db.collection(JOBS),fillings=db.collection('crm_fillings'),cmd=db.command
+ const {getConfig,temperature,setTemperature}=createBridgeSettings({db,now})
  async function setMode(mode,user) {
   if(!['disabled','preview'].includes(mode))throw new Error('模式无效')
   const c=await getConfig()
@@ -126,4 +131,4 @@ function createService({db,transport,index,now=()=>Date.now()}) {
  const returnWorker=createReturnWorker({db,transport,resolveReturnTarget,now})
  return {getConfig,setMode,temperature,setTemperature,health,lookupReturnBottle,verifyOutstanding,status,...returnWorker}
 }
-module.exports={createService,sourceHash,STATES,JOBS}
+module.exports={createService,createBridgeSettings,sourceHash,STATES,JOBS}

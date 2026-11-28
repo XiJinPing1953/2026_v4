@@ -9,8 +9,12 @@ export const FLOOR_SCALE_NAME_PREFIX = 'WEIGHT_'
 const HEADER = 0xaa
 const FRAME_SIZES = [19, 23]
 
+const HEX_BYTES = Array.from({ length: 256 }, (_, byte) => byte.toString(16).padStart(2, '0').toUpperCase())
+
 function hex(bytes) {
-	return Array.from(bytes, byte => byte.toString(16).padStart(2, '0')).join('').toUpperCase()
+	let result = ''
+	for (const byte of bytes) result += HEX_BYTES[byte]
+	return result
 }
 
 function readBytes(input) {
@@ -42,14 +46,15 @@ export function createFloorScaleFrameDecoder() {
 					buffer.shift()
 					continue
 				}
+				const rawHex = hex(candidate)
 				frames.push({
-					rawHex: hex(candidate),
+					rawHex,
 					moduleId: candidate[7],
-					adcHex: hex(candidate.slice(8, 12)),
-					weightHex: hex(candidate.slice(12, size - 3)),
+					adcHex: rawHex.slice(8 * 2, 12 * 2),
+					weightHex: rawHex.slice(12 * 2, (size - 3) * 2),
 					format: size === 19 ? 'legacy-grams' : 'milligrams',
 					status: candidate[size - 3],
-					timestampHex: hex(candidate.slice(size - 2)),
+					timestampHex: rawHex.slice(-4),
 					verifiedForCapture: false
 				})
 				buffer.splice(0, size)

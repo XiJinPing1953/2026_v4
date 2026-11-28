@@ -33,7 +33,7 @@
 				<text>{{ printer.status.value }}</text>
 				<AppButton kind="outline" size="sm" :disabled="printer.connecting.value || printer.busy.value" @click="printer.connect">{{ printer.connected.value ? '重连' : '连接' }}</AppButton>
 			</view>
-			<PdaDailyTemperature v-if="!isReturn" :active="form.active.value" :disabled="busy || !canCreate" />
+			<PdaDailyTemperature v-if="isReturn" :active="form.active.value" :disabled="busy || !canCreate" />
 			</view>
 			<view class="work-card">
 			<PdaFloorScale v-if="isFloor" :snapshot="snapshot" :busy="busy" :active="form.active.value" @connect="connect" @disconnect="disconnect" />

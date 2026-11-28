@@ -10,6 +10,20 @@ function frame(weight = [0, 0, 0, 0, 0, 0, 0, 1]) {
 	bytes[4] = bytes.reduce((v, b) => v ^ b, 0)
 	return bytes
 }
+test('split notifications preserve the wire hex and field boundaries for both frame formats', () => {
+ const decoder=createFloorScaleFrameDecoder()
+ const hex=bytes=>Buffer.from(bytes).toString('hex').toUpperCase()
+ for(const size of [19,23]) for(let seed=0;seed<256;seed++){
+  const bytes=Array.from({length:size},(_,i)=>(seed+i*13)&255)
+  bytes.splice(0,7,0xaa,3,1,size,0,size-7,size===19?6:0x22)
+  bytes[4]=bytes.reduce((a,b)=>a^b,0)
+  const cut=1+seed%(size-1)
+  assert.deepEqual(decoder.push(bytes.slice(0,cut)),[])
+  const [f]=decoder.push(bytes.slice(cut))
+  assert.deepEqual([f.rawHex,f.adcHex,f.weightHex,f.timestampHex],
+   [hex(bytes),hex(bytes.slice(8,12)),hex(bytes.slice(12,-3)),hex(bytes.slice(-2))])
+ }
+})
 test('reassembles a split 23-byte frame without treating unverified data as a weight', () => {
 	const d = createFloorScaleFrameDecoder(), f = frame()
 	assert.deepEqual(d.push(f.slice(0, 17)), [])
