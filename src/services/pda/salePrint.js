@@ -41,6 +41,7 @@ export function salePrintPages(sale) {
   function page(section) {
     current = { section, commands: [], rows: [], id: sale._id }; pages.push(current); y = TOP
     for (const line of customer) { put(LEFT, line); y += LINE }
+    if (sale.pda_append_revision > 0) { put(LEFT, '补录后整单 · 第' + sale.pda_append_revision + '次修订'); y += LINE }
   }
   function lines(value, section = current.section) {
     for (const line of wrap(value)) {
@@ -60,6 +61,7 @@ export function salePrintPages(sale) {
   }
 
   page('销售单')
+  lines('单号: ' + sale._id)
   lines('日期:' + text(sale.date) + '  车:' + (text(sale.car_no) || '未记录'))
   lines('配送员: ' + (text(sale.delivery_man) || '未记录'))
   for (const [direction, items, total] of [['出瓶', outs, outNet], ['回瓶', backs, backNet]]) {

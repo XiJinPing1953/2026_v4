@@ -380,6 +380,13 @@ export async function createMobileSale(operationId, payload, current = () => tru
 	}
 }
 
+export function submitMobileAppend(operationId, payload, isResponseCurrent) {
+	return callCloud('crm-sale', { action: 'appendMobileV1', data: { operation_id: operationId, ...payload }, timeout: 120000, isResponseCurrent })
+}
+export function getMobileAppendResult(operationId, isResponseCurrent) {
+	return callCloud('crm-sale', { action: 'getMobileAppendResultV1', data: { operation_id: operationId }, isResponseCurrent })
+}
+
 export function closeMissingMobileSale(operationId, isResponseCurrent) {
 	return callCloud('crm-sale', { action: 'closeMissingMobileV1', data: { operation_id: operationId }, isResponseCurrent })
 }

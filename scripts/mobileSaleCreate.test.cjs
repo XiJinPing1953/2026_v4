@@ -558,3 +558,72 @@ test('camelCase filling source cannot bypass return direction or missing token v
   assert.notEqual(response.code,0);assert.equal(h.tables.crm_sale_records.length,0);assert.equal(h.tables[M.OPERATIONS].length,0)
  }
 })
+
+test('PDA appends to the original sale, charges one extra bottle, deducts 10 kg returned, and replays one receipt', async () => {
+  const day = new Date(Date.now() + 8 * 3600000).toISOString().slice(0,10)
+  const authorizedSteps = new Set()
+  const h = harness({ cloud: async request => {
+    const { mobile_sale_capability: capability, action, data } = request.data
+    if (capability?.append_key) {
+      const user = h.tables.crm_users.find(row => row._id === 'operator-1')
+      const access = { db:h.db, user, hasPagePermission, cloudFunction:request.name, action, data, capability }
+      assert.equal((await Effects.authorizeMobileSaleEffect(access)).ok, true, action)
+      assert.equal((await Effects.authorizeMobileSaleEffect({ ...access, capability:{ ...capability, lease:'0'.repeat(32) } })).code,403)
+      assert.equal((await Effects.authorizeMobileSaleEffect({ ...access, data:{ ...data, customer_id:'unrelated' } })).code,403)
+      authorizedSteps.add(action)
+    }
+    return { result: { code:0, data:{ job_id:'test-job', done:true, status:'completed', completion:'complete', applied_amount:0 } } }
+  } })
+  const input = h.input()
+  Object.assign(input.payload.base, {date:day, vehicleId:'vehicle-test'})
+  Object.assign(input.payload.outRows[0], {weight_source:'ble_scale', gross:62,net:60})
+  const row = (id,net) => ({bottle_no:'B'+id,bottle_id:'bottle-'+id,gross:net+2,tare:2,net,
+    weight_source:'ble_scale',weight_sampled_at:Date.now(),scale_session_id:'scale-'+id,scale_stable_seq:1})
+  const extra = row(2,20), returned = row(3,10)
+  h.tables.crm_bottles.push({_id:'bottle-2',bottle_no:'B2',tare_weight:2,is_active:true,status:'in_station'},
+    {_id:'bottle-3',bottle_no:'B3',tare_weight:2,is_active:true,status:'at_customer',current_customer_id:'customer-1'})
+  h.tables.crm_sale_records.push({...input.payload.base,_id:'prior-delivery',customer_id:'customer-1',delivery_customer_id:'customer-1',
+    date:'2026-10-01',created_at:1,out_items:[returned],back_items:[],deposit_rows:[returned],biz_mode:'bottle',price_unit:'kg',settlement_mode:'sale'})
+  input.payload.depositRows.push({bottle_no:'B3',bottle_id:'bottle-3'})
+  const created = await h.invoke('createMobileV1',input)
+  assert.equal(created.code,0,JSON.stringify(created))
+  const id = created.data.sale_id
+  const detail = async () => (await h.invoke('getPdaV1',{id})).data
+  const original = await detail()
+  const beforeMoves = h.tables.crm_bottle_movements.filter(r=>r.source_id===id).map(r=>({...r}))
+  const first = {sale_id:id,base_version:original.append_info.version,operation_id:'append-extra-0001',outRows:[extra],backRows:[]}
+  const submit = data => h.invoke('appendMobileV1',data)
+  h.tables.crm_users[0].mobile_sale_vehicle_ticket = { id:first.operation_id, vehicle_id:'vehicle-test', saved:false }
+  const [a, duplicate] = await Promise.all([submit(first),submit(first)])
+  assert.equal(duplicate.code,0,JSON.stringify(duplicate))
+  assert.equal(duplicate.data.sale_id,id)
+  assert.equal(a.code,0,JSON.stringify(a)); assert.equal(a.data.sale_id,id)
+  assert.equal(a.data.processing_state,'complete',JSON.stringify(h.tables.crm_web_sale_operations[0].last_error))
+  assert.equal(h.tables.crm_users[0].mobile_sale_vehicle_ticket.saved,true)
+  assert.equal((await submit(first)).data.sale_id,id)
+  assert.equal((await h.invoke('getMobileAppendResultV1',{operation_id:first.operation_id})).data.sale_id,id)
+  const second = {sale_id:id,base_version:(await detail()).append_info.version,operation_id:'append-return-0001',outRows:[],backRows:[returned]}
+  assert.equal((await submit({...second, base_version:first.base_version})).code,409)
+  assert.equal((await h.invoke('appendMobileV1',second,'other')).code,403)
+  const b = await submit(second); assert.equal(b.code,0,JSON.stringify(b))
+  assert.equal(b.data.processing_state,'complete',JSON.stringify(h.tables.crm_web_sale_operations[1].last_error))
+  const end = await detail()
+  assert.deepEqual([...authorizedSteps].sort(),['autoApplyPrepayToSaleV1','syncStartLossJobV1','touchV2'])
+  assert.equal(end.pda_append_revision,2)
+  assert.equal(end.should_receive,350)
+  assert.deepEqual([...end.deposit_rows].map(r=>r.bottle_no).sort(),['B1','B2'])
+  assert.equal(h.tables.crm_sale_records.length,2)
+  assert.equal(h.tables.crm_web_sale_operations.length,2)
+  const moves = h.tables.crm_bottle_movements.filter(r=>r.source_id===id)
+  assert.equal(moves.length,3)
+  assert.deepEqual(moves.find(r=>r.bottle_no==='B1'),beforeMoves[0])
+  assert.equal((await submit({...second, operation_id:'append-dupe-0001',base_version:end.append_info.version})).code,409)
+  assert.equal((await h.invoke('getMobileAppendResultV1',{operation_id:first.operation_id},'other')).code,404)
+  assert.equal((await submit({...first,backRows:[returned]})).data.source_saved,null)
+  h.tables.crm_customer_allocations=[{_id:'settled',target_id:id,status:'posted'}]
+  h.tables.crm_bottles.push({_id:'bottle-4',bottle_no:'B4',tare_weight:2,is_active:true})
+  const blocked = await submit({...first, operation_id:'append-paid-0001', base_version:end.append_info.version, outRows:[row(4,1)]})
+  assert.equal(blocked.code,409,JSON.stringify(blocked))
+  assert.match(blocked.msg,/收款|冲抵/)
+  assert.equal((await detail()).pda_append_revision,2)
+})

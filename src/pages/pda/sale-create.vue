@@ -27,9 +27,13 @@ const viewRef = ref(null)
 let activateTimer = null
 let activationVersion = 0
 let pageVisible = false
+let appendSaleId = ''
 
 onLoad((options) => {
-	if (isNative) uni.setNavigationBarTitle({ title: '称重销售' })
+	if (isNative) {
+		appendSaleId = String(options?.append_sale_id || '')
+		uni.setNavigationBarTitle({ title: appendSaleId ? '销售补录' : '称重销售' })
+	}
 	initialCustomerId.value = String(options?.customer_id || '')
 	initialCustomerName.value = String(options?.customer_name || '')
 	initialOutBottleNo.value = String(options?.out_bottle_no || '')
@@ -45,6 +49,11 @@ function activateSession() {
 			activateTimer = null
 			if (!pageVisible || version !== activationVersion) return
 			await viewRef.value?.activateBarcodeSession?.()
+			if (appendSaleId && pageVisible && version === activationVersion) {
+				const id = appendSaleId
+				appendSaleId = ''
+				await viewRef.value?.startAppend?.(id)
+			}
 		}, 180)
 	})
 }

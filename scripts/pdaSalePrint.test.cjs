@@ -340,3 +340,15 @@ test('sale printer resumes the selected device across visits without printing an
  h.p.close(); h.setUser(null); h.setUser({_id:'u'}); await h.p.resume()
  assert.equal(h.opens, 2)
 })
+
+test('amended customer and office copies include the same whole-sale revision and full weights',()=>{
+ const base={...sale,out_items:[{bottle_no:'A',net:60,tare:100,gross:160}],back_items:[{bottle_no:'B',net:10,tare:100,gross:110}],
+  total_net_weight:50,should_receive:250,pda_append_revision:2}
+ const pages=salePrintPages(base)
+ for(const copy of ['留底联','客户联']){
+  const h=receiptPrinterHarness()
+  for(const page of pages)writeSalePage(h.android,page,h.address,copy)
+  const commands=h.operations.filter(x=>x[0]==='addText').map(x=>x[1]).join(' ')
+  for(const value of ['单号: ' + base._id,'补录后整单','第2次修订','250.00','A','B',copy])assert.ok(commands.includes(value),value)
+ }
+})

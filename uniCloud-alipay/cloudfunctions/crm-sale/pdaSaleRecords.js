@@ -7,7 +7,7 @@ function vehicleScope(user, isAdmin) {
   if (!text(defaults.vehicle_id) || !text(defaults.vehicle_no)) throw new Error('账号尚未绑定车辆，请联系管理员')
   return { car_no: text(defaults.vehicle_no) }
 }
-function createService({ db, isAdmin, hiddenIds, amounts, mentionsHidden, project = doc => doc }) {
+function createService({ db, isAdmin, hiddenIds, amounts, mentionsHidden, appendInfo = () => null, project = doc => doc }) {
   async function scope(user) {
     // Persisted plate is the historical association; never accept client vehicle filters.
     return vehicleScope(user, isAdmin)
@@ -41,7 +41,7 @@ function createService({ db, isAdmin, hiddenIds, amounts, mentionsHidden, projec
     // background processing and re-read a sale whose vehicle changed meanwhile.
     const calculated = amounts(doc)
     const printable = await withFillingPrintTimes(project(doc), db)
-    return { code: 0, data: { ...printable, accounting: calculated.accounting, ...calculated.amounts } }
+    return { code: 0, data: { ...printable, append_info: appendInfo(user, doc), accounting: calculated.accounting, ...calculated.amounts } }
   }
   return { list, get }
 }

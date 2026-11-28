@@ -105,11 +105,12 @@ export function usePdaNativeSale({ locate, stopLocation }) {
 		const result = sale.applyScaleWeightToRow(target.type, index, {
 			...snapshot.value, frame_raw: frame.raw || '', session_id: target.sessionId, weight_kg: weight, sampled_at: frame.sampled_at,
 			is_online: true, is_stable: true, stable_seq: ++target.sequence, measurement_started_at: target.startedAt
-		}, { sessionId: target.sessionId, force: true })
+		}, { sessionId: target.sessionId })
 		if (result.code !== 0) return fail(target.type === 'out' && Number(weight) <= Number(rowsFor(target.type)[index].tare)
 			? '重量偏小，请检查是否完全吊起；仍偏小请核对皮重' : result.msg)
+		freeze()
 		error.value = ''
-		message.value = `${target.bottleNo} 号瓶：这瓶称好了，可以扫下一瓶`
+		message.value = `${target.bottleNo} 号瓶已锁重，可扫下一瓶`
 	}
 	const unsubscribe = scale.onSnapshot(next => {
 		if (!sameWeighDisplay(snapshot.value, next)) snapshot.value = next
@@ -152,7 +153,7 @@ export function usePdaNativeSale({ locate, stopLocation }) {
 		if (unfinished) { currentId.value = unfinished.rowId; return fail(`请先称好 ${unfinished.bottleNo} 号瓶；不需要这瓶时可删除`) }
 		let label = null
 		try { label = scanned && direction.value === 'out' ? parseFillingLabel(value) : null } catch (cause) { return fail(cause.message) }
-		if (!label && !snapshot.value.is_connected) return fail('请先连接吊秤')
+		if (!label && !snapshot.value.is_connected && !rows.value.some(weighed)) return fail('请先连接吊秤')
 		autoWeight.interrupt()
 		const ticket = context()
 		const locationSource = scanned
@@ -213,6 +214,8 @@ export function usePdaNativeSale({ locate, stopLocation }) {
 			const bottle = result.data
 			if (bottle.is_active === false) return fail('这只瓶已停用，请核查瓶号')
 			if (bottle.tare_weight == null || !Number.isFinite(Number(bottle.tare_weight)) || Number(bottle.tare_weight) < 0) return fail('这只瓶没有有效皮重，请先维护钢瓶档案')
+			const original = form.value.appendSource
+			if (original && [...original.out, ...original.back].some(row => normalizeBottleNo(row.bottle_no) === normalizeBottleNo(bottle.bottle_no))) return fail(bottle.bottle_no + ' 号瓶已在原单，不能重复补录')
 			const opposite = direction.value === 'out' ? 'back' : 'out'
 			if (populated(opposite).some(row => normalizeBottleNo(row.bottleNo) === normalizeBottleNo(bottle.bottle_no))) {
 				return fail(`${bottle.bottle_no} 号瓶已记为${opposite === 'out' ? '出瓶' : '回瓶'}，本单不能重复登记`)
@@ -224,6 +227,7 @@ export function usePdaNativeSale({ locate, stopLocation }) {
 				message.value = `${existing.bottleNo} 号：这瓶已称过，需要修改请点重新称重`
 				return true
 			}
+			if (!label && !snapshot.value.is_connected) return fail('请先连接吊秤')
 			const reservation = await sale.claimVehicle()
 			if (!same(ticket) || sale.contextIssue.value) return false
 			if (reservation.code !== 0) return fail(reservation.msg || '本车资料正在同步')
@@ -359,7 +363,7 @@ export function usePdaNativeSale({ locate, stopLocation }) {
 		} finally { busy.value = false }
 	}
 	async function go(next) {
-		if (!editable() || next < 1 || next > 4) return false
+		if (!editable() || next < (form.value.appendSource ? 2 : 1) || next > 4) return false
 		if (next < step.value) { selectStep(next); return true }
 		if (next !== step.value + 1) return false
 		if ((next === 2 && form.value.customerId) || next === 4) {
@@ -480,6 +484,21 @@ export function usePdaNativeSale({ locate, stopLocation }) {
 			}
 		} finally { busy.value = false }
 	}
+	async function startAppend(id, refresh = false) {
+		if (!active.value || !ownerMatches() || !canCreate.value || busy.value || printer.busy.value) return false
+		const session = lifecycle
+		const current = () => active.value && ownerMatches() && lifecycle === session
+		busy.value = true
+		try {
+			const result = await sale.openAppend(id, current, refresh)
+			if (!current()) return false
+			if (result.code !== 0) return fail(result.msg)
+			changes.value = []
+			selectStep(refresh ? step.value : 2)
+			return true
+		} catch (cause) { if (current()) fail(cause.message || '原单读取失败，请重试'); return false }
+		finally { busy.value = false }
+	}
 	async function nextSale() {
 		if (!active.value || busy.value || printer.busy.value || !await sale.startNewSale()) return false
 		changes.value = []; selectStep(1)
@@ -516,5 +535,5 @@ export function usePdaNativeSale({ locate, stopLocation }) {
 	}
 	onBeforeUnmount(() => { unsubscribe(); void deactivate() })
 	return { printer, captureMinimum, sale, step, direction, outRows, backRows, rows, current, currentId, snapshot, busy, locked, error, message, changes, weighed,
-		chooseBottle, selectCustomer, go, connect, disconnect, reweigh, remove, save, query, restore, discard, nextSale, applyChanges, activate, deactivate }
+		chooseBottle, selectCustomer, go, connect, disconnect, reweigh, remove, save, query, restore, discard, startAppend, nextSale, applyChanges, activate, deactivate }
 }

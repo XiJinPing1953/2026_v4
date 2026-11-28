@@ -17,6 +17,7 @@
     "source"
   ],
   "properties": {
+    "pda_append_revision": { "bsonType": "int", "description": "PDA 原单补录次数" },
     "web_save_operation_key": { "bsonType": "string", "description": "Permanent web save receipt committed with source" },
     "_id": {
       "bsonType": "string"

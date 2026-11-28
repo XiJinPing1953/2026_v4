@@ -24,6 +24,7 @@
 			<text v-if="receipt.sourceSaved || !submitting">{{ driverReceiptSummary(receipt) }}</text>
 			<text v-for="(warning, index) in driverReceiptWarnings(receipt)" :key="index" class="error">{{ warning }}</text>
 			<view class="receipt-actions">
+				<AppButton v-if="receipt.sourceSaved === true && receipt.sourceExists !== false && receipt.saleId" :disabled="busy || submitting || printer.busy.value" @click="startAppend(receipt.saleId)">补录本单</AppButton>
 				<AppButton v-if="receipt.sourceSaved === true" :disabled="submitting || printer.busy.value" @click="openNext">开下一单</AppButton>
 				<AppButton v-if="receipt.sourceSaved === true && receipt.sourceExists !== false && receipt.saleId" kind="outline" :disabled="printer.busy.value" @click="printer.print(receipt.saleId)">补打两联</AppButton>
 			</view>
@@ -33,13 +34,22 @@
 			<text v-for="change in changes" :key="change">{{ driverSaleFeedback(change, '请重新核对客户和钢瓶资料。') }}</text>
 			<AppButton :disabled="busy || locked" @click="applyChanges">更新资料，返回核对</AppButton>
 		</view>
-		<text v-if="error && (receipt?.sourceSaved !== true) && step !== 2 && step !== 3" class="error" role="alert">{{ driverSaleFeedback(error) }}</text>
+		<text v-if="error && (receipt?.sourceSaved === true || (step !== 2 && step !== 3))" class="error" role="alert">{{ driverSaleFeedback(error) }}</text>
 		<view v-if="!draftStatus.available && receipt?.sourceSaved !== true" :class="['sale-content', locked && 'sale-content--locked']" :inert="locked || undefined">
 			<view v-if="supportsNetworkLocation && !locationConsent && step < 4" class="notice">
 				<text class="strong">出回瓶定位授权</text>
 				<text>{{ locationDisclosure }}</text>
 				<AppButton kind="ghost" @click="openLocationPolicy">高德定位隐私说明</AppButton>
 				<view class="buttons"><AppButton @click="setLocationConsent('amap')">同意定位</AppButton><AppButton kind="outline" @click="setLocationConsent('declined')">暂不授权</AppButton></view>
+			</view>
+			<view v-if="form.appendSource" class="notice">
+				<text class="strong">补录本单 · {{ form.customerName }}</text>
+				<text>原单 {{ form.appendSource.id }}　单价 {{ form.unitPrice }} 元/kg</text>
+				<view v-if="step === 2 || step === 3" class="buttons">
+					<AppButton :kind="step === 2 ? 'primary' : 'outline'" :disabled="busy || locked" @click="changeStep(2)">补出瓶</AppButton>
+					<AppButton :kind="step === 3 ? 'primary' : 'outline'" :disabled="busy || locked" @click="changeStep(3)">补回瓶</AppButton>
+				</view>
+				<AppButton v-if="step === 4" kind="outline" :disabled="busy || locked" @click="startAppend(form.appendSource.id, true)">重新核对原单</AppButton>
 			</view>
 			<template v-if="step === 1">
 				<AppSection title="选客户">
@@ -68,12 +78,12 @@
 			<template v-else-if="step === 2 || step === 3">
 				<view class="direction-heading"><text class="strong">{{ directionLabel }}</text><text>已称 {{ completeCount }} 瓶</text></view>
 				<text class="customer-line">客户：{{ form.customerName }}</text>
-				<PdaWeighScale :minimum-weight="captureMinimum" :snapshot="snapshot" :selected="Boolean(current)" :captured="Boolean(current && weighed(current))" :gross="current?.gross" :tare="current?.tare" :positive-net="direction === 'out'" :busy="busy" :disabled="locked" @connect="connect" @disconnect="disconnect" />
+				<PdaWeighScale :minimum-weight="captureMinimum" :snapshot="snapshot" :selected="Boolean(current)" :captured="Boolean(current && weighed(current))" :locked-sample="Boolean(current && weighed(current))" :gross="current?.gross" :tare="current?.tare" :positive-net="direction === 'out'" :busy="busy" :disabled="locked" @connect="connect" @disconnect="disconnect" />
 				<view class="current-bottle" aria-live="polite">
 					<text class="strong">{{ current ? `${current.bottleNo} 号瓶` : `请扫描${directionLabel}` }}</text>
 					<text v-if="current" :class="['weigh-label', weighed(current) ? 'weigh-label--ready' : 'weigh-label--pending']">{{ weighed(current) ? '已称好' : '还没称好' }}</text>
 					<text v-if="error" class="error" role="alert">{{ driverSaleFeedback(error) }}</text>
-					<text v-else-if="!current || !weighed(current) || !message.includes('这瓶称好了')">{{ driverSaleFeedback(message) }}</text>
+					<text v-else-if="message">{{ driverSaleFeedback(message) }}</text>
 					<view v-if="current && weighed(current)" class="weights"><text>毛重 {{ current.gross }}</text><text>皮重 {{ current.tare }}</text><text>净重 {{ current.net }} kg</text></view>
 					<view v-if="current" class="buttons"><AppButton kind="outline" :disabled="busy || locked" @click="reweigh(current)">重新称重</AppButton><AppButton kind="ghost" :disabled="busy || locked" @click="remove(current)">删除</AppButton></view>
 				</view>
@@ -92,7 +102,8 @@
 				</view>
 			</template>
 			<template v-else>
-				<view class="customer"><text class="strong">{{ form.customerName }}</text><text>出瓶 {{ outRows.length }} 瓶 · 回瓶 {{ backRows.length }} 瓶</text><text v-if="sale.termsNotice.value">{{ sale.termsNotice.value }}</text><text>结算客户：{{ selectedCustomer?.effective_settlement_customer_name || form.customerName }}</text><text>单价 {{ form.unitPrice }} 元/kg · 预计气款 {{ previewAmount }} 元</text></view>
+				<view v-if="form.appendSource" class="details"><text class="strong">原单明细</text><view v-for="group in originalGroups" :key="group.title"><text>{{ group.title }} {{ group.rows.length }} 瓶</text><view v-for="row in group.rows" :key="row.bottle_no"><text>{{ row.bottle_no }} 号　毛 {{ row.gross }}　皮 {{ row.tare }}　净 {{ row.net }} kg</text></view></view><text class="strong">本次新增</text></view>
+				<view class="customer"><text class="strong">{{ form.customerName }}</text><text>出瓶 {{ originalGroups[0].rows.length + outRows.length }} 瓶 · 回瓶 {{ originalGroups[1].rows.length + backRows.length }} 瓶</text><text v-if="form.appendSource">补录后净售 {{ combinedNet.toFixed(1) }} kg</text><text v-if="sale.termsNotice.value">{{ sale.termsNotice.value }}</text><text>结算客户：{{ selectedCustomer?.effective_settlement_customer_name || form.customerName }}</text><text>单价 {{ form.unitPrice }} 元/kg · {{ form.appendSource ? '补录后整单气款' : '预计气款' }} {{ previewAmount }} 元</text></view>
 				<text>保存后直接打印两联：留底联、客户联，底部可签名。</text>
 				<view v-for="group in previewGroups" :key="group.title" class="details">
 					<text class="strong">{{ group.title }} {{ group.rows.length }} 瓶</text>
@@ -106,9 +117,9 @@
 				</view>
 			</template>
 			<view :class="['sale-footer', (keyboardOpen || manualOpen) && 'sale-footer--keyboard']">
-				<AppButton v-if="step > 1" kind="outline" :disabled="busy || locked" @click="previous">上一步</AppButton>
+				<AppButton v-if="step > (form.appendSource ? 2 : 1)" kind="outline" :disabled="busy || locked" @click="previous">上一步</AppButton>
 				<AppButton v-if="step < 4" :loading="busy" :disabled="locked || !!sale.contextIssue.value || pendingManual || (step === 1 ? !form.customerId || !selectedCustomer || selectedCustomer.is_active === false || !!pricingWarning : rows.some(row => !weighed(row))) || (step === 3 && !rows.length && !outRows.length)" @click="advance">{{ nextLabel }}</AppButton>
-				<AppButton v-else :loading="submitting" :disabled="busy || locked || !!sale.contextIssue.value || printer.busy.value" @click="save(false)">保存并打印两联</AppButton>
+				<AppButton v-else :loading="submitting" :disabled="busy || locked || !!sale.contextIssue.value || printer.busy.value" @click="save(false)">{{ form.appendSource ? '保存补录并打印两联' : '保存并打印两联' }}</AppButton>
 			</view>
 		</view>
 	</AppPage>
@@ -158,7 +169,7 @@ function manageLocationConsent() {
 		success: result => { if (result.confirm) setLocationConsent('amap') } })
 }
 const { printer, captureMinimum, sale, step, direction, outRows, backRows, rows, current, currentId, snapshot, busy, locked, error, message, changes, weighed,
-	chooseBottle, selectCustomer, go, connect, disconnect, reweigh, remove, save, query, restore, discard, nextSale, applyChanges, activate, deactivate } = usePdaNativeSale({ locate: iosSale ? getPdaBottleScanLocation : locationSession.locate, stopLocation: locationSession.cancel })
+	chooseBottle, selectCustomer, go, connect, disconnect, reweigh, remove, save, query, restore, discard, startAppend, nextSale, applyChanges, activate, deactivate } = usePdaNativeSale({ locate: iosSale ? getPdaBottleScanLocation : locationSession.locate, stopLocation: locationSession.cancel })
 const { form, selectedCustomer, customerKeyword, draftStatus, receipt, submissionLocked, submitting } = sale
 const titles = ['客户', '出瓶', '回瓶', '确认']
 const manualOpen = ref(false), recordsOpen = ref(false)
@@ -180,10 +191,14 @@ function previous() { return changeStep(step.value - 1) }
 const directionLabel = computed(() => direction.value === 'back' ? '回瓶' : '出瓶')
 const completeCount = computed(() => rows.value.filter(weighed).length)
 const pricingWarning = computed(() => selectedCustomer.value ? resolvePdaCustomerPricing(selectedCustomer.value).msg || '' : '')
-const previewAmount = computed(() => {
+const originalGroups = computed(() => [
+	{ title: '出瓶', rows: form.value.appendSource?.out || [] }, { title: '回瓶', rows: form.value.appendSource?.back || [] }
+])
+const combinedNet = computed(() => {
 	const sum = rows => rows.reduce((total, row) => total + Number(row.net || 0), 0)
-	return ((sum(outRows.value) - sum(backRows.value)) * Number(form.value.unitPrice || 0)).toFixed(2)
+	return sum(outRows.value) + sum(originalGroups.value[0].rows) - sum(backRows.value) - sum(originalGroups.value[1].rows)
 })
+const previewAmount = computed(() => (combinedNet.value * Number(form.value.unitPrice || 0)).toFixed(2))
 const previewGroups = computed(() => [{ title: '出瓶', rows: outRows.value }, { title: '回瓶', rows: backRows.value }])
 const nextLabel = computed(() => step.value === 1 ? '下一步：出瓶' : step.value === 2 ? (rows.value.length ? '下一步：回瓶' : '没有出瓶，跳过') : rows.value.length ? '下一步：确认' : outRows.value.length ? '没有回瓶，跳过' : '请先称一只瓶')
 const mapCustomer = item => ({ key: item._id, title: item.name, subtitle: [item.contact, item.phone, item.address].filter(Boolean).join(' · '), raw: item })
@@ -215,7 +230,7 @@ async function openNext() { if (await nextSale()) { manualOpen.value = false; re
 function keyboardChanged(event) { keyboardOpen.value = Number(event.height) > 0 }
 if (typeof uni.onKeyboardHeightChange === 'function') uni.onKeyboardHeightChange(keyboardChanged)
 onBeforeUnmount(() => { if (typeof uni.offKeyboardHeightChange === 'function') uni.offKeyboardHeightChange(keyboardChanged) })
-defineExpose({ activateBarcodeSession: activate, deactivateBarcodeSession: deactivate })
+defineExpose({ activateBarcodeSession: activate, deactivateBarcodeSession: deactivate, startAppend })
 </script>
 
 <style lang="scss" scoped>

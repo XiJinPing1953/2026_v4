@@ -11,6 +11,7 @@
    <text>单价 {{ detail.unit_price }} 元/kg　应收 {{ detail.effective_should_receive }} 元</text>
    <template v-for="group in [{name:'出瓶',rows:detail.out_items||[]},{name:'回瓶',rows:detail.back_items||[]}]" :key="group.name"><text class="title">{{ group.name }} {{ group.rows.length }} 瓶</text><text v-for="(r,i) in group.rows" :key="i">{{ r.bottle_no || r.bottleNo }}号　毛 {{ r.gross }}　皮 {{ r.tare }}　净 {{ r.net }} kg</text></template>
    <!-- #ifdef APP-PLUS -->
+   <AppButton v-if="detail.append_info" :disabled="printer.busy.value" @click="append(detail._id)">补录本单</AppButton>
    <AppButton :disabled="printer.busy.value" @click="printer.print(detail._id)">{{ printer.busy.value ? '正在打印…' : '打印两联' }}</AppButton>
    <!-- #endif -->
    <AppButton kind="outline" @click="detail=null">收起明细</AppButton>
@@ -38,6 +39,7 @@ const printer=usePdaSalePrinter(valid)
 let epoch=0,page=1,filter=null
 async function load(more=false){if(!valid()||loading.value)return;const ticket=epoch;loading.value=true;error.value='';if(!more){page=1;rows.value=[];detail.value=null;filter={date:date.value,customer:customer.value}}
  try{const result=await listPdaSales({...filter,page}, { shouldContinue: () => ticket === epoch && valid() });if(ticket!==epoch||!valid())return;if(result.code!==0)throw Error(result.msg);rows.value=more?[...rows.value,...result.data.rows]:result.data.rows;hasMore.value=result.data.has_more;if(hasMore.value)page++}catch(e){if(ticket===epoch)error.value=e.message}finally{if(ticket===epoch)loading.value=false}}
+function append(id) { uni.navigateTo({ url: '/pages/pda/sale-create?append_sale_id=' + encodeURIComponent(id) }) }
 function search(){return load(false)}
 async function open(id){if(!valid()||loading.value)return;const ticket=epoch;loading.value=true;try{const result=await getPdaSale(id, { shouldContinue: () => ticket === epoch && valid() });if(ticket!==epoch||!valid())return;if(result.code!==0)throw Error(result.msg);detail.value=result.data}catch(e){if(ticket===epoch)error.value=e.message}finally{if(ticket===epoch)loading.value=false}}
 function activate(){active.value=true;epoch++
