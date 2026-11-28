@@ -74,6 +74,7 @@ const PAGE_ACTION_RULES = {
 	startReturnReweighRoundV1: [{ pagePath: '/pages/pda/return-reweigh', action: 'create' }],
 	endReturnReweighRoundV1: [{ pagePath: '/pages/pda/return-reweigh', action: 'create' }],
 	previewReturnReweighV1: [{ pagePath: '/pages/pda/return-reweigh', action: 'view' }],
+	registerReturnScanV1: [{ pagePath: '/pages/pda/return-reweigh', action: 'create' }],
 	saveReturnReweighV1: [{ pagePath: '/pages/pda/return-reweigh', action: 'create' }],
 	getReturnReweighV1: [{ pagePath: '/pages/pda/return-reweigh', action: 'view' }],
 	createReweighV1: [{ pagePath: '/pages/pda/reweigh', action: 'create' }],
@@ -4749,6 +4750,7 @@ async function dispatch(event, context) {
 	if (action === 'startReturnReweighRoundV1') return returnReweighService.startRound(user, data)
 	if (action === 'endReturnReweighRoundV1') return returnReweighService.endRound(user, data)
 	if (action === 'previewReturnReweighV1') return returnReweighService.preview(user, data)
+	if (action === 'registerReturnScanV1') return returnReweighService.registerScan(user, data)
 	if (action === 'saveReturnReweighV1') return returnReweighService.save(user, data)
 	if (action === 'getReturnReweighV1') return returnReweighService.status(user, data)
 	if (action === 'createReweighV1') return reweighService.submit(user, data, 'create')

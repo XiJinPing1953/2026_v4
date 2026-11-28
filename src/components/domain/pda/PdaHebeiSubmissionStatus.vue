@@ -13,6 +13,15 @@ async function refresh(){
   if(v!==version||!props.active||props.fillingId!==id)return
   if(r?.code!==0)throw Error(r?.msg||'暂未查到提交结果')
   const s=r.data.state
+  if(r.data.automatic_submission===false){
+   const unsent=['pending','waiting','preparing'].includes(s)
+   const unverified=['attempting','unknown','accepted_pending_verify'].includes(s)
+   if(unsent||unverified){
+    message.value=unsent?'河北：历史待提交任务已保留，自动上传已停用':'河北：历史提交回执待核，勿重复填报'
+    needsReview.value=unverified
+    return
+   }
+  }
   const labels={disabled:'自动提交尚未启用',outside_scope:'本条不在自动提交范围',pending:'等待后台提交',waiting:r.data.reason||'等待后台处理',preparing:'准备提交',attempting:'正在提交',unknown:'提交结果待核，勿重复填报',accepted_pending_verify:'已收到成功响应，正在核验',confirmed:'已提交并核验',blocked:r.data.reason||'资料需要核对',requires_review:'原记录已变更，需要核对已报内容'}
   message.value='河北：'+(labels[s]||'提交结果待核')
   needsReview.value=['unknown','blocked','requires_review'].includes(s)

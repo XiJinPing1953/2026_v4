@@ -12,6 +12,7 @@ export const getReturnReweighRoundV1 = ({ shouldContinue = () => true } = {}) =>
 export const startReturnReweighRoundV1 = (data) => callCloud('crm-filling', { action: 'startReturnReweighRoundV1', data })
 export const endReturnReweighRoundV1 = (data) => callCloud('crm-filling', { action: 'endReturnReweighRoundV1', data })
 export const previewReturnReweighV1 = (data) => callCloud('crm-filling', { action: 'previewReturnReweighV1', data })
+export const registerReturnScanV1 = (data) => callCloud('crm-filling', { action: 'registerReturnScanV1', data })
 export const saveReturnReweighV1 = (data) => callCloud('crm-filling', { action: 'saveReturnReweighV1', data })
 export const getReturnReweighV1 = (operation_id) => callCloud('crm-filling', { action: 'getReturnReweighV1', data: { operation_id } })
 

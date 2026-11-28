@@ -113,14 +113,14 @@ export async function findPdaBottleByNo(bottleNo, options = {}) {
 	return { code: 0, msg: '', data: summary }
 }
 
-export async function resolvePdaBottleByQrCode(qrCode) {
+export async function resolvePdaBottleByQrCode(qrCode, options = {}) {
  const label = parseFillingLabel(qrCode)
  if (label) return findPdaBottleByNo(label.bottle_no, { fresh: true })
 	const normalized = normalizeQrCode(qrCode)
 	if (!normalized) return { code: 400, msg: '钢瓶PDA二维码必填', data: null }
 	const token = getToken()
 	const cacheKey = JSON.stringify([token, normalized])
-	const cached = readCache(bottleQrCache, cacheKey)
+	const cached = options.fresh ? null : readCache(bottleQrCache, cacheKey)
 	if (cached) return { code: 0, msg: '', data: cached }
 	const res = await resolveBottlePdaQrCodeV1({ pda_qr_code: normalized })
 	if (token !== getToken()) return { code: 499, msg: '登录账号已变化，请重新查询', data: null }

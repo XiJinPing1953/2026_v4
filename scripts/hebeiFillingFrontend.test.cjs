@@ -12,6 +12,16 @@ test('late daily-temperature response after navigation/account change cannot pop
  let resolve;const h=component('PdaDailyTemperature.vue',{getHebeiDailyTemperature:()=>new Promise(r=>resolve=r)})
  const p=h.state.refresh();h.setOwner('u2');resolve({code:0,data:{date:'2026-11-01',temperature:{temperature_c:15}}});await p;assert.equal(h.state.temperature.value,null)
 })
+
+test('retired uploads show the saved task status without polling or asking for temperature', async () => {
+ for(const [state,label,manualRefresh] of [['waiting',/自动上传已停用/,false],['pending',/自动上传已停用/,false],['attempting',/回执待核/,true],['accepted_pending_verify',/回执待核/,true],['confirmed',/已提交并核验/,false],['outside_scope',/不在自动提交范围/,false]]){
+  const h=component('PdaHebeiSubmissionStatus.vue',{getHebeiFillingStatus:async()=>({code:0,data:{state,automatic_submission:false,reason:'等待填写当日温度'}})})
+  await h.state.refresh()
+  assert.match(h.state.message.value,label)
+  assert.equal(h.state.needsReview.value,manualRefresh)
+  assert.equal(h.timers.length,0)
+ }
+})
 test('manual negative and zero temperatures are accepted, blank cannot become zero',async()=>{
  const sent=[];const h=component('PdaDailyTemperature.vue',{setHebeiDailyTemperature:async d=>(sent.push(d),{code:0,data:d})})
  h.state.date.value='2026-11-01';h.state.input.value=' ';await h.state.save();assert.equal(sent.length,0)

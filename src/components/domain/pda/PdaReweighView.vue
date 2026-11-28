@@ -41,7 +41,7 @@
 			<AppSection class="work-section" v-if="!current.frozen" :title="current.bottleNo ? current.bottleNo + ' 号瓶' : '请扫码选瓶'">
 				<text v-if="error" class="notice notice--error" role="alert">{{ error }}</text>
 				<text v-else-if="isFloor && weightProblem" class="hint" role="status">{{ weightProblem }}</text>
-				<text v-else-if="message && !current.capture" class="hint" role="status">{{ message }}</text>
+				<text v-else-if="bottleHint" class="hint" role="status">{{ bottleHint }}</text>
 				<text v-if="!current.bottleNo && !message && !error" class="hint">按扫描键选择钢瓶</text>
 				<text v-if="current.bottleNo" :class="['weigh-label', (isFloor ? form.readingReady.value : current.capture) ? 'weigh-label--ready' : 'weigh-label--pending']">{{ isFloor ? (current.capture?.stable ? '重量稳定' : current.capture ? '称重中' : '等待读数') : current.capture ? '已称好' : '还没称好' }}</text>
 				<AppButton class="detail-link manual-toggle" v-if="!current.bottleNo" kind="ghost" @click="manualOpen = !manualOpen">手输瓶号 {{ manualOpen ? '收起 ⌃' : '›' }}</AppButton>
@@ -104,7 +104,7 @@
 
 			<AppSection class="work-section" v-if="current.frozen" :title="submitting ? '正在保存' : receiptTitle(current.receipt)">
 				<text v-if="error" class="notice notice--error" role="alert">{{ error }}</text>
-				<text class="hint">{{ submitting ? '正在提交并确认保存结果，请稍候。' : current.receipt?.saved ? '记录已保存，可以继续下一瓶；处理详情可到复秤记录查询。' : current.receipt?.message || '还没确认是否保存成功，请点查询保存结果。' }}</text>
+				<text class="hint">{{ submitting ? '正在提交并确认保存结果，请稍候。' : current.receipt?.saved ? '记录已保存，可以继续下一瓶；处理详情可到复秤记录查询。' : current.receipt?.message || '还没确认是否保存成功，请点查询保存结果。' }}{{ form.hebeiArchiveHint.value }}</text>
 				<PdaHebeiSubmissionStatus v-if="!isReturn && current.receipt?.saved" :active="form.active.value" :filling-id="current.receipt.fillingId" />
 				<view v-if="!isReturn && current.receipt?.saved" class="print-result">
 					<text>{{ printer.messages.value[current.operationId] || '可补打这笔记录的标签' }}</text>
@@ -159,6 +159,7 @@ const historyGroups = computed(() => [
 ].filter(group => group.items.length))
 const readyForBottle = computed(() => Boolean(round.value?._id) && !pendingEndRound.value && (!isReturn || roundReady.value))
 const previousNotice = computed(() => reweighPreviousNotice(current.value.preview, isReturn))
+const bottleHint = computed(() => [!current.value.capture && message.value, form.hebeiArchiveHint.value].filter(Boolean).join('　'))
 const roundTime = computed(() => {
 	const timestamp = Number(round.value?.created_at)
 	if (!Number.isFinite(timestamp) || timestamp <= 0) return '—'

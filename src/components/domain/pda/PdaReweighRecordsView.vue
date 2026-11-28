@@ -103,7 +103,8 @@ const displayRows = computed(() => visibleRows.value.map(row => {
   statusText: ({ complete: '已保存', pending: '已保存 · 后台处理中', failed: '已保存 · 处理失败', conflict: '记录有变化', unverified: '已保存 · 处理状态待查询' })[row.status] || '已保存',
   processingMessage: row.processing_message || '', canCheck: type.value === 'filling' && row.status !== 'complete' && Boolean(row.operation_id || row.print_entry?.operationId),
   canRetry: row.processing_checked && ['pending', 'failed'].includes(row.status),
-  timeText: `${row.time_label || '称重时间'} ${row.weighed_at || '时间未记录'}`,
+  timeText: [`${row.time_label || '称重时间'} ${row.weighed_at || '时间未记录'}`,
+   row.planned_post_fill_check_time && `预计充后检查 ${row.planned_post_fill_check_time}`].filter(Boolean).join(' · '),
   grossText: formatWeight(row.gross_weight), tareText: formatWeight(row.tare_weight), netText: formatWeight(row.net_weight), fillText: formatWeight(row.fill_weight),
   operationId: entry?.operationId, canPrint: Boolean(entry && !printer.reason(entry)) }
 }))

@@ -1,5 +1,5 @@
 'use strict'
-const { day, validateTarget } = require('./plan')
+const { day } = require('./plan')
 const { resolvePersonnel } = require('./personnel')
 const decode = v => typeof v === 'string' ? JSON.parse(v) : v
 const text = v => String(v ?? '').trim()
@@ -16,16 +16,16 @@ function parseSoap(xml) {
 function envelope(method,data,now) {
  return `<?xml version="1.0" encoding="UTF-8"?><soap:Envelope xmlns:soap="http://schemas.xmlsoap.org/soap/envelope/" xmlns:t="http://itelian.cn"><soap:Body><t:${method}><t:in0>${xmlEscape('hebei-boot'+day(now))}</t:in0><t:in1>${xmlEscape(JSON.stringify(data))}</t:in1></t:${method}></soap:Body></soap:Envelope>`
 }
-function buildPayload(plan,target,personnel,at) {
- validateTarget(plan,target)
- if(!Number.isFinite(Number(target.volume))||Number(target.volume)<=0)throw new Error('目标气瓶容积异常')
- const p=personnel.roles, names=p.filling1.personname+'，'+p.filling2.personname
- const cz={cztime:at,checkpersonid:p.before.personid,checkpersonname:p.before.personname,personid:p.filling1.personid+'，'+p.filling2.personid,personname:names,sydwid:6739}
- // Defaults are from the installed Hebei App 1.0.85 getYhCheckRecord.
- const jc={cqchecktime:at,cqperson:p.before.personname,cqxkz:'有',cqmedia:'是',cqtag:'是',cqzy:'是',cqcolor:'是',cqgbt15383:'是',cqpressure:'是',cqqx:'无',cqvalid:'是',cqsafe:'是',cqyz:'否',cqxr:'否',cqsjnx:'是',
-  cztime:at,czgasid:target.product_no,cztemperature:String(plan.content.fields.temperature_c),czvolume:String(target.volume),czyc:'无',czperson:names,czcheckperson:p.after.personname,
-  chperson:p.after.personname,chtime:at+600000,chczl:'是',chmf:'是',chgb:'无',chyc:'无',chtag:'是',chzl:String(plan.content.fields.quantity_kg)}
- return {czStr:JSON.stringify(cz),jcStr:JSON.stringify(jc),gasType:'gas',gasId:String(target.appid),mediumType:'medium_liquefaction',sydwCity:'130100',sydwBelt:'130130'}
+function buildReturnPayload(job,target,people,temperature) {
+ const {before,filling1,filling2,after}=people.roles
+ const names=[filling1.personname,filling2.personname].join('，')
+ const cz={sydwid:6739,cztime:job.scanned_at,checkpersonid:before.personid,checkpersonname:before.personname,
+  personid:[filling1.personid,filling2.personid].join('，'),personname:names}
+ const jc={cztime:job.scanned_at,czgasid:target.product_no,czvolume:String(target.volume),cztemperature:String(temperature),
+  cqperson:before.personname,czperson:names,czcheckperson:after.personname,chperson:after.personname,
+  chtime:job.due_at,chzl:String(job.quantity_kg)}
+ return {czStr:JSON.stringify(cz),jcStr:JSON.stringify(jc),gasType:'gas',gasId:String(target.appid),
+  mediumType:'medium_liquefaction',sydwCity:'130100',sydwBelt:'130130'}
 }
 function createTransport({request,config,now=()=>Date.now()}) {
  const allowed={sydw:['login'],gygas:['getCzPersonList','getGasCzRecordPage'],gygasgroup:['getGasGroupOrGasForCz'],fillgasinspect:['saveGyCzrecord']}
@@ -76,12 +76,13 @@ function createTransport({request,config,now=()=>Date.now()}) {
   }
   throw new Error('河北记录分页超过本次上限')
  }
- async function submit(payload,options) {return call('fillgasinspect','saveGyCzrecord',payload,options)}
- return {authenticate,personnel,lookup,records,submit}
+ const submitReturn=(payload,options)=>call('fillgasinspect','saveGyCzrecord',payload,options)
+ return {authenticate,personnel,lookup,records,submitReturn}
 }
 function matchReceipt(job,records) {
  const cz=JSON.parse(job.payload.czStr),jc=JSON.parse(job.payload.jcStr),old=new Set(job.baseline_ids||[])
- const matches=records.filter(r=>!old.has(String(r.id))&&String(r.sydwid)==='6739'&&text(r.qrcode)===job.plan.content.expected_bottle.tag&&text(r.originid)===job.plan.content.expected_bottle.product_no&&text(r.innerid)===job.plan.content.expected_bottle.inner_no&&String(r.cylinderId)===job.payload.gasId&&Math.abs(Number(r.cztime)-cz.cztime)<1000&&text(r.personid)===cz.personid&&text(r.checkpersonid)===cz.checkpersonid&&text(r.personname)===cz.personname&&text(r.checkpersonname)===cz.checkpersonname&&text(r.czl)!==''&&Math.abs(Number(r.czl)-Number(jc.chzl))<0.001)
+ const expected=job.expected_bottle || job.plan.content.expected_bottle
+ const matches=records.filter(r=>!old.has(String(r.id))&&String(r.sydwid)==='6739'&&text(r.qrcode)===expected.tag&&text(r.originid)===expected.product_no&&text(r.innerid)===expected.inner_no&&String(r.cylinderId)===job.payload.gasId&&Math.abs(Number(r.cztime)-cz.cztime)<1000&&text(r.personid)===cz.personid&&text(r.checkpersonid)===cz.checkpersonid&&text(r.personname)===cz.personname&&text(r.checkpersonname)===cz.checkpersonname&&text(r.czl)!==''&&Math.abs(Number(r.czl)-Number(jc.chzl))<0.001)
  return matches.length===1?{id:matches[0].id,record:matches[0]}:null
 }
-module.exports={createTransport,buildPayload,matchReceipt,parseSoap,envelope}
+module.exports={createTransport,buildReturnPayload,matchReceipt,parseSoap,envelope}
