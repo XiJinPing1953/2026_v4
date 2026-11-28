@@ -5,6 +5,12 @@
   "cloudfunction-config": {
     "memorySize": 512,
     "timeout": 60,
-    "triggers": [{ "name": "filling_consistency_resume", "type": "timer", "config": "17 * * * * * *" }]
+    "triggers": [
+      {
+        "name": "filling_consistency_resume",
+        "type": "timer",
+        "config": "17 * * * * * *"
+      }
+    ]
   }
 }
