@@ -140,8 +140,8 @@ test('超级管理员拥有巡检查看、新建和修改权限', () => {
 	assert.equal(permissions['/pages/station-safety-inspection/export'].view, true)
 })
 
-test('所有云函数 ACL fallback 与公共 registry 一致', () => {
-	const result = spawnSync(process.execPath, ['scripts/syncPageAclRegistry.cjs'], {
+test('所有云函数 ACL 副本与各自的规范版本一致', () => {
+	const result = spawnSync(process.execPath, ['scripts/syncPageAclRegistry.cjs', '--check-retained'], {
 		cwd: repoRoot,
 		encoding: 'utf8'
 	})

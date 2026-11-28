@@ -7,13 +7,21 @@ export const cloneReweigh = (value) => JSON.parse(JSON.stringify(value))
 
 const HISTORY_KEEP_FROM = '2026-10-21'
 const BUSINESS_OFFSET_MS = 8 * 60 * 60 * 1000
+const HISTORY_KEEP_FROM_MS = Date.parse(HISTORY_KEEP_FROM + 'T00:00:00+08:00')
+const LAST_CAPTURE_MS = 8.64e15 - BUSINESS_OFFSET_MS
+
+function validCaptureTime(value) {
+	const ms = Number(value)
+	return ms > 0 && ms <= LAST_CAPTURE_MS ? ms : null
+}
+
+function historyCaptureTime(entry) {
+	return validCaptureTime(entry?.frozen?.payload?.capture?.sampled_at) ?? validCaptureTime(entry?.capture?.sampled_at)
+}
 
 export function reweighHistoryTime(entry) {
-	for (const value of [entry?.frozen?.payload?.capture?.sampled_at, entry?.capture?.sampled_at]) {
-		const timestamp = Number(value)
-		const date = new Date(timestamp + BUSINESS_OFFSET_MS)
-		if (Number.isFinite(timestamp) && timestamp > 0 && Number.isFinite(date.getTime())) return date.toISOString().slice(0, 19).replace('T', ' ')
-	}
+	const timestamp = historyCaptureTime(entry)
+	if (timestamp !== null) return new Date(timestamp + BUSINESS_OFFSET_MS).toISOString().slice(0, 19).replace('T', ' ')
 	const value = String(entry?.frozen?.payload?.date || entry?.date || '')
 	if (/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/.test(value)) {
 		const date = new Date(value.replace(' ', 'T') + '+08:00')
@@ -29,12 +37,13 @@ export function pruneReweighHistory(history, alreadyKept = null) {
 		// Immutable records retained by the last verified save need no date reparse.
 		if (entry === alreadyKept?.[index]) return true
 		if (entry.receipt?.complete !== true) return true
-		const time = reweighHistoryTime(entry)
-		const value = time === '—' ? String(entry.frozen?.payload?.date || entry.date || '') : time
-		const day = value.slice(0, 10)
+		const timestamp = historyCaptureTime(entry)
+		if (timestamp !== null) return timestamp >= HISTORY_KEEP_FROM_MS
+		// For legacy rows only a valid calendar day can establish that the record is old.
+		const day = String(entry.frozen?.payload?.date || entry.date || '').slice(0, 10)
+		if (day >= HISTORY_KEEP_FROM || !/^\d{4}-\d{2}-\d{2}$/.test(day)) return true
 		const date = new Date(day + 'T00:00:00+08:00')
-		if (!/^\d{4}-\d{2}-\d{2}$/.test(day) || !Number.isFinite(date.getTime()) || new Date(date.getTime() + BUSINESS_OFFSET_MS).toISOString().slice(0, 10) !== day) return true
-		return day >= HISTORY_KEEP_FROM
+		return !Number.isFinite(date.getTime()) || new Date(date.getTime() + BUSINESS_OFFSET_MS).toISOString().slice(0, 10) !== day
 	})
 	return kept.length === history.length ? history : kept
 }

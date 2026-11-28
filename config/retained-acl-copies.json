@@ -1,0 +1,110 @@
+[
+  {
+    "source": "pageAcl.js",
+    "commit": "e162288e34345b0bf223a46d5c898c303feb16dd",
+    "sha256": "2b7c980403ffb09218bd751f43999e12e82d8e263e060bfa47c4266a70ce0edb",
+    "copies": [
+      "crm-sale/pageAclLocal.js"
+    ]
+  },
+  {
+    "source": "pageAclRegistry.js",
+    "commit": "01638f67599f12aa1582aac0a581f4ef63d83f8a",
+    "sha256": "ca5875fb6017b01bb08fad39895cc7bc9d3f17fe3cc23f7e9fb84af18b209e4f",
+    "copies": [
+      "crm-account/pageAclRegistry.js",
+      "crm-account/pageAclRegistryLocal.js",
+      "crm-collection/pageAclRegistry.js",
+      "crm-collection/pageAclRegistryLocal.js",
+      "crm-customer-deposit/pageAclRegistry.js",
+      "crm-customer-deposit/pageAclRegistryLocal.js",
+      "crm-delivery/pageAclRegistry.js",
+      "crm-delivery/pageAclRegistryLocal.js",
+      "crm-home-safety-export/pageAclRegistry.js",
+      "crm-home-safety-export/pageAclRegistryLocal.js",
+      "crm-home-safety-inspection/pageAclRegistry.js",
+      "crm-home-safety-inspection/pageAclRegistryLocal.js",
+      "crm-ledger/pageAclRegistry.js",
+      "crm-ledger/pageAclRegistryLocal.js",
+      "crm-log/pageAclRegistry.js",
+      "crm-log/pageAclRegistryLocal.js",
+      "crm-pda-scale/pageAclRegistry.js",
+      "crm-pda-scale/pageAclRegistryLocal.js",
+      "crm-period/pageAclRegistry.js",
+      "crm-period/pageAclRegistryLocal.js",
+      "crm-reconciliation/pageAclRegistry.js",
+      "crm-report/pageAclRegistry.js",
+      "crm-report/pageAclRegistryLocal.js",
+      "crm-safety-management/pageAclRegistry.js",
+      "crm-safety-management/pageAclRegistryLocal.js",
+      "crm-station-safety-export/pageAclRegistry.js",
+      "crm-station-safety-export/pageAclRegistryLocal.js",
+      "crm-station-safety-inspection/pageAclRegistry.js",
+      "crm-station-safety-inspection/pageAclRegistryLocal.js",
+      "crm-vehicle/pageAclRegistry.js",
+      "crm-vehicle/pageAclRegistryLocal.js",
+      "crm-voucher/pageAclRegistry.js",
+      "crm-voucher/pageAclRegistryLocal.js"
+    ]
+  },
+  {
+    "source": "pageAclRegistry.js",
+    "commit": "1d3c9b4335c0afc1df787bff7dd9e74cb3672ad8",
+    "sha256": "2feb03820918c5f08340a690efaed39388c5927007639ca4cbb2a34628b84756",
+    "copies": [
+      "crm-bottle-anomaly/pageAclRegistry.js",
+      "crm-bottle-anomaly/pageAclRegistryLocal.js",
+      "crm-customer/pageAclRegistry.js",
+      "crm-customer/pageAclRegistryLocal.js",
+      "crm-gas-in/pageAclRegistry.js",
+      "crm-gas-in/pageAclRegistryLocal.js"
+    ]
+  },
+  {
+    "source": "pageAclRegistry.js",
+    "commit": "9372e14084883e4835d740cdac86b5802b39126e",
+    "sha256": "d726e8977410952bd92570496bcd8226772e7b0eb6126e99a6a2c741355e6b7e",
+    "copies": [
+      "crm-bottle-movement/pageAclRegistry.js",
+      "crm-bottle-movement/pageAclRegistryLocal.js"
+    ]
+  },
+  {
+    "source": "pageAclRegistry.js",
+    "commit": "a1163058634aea177b7140dd3aed39d34896016d",
+    "sha256": "370723ae79e35179450acd1d336b256ed16beeda192a9dd0203a165704844477",
+    "copies": [
+      "crm-customer-settlement/pageAclRegistry.js",
+      "crm-customer-settlement/pageAclRegistryLocal.js"
+    ]
+  },
+  {
+    "source": "pageAclRegistry.js",
+    "commit": "b334c9da11936983d6b1514da2ee95b786d42f71",
+    "sha256": "01ceeccab063663d13b505fcec00017891af9105f250a1b141daf2c643f050c3",
+    "copies": [
+      "crm-auth/pageAclRegistry.js",
+      "crm-auth/pageAclRegistryLocal.js",
+      "crm-bottle/pageAclRegistry.js",
+      "crm-bottle/pageAclRegistryLocal.js"
+    ]
+  },
+  {
+    "source": "pageAclRegistry.js",
+    "commit": "df4c4cbe38a5afc9ad92e1520a4d141991b5e055",
+    "sha256": "7025381e8ed80ac6205cf1208784f8690414791b1a9791be12c54754dd6f3cd4",
+    "copies": [
+      "crm-dashboard/pageAclRegistry.js",
+      "crm-dashboard/pageAclRegistryLocal.js"
+    ]
+  },
+  {
+    "source": "pageAclRegistry.js",
+    "commit": "e162288e34345b0bf223a46d5c898c303feb16dd",
+    "sha256": "c5414274da0b0eab175341df8e9ecfa3c219e61860df64613aff1599dd7dd641",
+    "copies": [
+      "crm-sale/pageAclRegistry.js",
+      "crm-sale/pageAclRegistryLocal.js"
+    ]
+  }
+]

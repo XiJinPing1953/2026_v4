@@ -149,6 +149,13 @@ test('actual native label plus BLE payload reaches actual cloud handler and idem
 })
 
 test('native vehicle preflight refuses mismatched or unbound accounts before sending, admin may edit',async t=>{
+  const vue = require('vue')
+  const { renderToString } = require('@vue/server-renderer')
+  const view = fs.readFileSync('src/components/domain/pda/PdaNativeSaleView.vue', 'utf8')
+  const template = require('@vue/compiler-sfc').parse(view).descriptor.template
+  const banners = template.ast.children[0].children.filter(node =>
+    node.tag === 'text' && node.props.some(prop => prop.name === 'class' && prop.value?.content === 'warning-text'))
+  const render = vue.compile(banners.map(node => node.loc.source).join(''), { isCustomElement: tag => tag === 'text' })
   for(const mode of ['mismatch','unbound','own','admin']) {
     const client=await frontend.harness(t,{role:mode==='admin'?'superadmin':'pda_operator',defaults:mode==='unbound'?{}:{vehicle_id:'v',vehicle_no:'TEST'}})
     await client.start();await client.scan('101');client.frames(120)
@@ -157,7 +164,10 @@ test('native vehicle preflight refuses mismatched or unbound accounts before sen
     const okay=mode==='own'||mode==='admin'
     assert.equal(await client.panel.save(),okay,mode)
     assert.equal(client.requests.length,okay?1:0,mode)
-    if(!okay)assert.match(client.panel.error.value,/车辆/)
+    const visible = await renderToString(vue.createSSRApp({ setup: () => ({ sale: client.panel.sale }), render }))
+    if (mode === 'mismatch') assert.match(visible, /车辆授权已变化/)
+    if (mode === 'unbound') assert.match(visible, /尚未绑定车辆/)
+    if (okay) assert.doesNotMatch(visible, /车辆授权已变化|尚未绑定车辆/)
   }
 })
 
