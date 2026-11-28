@@ -4,6 +4,7 @@ const { fillingPrintTime } = require('./fillingPrintTime')
 // Permanent creation receipt, deliberately not a side-effect retry queue.
 const crypto = require('crypto')
 const { newToken, tokenHash } = require('./mobileSaleEffectsLocal')
+const { updateSaleRefs } = require('./saleBottleIndexLocal')
 const { guardSaleSource } = require('./saleSourceWrite')
 const { createGuard } = require('./mobileSaleMasters')
 const OPERATIONS = 'crm_mobile_sale_operations', SALES = 'crm_sale_records'
@@ -91,6 +92,7 @@ function normalizePayload(raw = {}) {
   if (depositRows.some(row => !row.bottle_no) || new Set(depositRows.map(row => row.bottle_no)).size !== depositRows.length) fail('存瓶明细瓶号为空或重复')
   return { base: { date, customerId: text(base.customerId), customerName: text(base.customerName), delivery1: text(base.delivery1),
     ...(base.settlementCustomerId != null ? { settlementCustomerId: text(base.settlementCustomerId) } : {}),
+    ...(base.vehicleTicket ? { vehicleTicket: operationId(base.vehicleTicket) } : {}),
     delivery2: text(base.delivery2), vehicleId: text(base.vehicleId), carNo: text(base.carNo), remark: text(base.remark),
     bizMode: 'bottle', priceUnit: 'kg', settlementMode: 'sale', unitPrice: number(base.unitPrice, '单价'),
     paymentStatus: 'unpaid', paymentMethod: 'on_account', amountReceived: 0, roundingAmount: 0, applyOffsetCredit: false, offsetEnabled: false,
@@ -114,7 +116,22 @@ function processingGuard(doc, now = Date.now()) {
     data: { sale_id: doc._id, source_saved: true, processing_state: 'processing', retry_after_seconds: Math.ceil(remaining / 1000) } }
 }
 function createService({ db, createSale, verifyFillingLabel, resolveCustomerRefs, resolvePricing, isAdmin }) {
-  const masters = createGuard({ db, resolveCustomerRefs, resolvePricing, isAdmin })
+  const masters = createGuard({ db, resolveCustomerRefs, resolvePricing, isAdmin, checkTicketReceipt })
+  // A released draft may still be open on an older PDA. Receipts survive source
+  // deletion. Legacy saves with a rotated operation ID used a different sale ID,
+  // but their digest includes the original vehicle ticket and both weighed rows.
+  async function checkTicketReceipt(database, user, payload) {
+    const operations = database.collection(OPERATIONS)
+    const owner = text(user._id)
+    const stableId = keyFor(user, payload.base.vehicleTicket)
+    const fingerprint = digest(payload)
+    const prior = first(await operations.where({ created_by: owner, sale_id: stableId }).limit(1).get())
+      || first(await operations.where({ created_by: owner, payload_digest: fingerprint }).limit(1).get())
+    if (prior?.sale_id) {
+      if (prior.payload_digest !== fingerprint) fail('这份草稿已有销售记录，请在本车记录中查看', 409, 'MOBILE_SALE_TICKET_SAVED')
+      throw Object.assign(new Error('Existing vehicle draft'), { mobileResult: await existingResult(prior, user) })
+    }
+  }
   const one = async (table, id) => first(await db.collection(table).where({ _id: id }).limit(1).get())
   async function writeState(operation, state, warnings, extra = {}) {
     let tx
@@ -173,8 +190,29 @@ function createService({ db, createSale, verifyFillingLabel, resolveCustomerRefs
       return { ...operation, warnings: [...(operation.warnings || []), '异常刷新结果暂未核实，请稍后查询原操作'] }
     }
   }
+  const closedResult = operation => ({ code: 409, error_code: 'MOBILE_SALE_CLOSED_UNSAVED',
+    msg: '原请求已确认未保存', data: { operation_id: operation.operation_id, source_saved: false } })
+
+  // Reserve the same unique key used in the source transaction. Exactly one of
+  // closing the missing attempt and committing the sale can win, even if a
+  // create is delayed or its response was lost.
+  async function closeMissing(user, data) {
+    const id = operationId(data.operation_id), key = keyFor(user, id)
+    const found = await one(OPERATIONS, key)
+    if (found) return existingResult(found, user)
+    const now = Date.now()
+    const row = { _id: key, created_by: text(user._id), operation_id: id, sale_id: '', payload_digest: '',
+      processing_state: 'closed_unsaved', warnings: [], created_at: now, updated_at: now }
+    try { await db.collection(OPERATIONS).add(row); return closedResult(row) }
+    catch (_) {
+      const winner = await one(OPERATIONS, key)
+      return winner ? existingResult(winner, user) : unknown(id)
+    }
+  }
+
   async function existingResult(operation, user, fingerprint, idempotent = true) {
     if (operation.created_by !== text(user._id)) fail('无权查询该手机销售操作', 403, 'MOBILE_SALE_FORBIDDEN')
+    if (operation.processing_state === 'closed_unsaved') return closedResult(operation)
     if (fingerprint && fingerprint !== operation.payload_digest) fail('该操作号已用于不同内容，请查询原结果', 409, 'MOBILE_SALE_OPERATION_CONFLICT')
     const source = await one(SALES, operation.sale_id)
     if (operation.processing_state === 'processing' && operation.anomaly_refresh_job_id
@@ -256,10 +294,15 @@ function createService({ db, createSale, verifyFillingLabel, resolveCustomerRefs
   }
   const unknown = id => ({ code: 503, error_code: 'MOBILE_SALE_RESULT_UNKNOWN', msg: '销售提交结果尚未确认，请查询原操作，勿换号重建',
     data: { operation_id: id, source_saved: null, processing_state: 'unknown' } })
-  async function getResult(user, data) {
+  async function getResult(user, data, statusOnly = false) {
     try {
       const id = operationId(data.operation_id), operation = await one(OPERATIONS, keyFor(user, id))
       if (!operation) return { code: 404, error_code: 'MOBILE_SALE_OPERATION_NOT_FOUND', msg: '尚未查询到原操作，请保留原内容与操作号', data: { operation_id: id, source_saved: null, processing_state: 'unknown' } }
+      if (operation.processing_state === 'closed_unsaved' && operation.created_by === text(user._id)) return closedResult(operation)
+      if (statusOnly) {
+        if (operation.created_by !== text(user._id) || operation.operation_id !== id) return { code: 403, msg: '无权查看此回执' }
+        return { code: 0, data: { operation_id: id, source_saved: true, processing_state: 'saved' } }
+      }
       return await existingResult(operation, user)
     } catch (error) {
       return { code: typeof error.code === 'number' ? error.code : 503, error_code: error.error_code || 'MOBILE_SALE_RESULT_UNKNOWN', msg: error.message,
@@ -280,6 +323,10 @@ function createService({ db, createSale, verifyFillingLabel, resolveCustomerRefs
       const fingerprint = digest(payload)
       if (existing) return await existingResult(existing, user, fingerprint)
       uncertain = false
+      // Pre-existing receipts must remain readable and idempotent under the new rule.
+      const outgoing = new Set(payload.outRows.map(row => row.bottle_no))
+      const repeated = payload.backRows.find(row => outgoing.has(row.bottle_no))
+      if (repeated) fail(`${repeated.bottle_no} 号瓶不能在同一销售单既出又回`)
       for (const row of [...payload.outRows, ...payload.backRows]) {
         if (row.weight_source === 'filling_reweigh') continue
         if (!['web_ble', 'ble_scale'].includes(row.weight_source) || !row.scale_session_id
@@ -288,7 +335,7 @@ function createService({ db, createSale, verifyFillingLabel, resolveCustomerRefs
         }
       }
       await assertBottles(payload)
-      const masterSignature = await masters.capture(user, payload)
+      const masterSignature = await masters.capture(user, payload, id)
       const labelChecks = []
       for (const row of payload.outRows.filter(row => row.weight_source === 'filling_reweigh')) {
         if (!verifyFillingLabel) fail('充装标签核对服务不可用',503,'FILLING_LABEL_INVALID')
@@ -300,13 +347,14 @@ function createService({ db, createSale, verifyFillingLabel, resolveCustomerRefs
         if (typeof db.startTransaction !== 'function') fail('当前数据库不支持事务，销售尚未保存', 503, 'MOBILE_SALE_TRANSACTION_UNAVAILABLE')
         const now = Date.now(), tx = await db.startTransaction()
         
+        const saleId = payload.base.vehicleTicket ? keyFor(user, payload.base.vehicleTicket) : key
         const effectToken = newToken()
-        operation = { _id: key, operation_id: id, payload_digest: fingerprint, sale_id: key, created_by: text(user._id),
+        operation = { _id: key, operation_id: id, payload_digest: fingerprint, sale_id: saleId, created_by: text(user._id),
           processing_state: 'processing', warnings: [], created_at: now, updated_at: now,
           side_effect_token_hash: tokenHash(effectToken), side_effect_claims: [] }
-        Object.assign(doc, { _id: key, mobile_create_operation_key: key, mobile_create_state: 'processing' })
+        Object.assign(doc, { _id: saleId, mobile_create_operation_key: key, mobile_create_state: 'processing' })
         try {
-          await masters.lock(tx, user, payload, masterSignature, doc)
+          await masters.lock(tx, user, payload, masterSignature, doc, id)
           await assertBottles(payload, tx)
           await guardSaleSource(tx, db.command, null, doc)
           for (const proof of labelChecks) {
@@ -319,10 +367,11 @@ function createService({ db, createSale, verifyFillingLabel, resolveCustomerRefs
           if (labelChecks.length) doc.mobile_filling_label_sources = labelChecks.map(proof => ({ filling_time:proof.filling_time, filling_id:proof.filling_id, operation_id:proof.operation_id, source_version:proof.source_version, label_token:proof.label_token, bottle_no:proof.bottle_no, tare_weight:proof.tare_weight, gross_weight:proof.gross_weight, net_weight:proof.net_weight }))
           await tx.collection(OPERATIONS).add(operation)
           await tx.collection(SALES).add(doc)
+          await updateSaleRefs(tx, saleId, null, doc)
           await tx.commit()
           saved = true
           capability = { operation_key: key, token: effectToken }
-          return { id: key }
+          return { id: saleId }
         } catch (error) {
           try { await tx.rollback() } catch (_) { /* committed or unreachable */ }
           // Even a rolled-back loser can race a winner not visible to this read yet.
@@ -364,6 +413,6 @@ function createService({ db, createSale, verifyFillingLabel, resolveCustomerRefs
         warnings: [...new Set([...warnings, '处理回执未完整确认，请查询原操作，勿重复录入'])] } }
     }
   }
-  return { create, getResult, review, guardMutation }
+  return { create, getResult, closeMissing, review, guardMutation }
 }
 module.exports = { createService, processingGuard, normalizePayload, keyFor, OPERATIONS, SOURCE }

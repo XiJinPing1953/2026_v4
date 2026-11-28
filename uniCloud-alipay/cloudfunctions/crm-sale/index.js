@@ -1,5 +1,6 @@
 'use strict'
 const { assertCustomerAdjustmentSourceMutable } = require('./customerAdjustmentGuardLocal')
+const { advanceSaleBottleIndex } = require('./buildSaleBottleIndex')
 const { writeSaleSource } = require('./saleSourceWrite')
 const webSave = require('./webSaleSave')
 const { webStartLossDateFrom, webStartLossJobKey, runStartLossStep } = require('./webStartLossScope')
@@ -13,6 +14,8 @@ const { readComplete, withFinancialEvidence, FinancialReadError } = require('./f
 const db = uniCloud.database()
 const dbCmd = db.command
 const { createService: createMobileSaleService } = require('./mobileSaleCreate')
+const { createMobileSaleContext } = require('./mobileSaleContext')
+const mobileSaleContext = createMobileSaleContext({ db, resolveCustomerRefs: resolveSaleCustomerRefs, resolvePricing: resolveSaleDefaultPricing, hasPermission: (...args) => hasPagePermission(...args), isAdmin: user => isSuperAdmin(user) })
 const mobileSaleService = createMobileSaleService({ db, createSale: createV2, resolveCustomerRefs: resolveSaleCustomerRefs, resolvePricing: resolveSaleDefaultPricing, isAdmin: user => isSuperAdmin(user), verifyFillingLabel: (data, token) => uniCloud.callFunction({ name:'crm-filling', data:{ action:'resolveFillingLabelV1', data, token } }) })
 const {
 	fetchHiddenCustomerIds,
@@ -53,6 +56,9 @@ const PAGE_ACTION_RULES = {
 	getWebSaveResultV1: [{ pagePath: '/pages/sale/edit', action: 'create' }, { pagePath: '/pages/sale/edit', action: 'update' }, { pagePath: '/pages/sale/settlement', action: 'update' }],
 	listPdaV1: [{ pagePath: "/pages/pda/sale-create", action: "view" }],
 	getPdaV1: [{ pagePath: "/pages/pda/sale-create", action: "view" }],
+	closeMissingMobileV1: [{ pagePath: '/pages/pda/sale-create', action: 'create' }],
+	watchMobileSaleContextV1: [{ pagePath: '/pages/pda/sale-create', action: 'create' }],
+	setMobileSaleVehicleTicketV1: [{ pagePath: '/pages/pda/sale-create', action: 'create' }],
 	createMobileV1: [{ pagePath: '/pages/pda/sale-create', action: 'create' }],
 	getMobileCreateResultV1: [{ pagePath: '/pages/pda/sale-create', action: 'view' }],
 	listV2: [{ pagePath: '/pages/sale/list', action: 'view' }],
@@ -75,6 +81,7 @@ const PAGE_ACTION_RULES = {
 	]
 }
 const SUPERADMIN_ONLY_ACTIONS = [
+	'advanceSaleBottleIndexV1',
 	'resumeWebSaleOperationV1',
 	'classifyLegacyM3SettlementV1',
 	'backfillAgentSaleBottleMovementsV1',
@@ -521,33 +528,48 @@ function joinDelivery(delivery1, delivery2) {
 	return a || b || ''
 }
 
+function toFiniteLocationNumber(value) {
+	if (typeof value === 'number') return Number.isFinite(value) ? value : null
+	if (typeof value === 'string') {
+		const text = value.trim()
+		if (!text) return null
+		const num = Number(text)
+		return Number.isFinite(num) ? num : null
+	}
+	return null
+}
+
 function normalizeScanLocation(value) {
 	if (!value || typeof value !== 'object') return null
 	const status = normalizeString(value.status || (value.latitude != null && value.longitude != null ? 'ok' : 'failed')) || 'failed'
-	const capturedAt = toNumber(value.captured_at ?? value.capturedAt, null)
+	const rawCapturedAt = toFiniteLocationNumber(value.captured_at ?? value.capturedAt)
+	const capturedAt = rawCapturedAt != null && rawCapturedAt > 0 ? rawCapturedAt : Date.now()
 	const base = {
 		status,
 		coordinate_type: normalizeString(value.coordinate_type || value.coordinateType) || 'wgs84',
-		captured_at: capturedAt || Date.now(),
+		captured_at: capturedAt,
 		source: normalizeString(value.source) || 'pda_bottle_scan'
 	}
 	if (status === 'ok') {
-		const latitude = toNumber(value.latitude, null)
-		const longitude = toNumber(value.longitude, null)
-		if (!Number.isFinite(latitude) || !Number.isFinite(longitude)) {
+		const latitude = toFiniteLocationNumber(value.latitude)
+		const longitude = toFiniteLocationNumber(value.longitude)
+		if (
+			latitude == null || longitude == null
+			|| Math.abs(latitude) > 90 || Math.abs(longitude) > 180
+		) {
 			return {
 				...base,
 				status: 'failed',
 				error_code: 'invalid_location',
-				error_message: '定位结果缺少经纬度'
+				error_message: '定位坐标无效'
 			}
 		}
-		const accuracy = toNumber(value.accuracy, null)
+		const rawAccuracy = toFiniteLocationNumber(value.accuracy)
 		return {
 			...base,
 			latitude,
 			longitude,
-			accuracy: Number.isFinite(accuracy) ? accuracy : null
+			accuracy: rawAccuracy != null && rawAccuracy >= 0 ? rawAccuracy : null
 		}
 	}
 	return {
@@ -556,6 +578,58 @@ function normalizeScanLocation(value) {
 		error_code: normalizeString(value.error_code || value.errorCode) || 'get_location_failed',
 		error_message: normalizeString(value.error_message || value.errorMessage) || '定位失败'
 	}
+}
+
+function preserveExistingBottleLocationsForUpdate(nextRows = [], existingRows = [], options = {}) {
+	const list = Array.isArray(nextRows) ? nextRows : []
+	const strip = (row) => {
+		const { scan_location: _drop, ...rest } = row || {}
+		return rest
+	}
+	const existingCustomerId = normalizeString(options.existingDeliveryCustomerId)
+	const nextCustomerId = normalizeString(options.nextDeliveryCustomerId)
+	const existingCarNo = normalizeString(options.existingCarNo).toUpperCase()
+	const nextCarNo = normalizeString(options.nextCarNo).toUpperCase()
+	const sameContext = Boolean(
+		existingCustomerId && nextCustomerId && existingCustomerId === nextCustomerId
+		&& existingCarNo === nextCarNo
+	)
+	if (!sameContext) return list.map(strip)
+
+	const existingList = Array.isArray(existingRows) ? existingRows : []
+	const countByNo = (rows) => {
+		const counts = new Map()
+		for (const row of rows) {
+			const no = normalizeBottleNoForCreate(row?.bottle_no)
+			if (!no) continue
+			counts.set(no, (counts.get(no) || 0) + 1)
+		}
+		return counts
+	}
+	const existingCounts = countByNo(existingList)
+	const nextCounts = countByNo(list)
+	const uniqueExistingByNo = new Map()
+	for (const row of existingList) {
+		const no = normalizeBottleNoForCreate(row?.bottle_no)
+		if (!no || existingCounts.get(no) !== 1) continue
+		uniqueExistingByNo.set(no, row)
+	}
+	const clientManaged = options.clientManaged === true
+	return list.map((row) => {
+		const hadClientLocation = Boolean(row?.scan_location && typeof row.scan_location === 'object')
+		const clean = strip(row)
+		if (clientManaged && !hadClientLocation) return clean
+		const no = normalizeBottleNoForCreate(clean.bottle_no)
+		if (!no || nextCounts.get(no) !== 1) return clean
+		const origin = uniqueExistingByNo.get(no)
+		if (!origin) return clean
+		const originBottleId = normalizeString(origin.bottle_id)
+		const nextBottleId = normalizeString(clean.bottle_id)
+		if (originBottleId && nextBottleId && originBottleId !== nextBottleId) return clean
+		const preserved = normalizeScanLocation(origin.scan_location)
+		if (!preserved) return clean
+		return { ...clean, scan_location: preserved }
+	})
 }
 
 function normalizeBottleRows(rows = []) {
@@ -2739,7 +2813,7 @@ async function enqueueRegBridge(action, data, token, requestId, user, logAction 
 		const timeoutMs = resolveRegBridgeTimeoutMs()
 		const res = awaitResult ? await callPromise : await withTimeout(callPromise, timeoutMs, `crm-reg-bridge ${normalizedAction} timeout`)
 		const result = res && res.result ? res.result : {}
-		if (Number(result.code) === 0) return ''
+		if (result.code === 0 || result.code === '0') return ''
 		const warning = normalizeString(result.msg) || '监管同步入队失败'
 		await recordLog(
 			user,
@@ -3223,7 +3297,9 @@ async function createV2(user, payload, requestId, token, options = {}) {
 		token,
 		requestId,
 		user,
-		'sale_reg_enqueue_create_failed'
+		'sale_reg_enqueue_create_failed',
+		// The mobile source is already saved and queryable while this single enqueue is running.
+		options.mobile === true
 	)
 	if (regWarning) sideWarnings.push(regWarning)
 	await recordLog(
@@ -4749,6 +4825,7 @@ async function updateV2(user, data, requestId, token) {
 	const payload = data.payload
 	if (!payload) return { code: 400, msg: 'payload 必填' }
 	const ignoreBottleFlowWarning = toBoolean(data.ignore_bottle_flow_warning ?? data.ignoreBottleFlowWarning, false)
+	const scanLocationManaged = toBoolean(data.scan_location_managed ?? data.scanLocationManaged, false)
 	const existingRes = await sales.doc(recordId).get()
 	const existing = (existingRes.data && existingRes.data[0]) || null
 	if (!existing) return { code: 404, msg: '记录不存在' }
@@ -4761,8 +4838,8 @@ async function updateV2(user, data, requestId, token) {
 	saleAccounting.resolveSettlementMode(existing)
 
 	const base = payload.base || {}
-	const outRows = normalizeBottleRows(payload.outRows || [])
-	const backRows = normalizeBottleRows(payload.backRows || [])
+	let outRows = normalizeBottleRows(payload.outRows || [])
+	let backRows = normalizeBottleRows(payload.backRows || [])
 	let depositRows = normalizeDepositRows(payload.depositRows || [])
 	let agentRows = normalizeAgentRows(payload.agentSaleRows || [])
 
@@ -4779,6 +4856,17 @@ async function updateV2(user, data, requestId, token) {
 	const deliveryMan = joinDelivery(base.delivery1, base.delivery2)
 
 	const bizMode = inferBizMode(base, outRows, backRows, agentRows)
+	if (bizMode === 'bottle') {
+		const locationContext = {
+			existingDeliveryCustomerId: existing.delivery_customer_id || existing.customer_id,
+			nextDeliveryCustomerId: deliveryCustomer?._id || customer?._id,
+			existingCarNo: existing.car_no,
+			nextCarNo: base.carNo,
+			clientManaged: scanLocationManaged
+		}
+		outRows = preserveExistingBottleLocationsForUpdate(outRows, existing.out_items, locationContext)
+		backRows = preserveExistingBottleLocationsForUpdate(backRows, existing.back_items, locationContext)
+	}
 	const defaultPricing = resolveSaleDefaultPricing({ deliveryCustomer, billingCustomer: customer })
 	const priceUnit = normalizeSalePriceUnit(base.priceUnit) || defaultPricing.priceUnit || 'kg'
 	const settlementMode = priceUnit === 'm3'
@@ -5394,7 +5482,7 @@ async function removeV2(user, data, requestId, token) {
 		if (isMissingCollectionError(err)) sideWarnings.push('库存流水未同步删除（缺集合）')
 		else throw err
 	}
-	await sales.doc(recordId).remove()
+	await writeSaleSource(db, saleDoc, null, tx => tx.collection('crm_sale_records').doc(recordId).remove())
 	const startLossSyncRes = await syncFillingStartLossAdjustments(
 		user,
 		token,
@@ -5738,7 +5826,12 @@ const main = async (event, context) => {
 		generateRequestId()
 
 	const user = await getUserByToken(token)
-	if (!user) return { code: 401, msg: '未登录或登录已过期' }
+	if (!user || user.is_active === false) return { code: 401, msg: '未登录或登录已过期' }
+	// An active owner who lost sale visibility can still confirm their own sent
+	// operation. The restricted reply contains neither a sale ID nor sale details.
+	if (action === 'getMobileCreateResultV1' && !hasPagePermission(user, '/pages/pda/sale-create', 'view')) {
+		return mobileSaleService.getResult(user, data, true)
+	}
 	const acl = await ensureActionAcl(user, action, PAGE_ACTION_RULES, SUPERADMIN_ONLY_ACTIONS, {
 		recordLog,
 		requestId,
@@ -5746,6 +5839,7 @@ const main = async (event, context) => {
 	})
 	if (!acl.ok) return { code: acl.code || 403, msg: acl.msg || '无权限执行该操作' }
 
+	if (action === 'advanceSaleBottleIndexV1') return { code: 0, data: await advanceSaleBottleIndex(db, data.batchSize, data.reverify === true) }
 	if (action === 'saveWebV1') return webSaleService.submit(user, data, requestId, token)
 	if (action === 'getWebSaveResultV1') return webSaleService.getResult(user, data)
 	if (action === 'resumeWebSaleOperationV1') {
@@ -5755,7 +5849,14 @@ const main = async (event, context) => {
 	}
 	if (action === 'listPdaV1') return pdaSaleRecords.list(user, data)
 	if (action === 'getPdaV1') return pdaSaleRecords.get(user, data)
-	if (action === 'createMobileV1') return mobileSaleService.create(user, data, requestId, token)
+	if (action === 'closeMissingMobileV1') return mobileSaleService.closeMissing(user, data)
+	if (action === 'watchMobileSaleContextV1') return mobileSaleContext.watch(user, data)
+	if (action === 'setMobileSaleVehicleTicketV1') return mobileSaleContext.vehicleTicket(user, data)
+	if (action === 'createMobileV1') {
+		const current = await mobileSaleContext.resolveDue(user)
+		if (!current || current.is_active === false || current.token !== token || !hasPagePermission(current, '/pages/pda/sale-create', 'create')) return { code: 403, msg: '销售权限已变化' }
+		return mobileSaleService.create(current, data, requestId, token)
+	}
 	if (action === 'getMobileCreateResultV1') return mobileSaleService.getResult(user, data)
 	if (action === 'createV2') return createV2(user, data, requestId, token)
 	if (action === 'updateV2') return updateV2(user, data, requestId, token)
