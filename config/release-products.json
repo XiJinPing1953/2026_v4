@@ -57,44 +57,25 @@
       "integrityScope": "deployment"
     },
     "cloud": {
-      "version": "2026.11.28-hebei-return",
+      "version": "2026.11.28-pda-return-temperature",
       "output": "release/cloud",
-      "acceptance": "回瓶扫码按轮次和瓶号取表值，满15分钟后定时提交并核验河北回执。",
+      "acceptance": "回瓶复秤按站点共用当天参考温度，保留旧客户端权限，优化复秤历史和地秤解码。",
       "integrityScope": "deployment",
       "deploymentScope": {
-        "baseCommit": "c80a72a7c79cfc302c1349762a31b8a087c46268",
+        "baseCommit": "4c7150ccb2cbd79f93d49683fbdc3fe0bddafcd9",
         "sourceFiles": [
-          "src/components/domain/pda/PdaHebeiSubmissionStatus.vue",
-          "src/components/domain/pda/PdaReweighRecordsView.vue",
           "src/components/domain/pda/PdaReweighView.vue",
-          "src/composables/pda/usePdaReweigh.js",
           "src/manifest.json",
-          "src/services/api/hebeiFilling.js",
-          "src/services/api/reweigh.js",
-          "src/services/pda/bottle.js",
-          "uniCloud-alipay/cloudfunctions/crm-filling/index.js",
-          "uniCloud-alipay/cloudfunctions/crm-filling/returnReweighRules.js",
-          "uniCloud-alipay/cloudfunctions/crm-filling/returnReweighService.js",
-          "uniCloud-alipay/cloudfunctions/crm-filling/reweighRecords.js",
+          "src/services/pda/floorScaleProtocol.js",
+          "src/services/pda/reweighDraft.js",
+          "src/static/logo.png",
           "uniCloud-alipay/cloudfunctions/crm-hebei-filling/index.js",
-          "uniCloud-alipay/cloudfunctions/crm-hebei-filling/package.json",
-          "uniCloud-alipay/cloudfunctions/crm-hebei-filling/plan.js",
-          "uniCloud-alipay/cloudfunctions/crm-hebei-filling/protocol.js",
-          "uniCloud-alipay/cloudfunctions/crm-hebei-filling/returnWorker.js",
-          "uniCloud-alipay/cloudfunctions/crm-hebei-filling/worker.js",
-          "uniCloud-alipay/database/crm_hebei_return_jobs.index.json",
-          "uniCloud-alipay/database/crm_hebei_return_jobs.schema.json",
-          "uniCloud-alipay/database/crm_return_reweighs.schema.json"
+          "uniCloud-alipay/cloudfunctions/crm-hebei-filling/worker.js"
         ],
         "functions": [
-          "crm-filling",
           "crm-hebei-filling"
         ],
-        "databaseFiles": [
-          "crm_hebei_return_jobs.index.json",
-          "crm_hebei_return_jobs.schema.json",
-          "crm_return_reweighs.schema.json"
-        ]
+        "databaseFiles": []
       }
     },
     "tank-gateway": {
@@ -145,43 +126,24 @@
       "integrityScope": "deployment"
     },
     "pda": {
-      "version": "1.0.92",
+      "version": "1.0.93",
       "output": "release/pda",
-      "acceptance": "回瓶扫码按轮次和瓶号取表值，满15分钟后定时提交并核验河北回执。",
+      "acceptance": "回瓶复秤按站点共用当天参考温度，保留旧客户端权限，优化复秤历史和地秤解码。",
       "deploymentScope": {
-        "baseCommit": "c80a72a7c79cfc302c1349762a31b8a087c46268",
+        "baseCommit": "4c7150ccb2cbd79f93d49683fbdc3fe0bddafcd9",
         "sourceFiles": [
-          "src/components/domain/pda/PdaHebeiSubmissionStatus.vue",
-          "src/components/domain/pda/PdaReweighRecordsView.vue",
           "src/components/domain/pda/PdaReweighView.vue",
-          "src/composables/pda/usePdaReweigh.js",
           "src/manifest.json",
-          "src/services/api/hebeiFilling.js",
-          "src/services/api/reweigh.js",
-          "src/services/pda/bottle.js",
-          "uniCloud-alipay/cloudfunctions/crm-filling/index.js",
-          "uniCloud-alipay/cloudfunctions/crm-filling/returnReweighRules.js",
-          "uniCloud-alipay/cloudfunctions/crm-filling/returnReweighService.js",
-          "uniCloud-alipay/cloudfunctions/crm-filling/reweighRecords.js",
+          "src/services/pda/floorScaleProtocol.js",
+          "src/services/pda/reweighDraft.js",
+          "src/static/logo.png",
           "uniCloud-alipay/cloudfunctions/crm-hebei-filling/index.js",
-          "uniCloud-alipay/cloudfunctions/crm-hebei-filling/package.json",
-          "uniCloud-alipay/cloudfunctions/crm-hebei-filling/plan.js",
-          "uniCloud-alipay/cloudfunctions/crm-hebei-filling/protocol.js",
-          "uniCloud-alipay/cloudfunctions/crm-hebei-filling/returnWorker.js",
-          "uniCloud-alipay/cloudfunctions/crm-hebei-filling/worker.js",
-          "uniCloud-alipay/database/crm_hebei_return_jobs.index.json",
-          "uniCloud-alipay/database/crm_hebei_return_jobs.schema.json",
-          "uniCloud-alipay/database/crm_return_reweighs.schema.json"
+          "uniCloud-alipay/cloudfunctions/crm-hebei-filling/worker.js"
         ],
         "functions": [
-          "crm-filling",
           "crm-hebei-filling"
         ],
-        "databaseFiles": [
-          "crm_hebei_return_jobs.index.json",
-          "crm_hebei_return_jobs.schema.json",
-          "crm_return_reweighs.schema.json"
-        ]
+        "databaseFiles": []
       },
       "integrityScope": "deployment",
       "artifactType": "apk"
