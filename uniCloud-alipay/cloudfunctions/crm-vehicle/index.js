@@ -1,19 +1,25 @@
 'use strict'
 
-let ensureActionAcl = null
+let aclHelpers
 try {
-	;({ ensureActionAcl } = require('../common/pageAcl'))
+	aclHelpers = require('../common/pageAcl')
 } catch (err) {
 	console.warn('[crm-vehicle] fallback to local pageAcl helpers', err && err.message)
-	;({ ensureActionAcl } = require('./pageAclLocal'))
+	aclHelpers = require('./pageAclLocal')
 }
 const db = uniCloud.database()
 const dbCmd = db.command
 
+const cargo = require('./cargo').createCargoService(db, aclHelpers)
+const { ensureActionAcl } = aclHelpers
 const users = db.collection('crm_users')
 const logs = db.collection('crm_operation_logs')
 const vehicles = db.collection('crm_vehicles')
 const PAGE_ACTION_RULES = {
+	cargoResult: [{ pagePath: '/pages/pda/sale-create', action: 'create' }],
+	cargoSubmit: [{ pagePath: '/pages/pda/sale-create', action: 'create' }],
+	cargoBoard: [{ pagePath: '/pages/vehicle/list', action: 'view' }, { pagePath: '/pages/pda/sale-create', action: 'view' }],
+	cargoReceipt: [{ pagePath: '/pages/vehicle/list', action: 'view' }, { pagePath: '/pages/pda/sale-create', action: 'view' }],
 	listV1: [{ pagePath: '/pages/vehicle/list', action: 'view' }, { pagePath: '/pages/pda/sale-create', action: 'view' }],
 	getV1: [{ pagePath: '/pages/vehicle/list', action: 'view' }, { pagePath: '/pages/vehicle/edit', action: 'view' }],
 	resolveQrCodeV1: [{ pagePath: '/pages/pda/sale-create', action: 'view' }],
@@ -278,6 +284,7 @@ exports.main = async (event, context) => {
 	})
 	if (!acl.ok) return { code: acl.code, msg: acl.msg }
 
+	if (['cargoSubmit', 'cargoResult', 'cargoBoard', 'cargoReceipt'].includes(action)) return cargo(user, action, data)
 	if (action === 'listV1') return listV1(user, data)
 	if (action === 'getV1') return getV1(user, data)
 	if (action === 'resolveQrCodeV1') return resolveQrCodeV1(user, data)
