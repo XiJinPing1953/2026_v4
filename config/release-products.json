@@ -172,31 +172,24 @@
       "integrityScope": "deployment"
     },
     "pda": {
-      "version": "1.0.96",
+      "version": "1.0.97",
       "output": "release/pda",
-      "acceptance": "绑定车账号扫码装卸，回执出装车单，保留 1.0.95 吊秤读数。",
+      "acceptance": "指定车辆正式单闭环，仅独立试点入口。",
       "deploymentScope": {
-        "baseCommit": "e9b8c1f9c586365f93c13b12c94ec7922cdb46c3",
+        "baseCommit": "3982060d55de66323bad901c1eb401e8e120d79e",
         "sourceFiles": [
-          "src/components/domain/pda/PdaHomeView.vue",
           "src/components/domain/pda/PdaVehicleCargoView.vue",
           "src/components/domain/vehicle/VehicleCargoDetails.vue",
-          "src/composables/pda/usePdaSalePrinter.js",
           "src/composables/pda/useVehicleCargo.js",
           "src/composables/useVehicleCargoBoard.js",
           "src/manifest.json",
-          "src/pages.json",
-          "src/pages/pda/vehicle-cargo.vue",
-          "src/services/api/vehicleCargo.js",
-          "src/services/pageAcl.js",
-          "src/services/pda/entry.js",
-          "src/services/pda/vehicleCargoPrint.js"
+          "src/services/pda/appUpdate.js"
         ],
         "functions": [],
         "databaseFiles": []
       },
       "integrityScope": "deployment",
-      "artifactType": "wgt"
+      "artifactType": "apk"
     }
   }
 }

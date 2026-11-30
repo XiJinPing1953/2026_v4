@@ -15,7 +15,7 @@ export function useVehicleCargoBoard(vehicleId, current) {
     reading.value = true
     try {
       const before = older ? board.value.history[board.value.history.length - 1]?.revision : undefined
-      const result = await vehicleCargo('cargoBoard', { vehicleId, before }, valid)
+      const result = await vehicleCargo('cargoBoard', { vehicleId, before, cargoProtocol: 2 }, valid)
       if (!valid()) return
       if (result.code !== 0) throw Error(result.msg)
       const next = result.data

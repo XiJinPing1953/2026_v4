@@ -1,5 +1,5 @@
 // WGT 只更新资源；原生插件/权限变化须重新安装 APK。
-export const PDA_UPDATE_ROOT = 'https://env-00jxuffegf2n-static.normal.cloudstatic.cn/pda-updates/'
+export const PDA_UPDATE_ROOT = 'https://env-00jxuffegf2n-static.normal.cloudstatic.cn/cargo-pilot/pda-updates/'
 export const PDA_APP_ID = '__UNI__756A841'
 export function compareAppVersion(a, b) {
  const valid = v => /^\d+\.\d+\.\d+$/.test(String(v || ''))

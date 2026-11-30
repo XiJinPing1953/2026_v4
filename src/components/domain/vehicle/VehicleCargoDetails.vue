@@ -9,10 +9,10 @@
       <text v-if="!board.revision">尚无装卸记录</text>
       <template v-else>
         <text>当前 {{ board.bottles.length }} 瓶</text>
-        <text v-if="board.bottles.length" class="numbers">{{ board.bottles.map(b => b.no).join('、') }}</text>
+        <text v-if="board.bottles.length" class="numbers">{{ board.bottles.map(b => b.no + (b.kind === 'full' ? '（重瓶）' : b.kind === 'empty' ? '（空瓶）' : '')).join('、') }}</text>
         <text class="cargo-title">装卸流水</text>
         <view class="record" v-for="batch in board.history" :key="batch.id">
-          <text>{{ batch.direction === 'load' ? '装车' : '卸车' }} {{ batch.bottles.length }} 瓶 · 第 {{ batch.revision }} 单</text>
+          <text>{{ labels[batch.direction] || '车辆流水' }} {{ batch.bottles.length }} 瓶 · 第 {{ batch.revision }} 单</text>
           <text class="meta">{{ cargoTime(batch.at) }}　{{ batch.operator }}</text>
           <text class="numbers">{{ batch.bottles.map(b => b.no).join('、') }}</text>
           <slot name="action" :batch="batch" />
@@ -26,6 +26,7 @@
 <script setup>
 import AppButton from '@/components/base/AppButton.vue'
 import { cargoTime } from '@/services/pda/vehicleCargoPrint'
+const labels = { load: '装车', unload: '卸车', sale_out: '销售出瓶', sale_back: '销售回瓶' }
 defineProps({ board: Object, reading: Boolean, error: String })
 defineEmits(['refresh', 'older'])
 </script>
