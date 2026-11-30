@@ -1,0 +1,21 @@
+[
+  {
+    "IndexName": "idx_cargo_vehicle_revision",
+    "MgoKeySchema": {
+      "MgoIndexKeys": [
+        {
+          "Name": "vehicleId",
+          "Direction": "1",
+          "Type": "varchar"
+        },
+        {
+          "Name": "revision",
+          "Direction": "-1",
+          "Type": "double"
+        }
+      ],
+      "MgoIsUnique": true,
+      "MgoIsSparse": true
+    }
+  }
+]
