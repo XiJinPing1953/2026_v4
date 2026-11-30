@@ -23,6 +23,7 @@
 | 支付宝云 | `69480c6`。以正式空间原文件为基线，保留现有销售追加、定时器及权限文件。重新下载逐文件核验 `crm-vehicle`、`crm-sale`、`crm-filling`，四份表结构均核验。 |
 | 试点网页 | `66461ec`。两域各 233 个构建文件已回读，另已复用并核对正式站登录标志。浏览器从试点车辆链接跳转至同目录的正式登录页。 |
 | 试点 APK | `1b4184f`，版本 1.0.97/198，17,548,047 字节。包名、原公司签名、高德配置、扫码/打印及地秤组件、正式空间和应用代码已从 APK 核对。APK SHA-256 为 `77da46c52fa43f42d881e0eb5bfae8f6c51415d189e2adb8479281eeec9e215c`。两域均回读专用 APK、WGT 与元数据。 |
+| 试点机安装 | i6310（尾号 904c）已保留数据覆盖安装。Android 回读 1.0.97/198，已安装 APK 摘要与发布包一致。应用启动后可见 1.0.97、“装车扫码”和“卸车扫码”。[设备安装回执](../../outputs/trust-audit/vehicle-cargo-pilot/installation-904c.json) |
 | 隔离业务验证 | 集成源码 117 项、线上版本基线组装的发布候选 100 项通过。含混合销售回滚、客户老瓶回收、两个正式回瓶单抢同瓶、另一辆车原单已存但客户投影延迟、冻结草稿重试、手输与扫码去重、原单补打和空车换车。生产实单、真机数字键盘、实瓶扫码及打印机出纸待现场验证。 |
 
 [领域规则](../domains/pda.md#p-28-可换车的正式单试点2026-11-30) · [云函数](../../uniCloud-alipay/cloudfunctions/common/vehicleCargoPilot.js) · [PDA 装卸](../../src/composables/pda/useVehicleCargo.js) · [网页切车](../../src/components/domain/vehicle/VehicleCargoPilotControl.vue) · [云端回读](../../outputs/trust-audit/vehicle-cargo-pilot/cloud-final-receipt.json) · [网页双域核验](../../outputs/trust-audit/vehicle-cargo-pilot/web-host-receipt.json) · [安装包双域核验](../../outputs/trust-audit/vehicle-cargo-pilot/pda-host-receipt.json)
