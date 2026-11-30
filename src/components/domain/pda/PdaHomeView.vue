@@ -17,6 +17,16 @@
 
 		<AppSection title="快捷入口">
 			<view class="action-grid">
+				<template v-if="canCargo">
+					<view class="action-card" @click="go('/pages/pda/vehicle-cargo?direction=load')">
+						<text class="action-card__title">装车扫码</text>
+						<text class="action-card__desc">登记本车装瓶，打印装车单</text>
+					</view>
+					<view class="action-card" @click="go('/pages/pda/vehicle-cargo?direction=unload')">
+						<text class="action-card__title">卸车扫码</text>
+						<text class="action-card__desc">登记卸下的瓶子</text>
+					</view>
+				</template>
 				<view v-if="canSales" class="action-card" @click="openSales">
 					<text class="action-card__title">销售记录</text>
 					<text class="action-card__desc">{{ isNative ? '查销售、打印销售单' : '按日期和客户查看销售明细' }}</text>
@@ -60,6 +70,8 @@ const currentUser = getUser() || {}
 const isNative = isPdaAppMode()
 const roleLabel = ({ superadmin: '超级管理员', admin: '管理员', finance: '财务', pda_operator: '现场操作员', safety_inspector: '安全巡检员', user: '普通用户' })[currentUser.role_template || currentUser.role] || '其他角色'
 const canRecords = isNative && (canViewPage('/pages/pda/return-reweigh') || canViewPage('/pages/pda/reweigh'))
+const canCargo = isNative && currentUser.role === 'pda_operator' && !!currentUser.mobile_sale_defaults?.vehicle_id &&
+	canViewPage('/pages/pda/sale-create') && canPageAction('/pages/pda/sale-create', 'create')
 const canSales = canViewPage('/pages/pda/sale-create')
 const salesOpened = ref(false), showSales = ref(false), salesRef = ref(null)
 const showRecords = ref(false)

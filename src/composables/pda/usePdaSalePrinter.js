@@ -10,7 +10,7 @@ let recentPrinter = null
 onAuthIdentityChange(user => {
  if (recentPrinter && user?._id !== recentPrinter.owner) recentPrinter = null
 })
-export function usePdaSalePrinter(active) {
+export function usePdaReceiptPrinter(active, document) {
  const owner=String(getUser()?._id||''), valid=()=>active()&&owner&&owner===String(getUser()?._id||'')
  const status=ref('打印机未连接'),busy=ref(false),connecting=ref(false),connected=ref(false)
  let session=null,connectionEpoch=0,printEpoch=0,timer=null,printerAddress=''
@@ -80,15 +80,51 @@ export function usePdaSalePrinter(active) {
   printEpoch++
   status.value = connected.value ? '已停止；已发送的页请查看出纸' : '打印机已断开，打印已停止；请核对已出纸页后重连'
  }
- async function print(id,{automatic=false,operationId=''}={}){if(!valid()||busy.value)return;const key=`pda_sale_print_v1:${owner}:${operationId||id}`
- busy.value=true;const ticket=printEpoch;let sent=0
- try{if(automatic){if(!eligible.has(operationId))return;eligible.delete(operationId);if(uni.getStorageSync(key))return;uni.setStorageSync(key,'attempted');if(uni.getStorageSync(key)!=='attempted')throw Error('打印状态无法保存')}
- if(!session?.connected)throw Error('记录已保存，打印机未连接，请手动补打')
- const result=await getPdaSale(id, { shouldContinue: () => ticket === printEpoch && valid() });if(ticket!==printEpoch||!valid())return;if(result.code!==0)throw Error(result.msg)
- const pages=salePrintPages(result.data)
- for(const copy of ['留底联','客户联'])for(const page of pages){if(ticket!==printEpoch||!valid())return;if(!session?.connected)throw Error('打印已停止，请核对出纸后补打');status.value=`正在发送${copy} ${page.page}/${page.total}`;await session.sendDocument(()=>writeSalePage(plus.android,page,printerAddress,copy));sent++}
- if(ticket===printEpoch)status.value=`已发送两联（留底联、客户联），共 ${sent} 页，请查看出纸`
- }catch(e){if(ticket===printEpoch)status.value=(sent?`已发送 ${sent} 页；`:'')+(e.message||'发送结果不明，请查看出纸后补打')}finally{busy.value=false}}
+ async function print(id, { automatic = false, operationId = '' } = {}) {
+  if (!valid() || busy.value) return
+  const key = document.storagePrefix + ':' + owner + ':' + (operationId || id)
+  busy.value = true
+  const ticket = printEpoch
+  const current = () => ticket === printEpoch && valid()
+  let sent = 0
+  try {
+   if (automatic) {
+    if (!eligible.delete(operationId) || uni.getStorageSync(key)) return
+    uni.setStorageSync(key, 'attempted')
+    if (uni.getStorageSync(key) !== 'attempted') throw Error('打印状态无法保存')
+   }
+   if (!session?.connected) throw Error('记录已保存，打印机未连接，请手动补打')
+   const result = await document.read(id, current)
+   if (!current()) return
+   if (result.code !== 0) throw Error(result.msg)
+   const pages = document.pages(result.data)
+   for (const copy of document.copies) {
+    for (const page of pages) {
+     if (!current()) return
+     if (!session?.connected) throw Error('打印已停止，请核对出纸后补打')
+     status.value = `正在发送${copy} ${page.page}/${page.total}`
+     await session.sendDocument(() => document.write(plus.android, page, printerAddress, copy))
+     sent++
+    }
+   }
+   if (current()) status.value = document.sent(sent)
+  } catch (error) {
+   if (current()) status.value = (sent ? `已发送 ${sent} 页；` : '') + (error.message || '发送结果不明，请查看出纸后补打')
+  } finally { busy.value = false }
+ }
  onBeforeUnmount(close)
- return{status,busy,connecting,connected,connect,resume,close,stop,print,arm:id=>{if(id)eligible.add(id)},confirmed:r=>r?.sourceSaved&&r.sourceExists!==false&&r.saleId?print(r.saleId,{automatic:true,operationId:r.operationId}):null}
+ return { status, busy, connecting, connected, connect, resume, close, stop, print, arm: id => { if (id) eligible.add(id) } }
+}
+
+export function usePdaSalePrinter(active) {
+ const printer = usePdaReceiptPrinter(active, {
+  storagePrefix: 'pda_sale_print_v1',
+  copies: ['留底联', '客户联'],
+  read: (id, current) => getPdaSale(id, { shouldContinue: current }),
+  pages: data => salePrintPages(data),
+  write: (...args) => writeSalePage(...args),
+  sent: count => `已发送两联（留底联、客户联），共 ${count} 页，请查看出纸`
+ })
+ return { ...printer, confirmed: r => r?.sourceSaved && r.sourceExists !== false && r.saleId
+  ? printer.print(r.saleId, { automatic: true, operationId: r.operationId }) : null }
 }

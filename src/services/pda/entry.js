@@ -40,6 +40,7 @@ const NATIVE_PAGE_PATHS = new Set([
 	'/pages/pda/floor-reweigh',
 	'/pages/pda/floor-return-reweigh',
 	'/pages/pda/floor-calibration',
+	'/pages/pda/vehicle-cargo',
 	'/pages/pda/sale-create',
 	'/pages/bottle/timeline'
 ])

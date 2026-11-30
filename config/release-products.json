@@ -172,17 +172,25 @@
       "integrityScope": "deployment"
     },
     "pda": {
-      "version": "1.0.95",
+      "version": "1.0.96",
       "output": "release/pda",
-      "acceptance": "首页吊秤读数。原始公斤数保留协议精度，缺测留空。秤内零点和实时 AD 待厂家提供读取协议。",
+      "acceptance": "绑定车账号扫码装卸，回执出装车单，保留 1.0.95 吊秤读数。",
       "deploymentScope": {
-        "baseCommit": "0139319d6299f8a27339324ab3c0c9d052d74b44",
+        "baseCommit": "e9b8c1f9c586365f93c13b12c94ec7922cdb46c3",
         "sourceFiles": [
-          "src/components/domain/pda/PdaHangingScaleReadings.vue",
           "src/components/domain/pda/PdaHomeView.vue",
-          "src/composables/pda/useHangingScaleReadings.js",
+          "src/components/domain/pda/PdaVehicleCargoView.vue",
+          "src/components/domain/vehicle/VehicleCargoDetails.vue",
+          "src/composables/pda/usePdaSalePrinter.js",
+          "src/composables/pda/useVehicleCargo.js",
+          "src/composables/useVehicleCargoBoard.js",
           "src/manifest.json",
-          "src/services/pda/bleScaleCore.js"
+          "src/pages.json",
+          "src/pages/pda/vehicle-cargo.vue",
+          "src/services/api/vehicleCargo.js",
+          "src/services/pageAcl.js",
+          "src/services/pda/entry.js",
+          "src/services/pda/vehicleCargoPrint.js"
         ],
         "functions": [],
         "databaseFiles": []
