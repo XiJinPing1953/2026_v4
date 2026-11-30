@@ -168,6 +168,10 @@
 			"style": { "navigationBarTitleText": "秤台校准", "app-plus": { "animationType": "none", "animationDuration": 0 } }
 		},
 		{
+			"path": "pages/pda/vehicle-cargo",
+			"style": { "navigationBarTitleText": "车辆装卸" }
+		},
+		{
 			"path": "pages/pda/sale-create",
 			"style": {
 				"navigationBarTitleText": "手机称重销售",
