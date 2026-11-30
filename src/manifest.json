@@ -75,6 +75,7 @@
         }
     },
     /* 快应用特有相关 */
+    "h5" : { "router" : { "mode" : "hash", "base" : "/cargo-pilot/" } },
     "quickapp" : {},
     /* 小程序特有相关 */
     "mp-weixin" : {

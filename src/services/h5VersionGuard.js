@@ -1,6 +1,6 @@
-const LAST_CHECK_AT_KEY = '__crm_h5_version_last_check_at__'
-const LAST_REMOTE_ENTRY_KEY = '__crm_h5_version_last_remote_entry__'
-const RELOAD_ONCE_KEY = '__crm_h5_version_reload_once__'
+const LAST_CHECK_AT_KEY = '__crm_pilot_h5_version_last_check_at__'
+const LAST_REMOTE_ENTRY_KEY = '__crm_pilot_h5_version_last_remote_entry__'
+const RELOAD_ONCE_KEY = '__crm_pilot_h5_version_reload_once__'
 const CHECK_INTERVAL_MS = 30 * 1000
 
 function isH5Runtime() {
@@ -28,7 +28,7 @@ function getCurrentEntryScriptPath() {
 
 async function fetchVersionMeta() {
 	const stamp = nowMs()
-	const response = await fetch(`/version.json?_t=${stamp}`, {
+	const response = await fetch(`/cargo-pilot/version.json?_t=${stamp}`, {
 		cache: 'no-store',
 		headers: {
 			'cache-control': 'no-cache'

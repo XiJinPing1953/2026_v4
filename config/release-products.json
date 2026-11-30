@@ -6,18 +6,19 @@
   },
   "products": {
     "web": {
-      "version": "2026.11.30-vehicle-cargo.1",
+      "version": "cargo-pilot",
       "output": "dist/build/web",
-      "acceptance": "车辆档案查看本车车载清单和分页装卸历史。",
+      "acceptance": "指定车辆正式单闭环，仅独立试点入口。",
       "deploymentScope": {
-        "baseCommit": "1b92f89c5443b7bc90d7b6ed90875702e49a0e93",
+        "baseCommit": "7264a4d619d0ed5559c1347c31a8287441dd7dbb",
         "sourceFiles": [
           "src/components/domain/vehicle/VehicleCargoDetails.vue",
           "src/components/domain/vehicle/VehicleCargoPanel.vue",
+          "src/components/domain/vehicle/VehicleCargoPilotControl.vue",
           "src/components/domain/vehicle/VehicleListView.vue",
           "src/composables/useVehicleCargoBoard.js",
-          "src/services/api/vehicleCargo.js",
-          "src/services/pda/vehicleCargoPrint.js"
+          "src/manifest.json",
+          "src/services/h5VersionGuard.js"
         ],
         "functions": [],
         "databaseFiles": []

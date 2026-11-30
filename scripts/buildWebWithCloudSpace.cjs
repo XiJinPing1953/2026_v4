@@ -80,7 +80,7 @@ function verifyOutput() {
 	if (!fs.existsSync(indexPath)) throw new Error('云空间 Web 构建失败：缺少 dist/build/web/index.html')
 	const entryScript = readEntryScript(fs.readFileSync(indexPath, 'utf8'))
 	if (!entryScript) throw new Error('云空间 Web 构建失败：未找到入口脚本')
-	const entryPath = path.join(OUTPUT_DIR, entryScript.replace(/^\/+/, ''))
+	const entryPath = path.join(OUTPUT_DIR, entryScript.replace(/^\/cargo-pilot\//, ''))
 	if (!fs.existsSync(entryPath)) throw new Error(`云空间 Web 构建失败：缺少入口脚本 ${entryScript}`)
 	if (!fs.readFileSync(entryPath, 'utf8').includes(SPACE_ID)) {
 		throw new Error(`云空间 Web 构建失败：入口脚本未包含 ${SPACE_ID}`)
