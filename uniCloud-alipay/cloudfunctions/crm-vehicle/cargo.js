@@ -88,7 +88,7 @@ function createCargoService(db, acl) {
         if (!!claim !== aboard.has(row.id)) throw Error('车上清单与归属不一致')
         if (loading === !!claim) throw problem(422, row.no + (loading ? ' 已在本车' : ' 不在本车') + '，请核对本批清单')
         if (trial && claim && claim.pilotRevision !== trial.revision) throw problem(422, row.no + ' 与当前试点不符')
-        rows.push(trial ? await pilot.stationRow(tx, db.command, input.direction, row, bottle, aboard.get(row.id)) : row)
+        rows.push(trial ? await pilot.stationRow(tx, db.command, input.direction, row, bottle, aboard.get(row.id), trial) : row)
       }
     }
     return rows

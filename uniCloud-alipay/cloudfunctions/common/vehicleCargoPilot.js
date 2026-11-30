@@ -44,7 +44,42 @@ async function select(db, user, input) {
   }
 }
 
-async function stationRow(tx, command, direction, row, archive, onboard) {
+// Sales and their bottle references commit together, before customer and movement projections.
+// Read the same primary-key ranges used by saleBottleIndex. Every new sale has these links.
+async function recentSaleForBottle(tx, command, number, since, excluding) {
+  const prefix = createHash('sha256').update(number).digest('hex').slice(0, 32)
+  let cursor = prefix, newest = null
+  for (;;) {
+    const range = command.and([{ _id: command.gt(cursor) }, { _id: command.lt(prefix + 'g') }])
+    const links = (await tx.collection('crm_sale_bottle_refs').where(range).orderBy('_id', 'asc').limit(100).get()).data
+    if (!Array.isArray(links)) throw Error('销售依据未读完')
+    if (!links.length) return newest
+    for (const ref of links) {
+      if (ref.bottle_no !== number || ref._id <= cursor || !ref.sale_id) throw Error('单瓶销售依据异常')
+      cursor = ref._id
+    }
+    const ids = links.map(link => link.sale_id).filter(id => id !== excluding)
+    if (ids.length) {
+      const rows = (await tx.collection('crm_sale_records').where({ _id: command.in(ids) }).field({
+        created_at: true, updated_at: true, pda_append_revision: true, customer_id: true, delivery_customer_id: true,
+        out_items: true, back_items: true
+      }).limit(ids.length).get()).data
+      if (rows.length !== ids.length) throw Error('销售原单暂未读全，请稍后核对')
+      for (const sale of rows) {
+        const at = Number(sale.pda_append_revision ? sale.updated_at : sale.created_at)
+        if (!(at >= since) || (newest && at < newest.at)) continue
+        const out = sale.out_items?.some(item => no(item.bottle_no) === number)
+        const back = sale.back_items?.some(item => no(item.bottle_no) === number)
+        if (!out && !back) continue
+        if (newest?.at === at || (out && back)) refuse(number + ' 同时有多笔销售依据，请先核对')
+        newest = { at, back: !!back, customerId: customer(sale) }
+      }
+    }
+    if (links.length < 100) return newest
+  }
+}
+
+async function stationRow(tx, command, direction, row, archive, onboard, trial) {
   if (direction === 'unload') {
     if (onboard?.kind !== 'empty') refuse(row.no + ' 不是本车销售回收的空瓶')
     const key = 'unload-' + row.id
@@ -62,6 +97,8 @@ async function stationRow(tx, command, direction, row, archive, onboard) {
   if (!fill || no(fill.bottle_no) !== row.no || (fill.record_type || 'normal_fill') !== 'normal_fill' ||
       (fill.status && fill.status !== 'completed') || !(fill.fill_weight > 0) ||
       (unloaded && !(fill.created_at > unloaded.at))) refuse(row.no + ' 没有可用于本次装车的站内灌装记录')
+  const sale = await recentSaleForBottle(tx, command, row.no, trial.changedAt)
+  if (sale && !(fill.created_at > sale.at)) refuse(row.no + ' 在这次灌装后已有销售原单，请先核对流向')
   const consumedKey = 'fill-' + fill._id
   if (await one(tx, CONTROL, consumedKey)) refuse(row.no + ' 的这次灌装已经装过车')
   await tx.collection(CONTROL).add({ _id: consumedKey, bottleId: row.id, at: Date.now() })
@@ -137,12 +174,14 @@ async function applySale(tx, command, before, after, saleId) {
   const head = await one(tx, HEADS, vehicle._id)
   const aboard = new Map((head?.bottles || []).map(row => [row.id, row]))
   const seen = new Set()
+  const previousNumbers = new Set([...(before?.out_items || []), ...(before?.back_items || [])].map(item => no(item.bottle_no)))
   let revision = head?.revision || 0
   for (const [direction, rows] of [['sale_out', out], ['sale_back', back]]) {
     if (!rows.length) continue
     const bottles = []
     for (const entry of rows) {
       const number = no(entry.bottle_no)
+      if (previousNumbers.has(number)) refuse(number + ' 已在本销售单中登记')
       const nums = /^\d+$/.test(number) ? [number, Number(number)] : [number]
       const archives = (await tx.collection('crm_bottles').where({ bottle_no: command.in(nums) }).limit(2).get()).data
       const bottle = archives[0]
@@ -159,6 +198,8 @@ async function applySale(tx, command, before, after, saleId) {
       } else {
         if (!customer(after) || bottle.current_customer_id !== customer(after)) refuse(number + ' 不在本单送达客户名下')
         if (claim || aboard.has(bottle._id)) refuse(number + ' 已在车上，请核对归属')
+        const latest = await recentSaleForBottle(tx, command, number, pilot.changedAt, saleId)
+        if (latest && (latest.back || latest.customerId !== customer(after))) refuse(number + ' 最新正式销售单与本次客户回瓶不符')
         const lastUnload = await one(tx, CONTROL, 'unload-' + bottle._id)
         if (lastUnload) {
           // A stale customer projection immediately after unloading cannot create a second return.
