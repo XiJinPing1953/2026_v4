@@ -57,38 +57,33 @@
       "integrityScope": "deployment"
     },
     "cloud": {
-      "version": "2026.11.30-rotating-cargo",
+      "version": "2026.11.30-pilot-billing-return",
       "output": "release/cloud",
-      "acceptance": "Default off, only the selected vehicle uses formal cargo tracking.",
+      "acceptance": "试点车 PDA 在结算客户处回收其送达客户的瓶，按原客户扣存瓶，原单及车上空瓶同步记一次。",
       "integrityScope": "deployment",
       "deploymentScope": {
-        "baseCommit": "7ff06dd68560b2995bad6449973e18ea7a1c1336",
+        "baseCommit": "69480c651be0fda0683f3f55a000d8ce88ec6bf7",
         "sourceFiles": [
+          "uniCloud-alipay/cloudfunctions/common/pilotReturnStock.js",
           "uniCloud-alipay/cloudfunctions/common/vehicleCargoPilot.js",
-          "uniCloud-alipay/cloudfunctions/crm-filling/index.js",
-          "uniCloud-alipay/cloudfunctions/crm-filling/vehicleCargoPilotLocal.js",
+          "uniCloud-alipay/cloudfunctions/crm-customer-settlement/index.js",
+          "uniCloud-alipay/cloudfunctions/crm-customer-settlement/pilotReturnStockLocal.js",
           "uniCloud-alipay/cloudfunctions/crm-sale/index.js",
           "uniCloud-alipay/cloudfunctions/crm-sale/mobileSaleCreate.js",
+          "uniCloud-alipay/cloudfunctions/crm-sale/pdaSaleAppend.js",
+          "uniCloud-alipay/cloudfunctions/crm-sale/pilotBillingReturns.js",
+          "uniCloud-alipay/cloudfunctions/crm-sale/pilotReturnStockLocal.js",
           "uniCloud-alipay/cloudfunctions/crm-sale/saleSourceWrite.js",
           "uniCloud-alipay/cloudfunctions/crm-sale/vehicleCargoPilotLocal.js",
-          "uniCloud-alipay/cloudfunctions/crm-vehicle/cargo.js",
-          "uniCloud-alipay/cloudfunctions/crm-vehicle/index.js",
-          "uniCloud-alipay/cloudfunctions/crm-vehicle/vehicleCargoPilotLocal.js",
-          "uniCloud-alipay/database/crm_vehicle_cargo_batches.schema.json",
-          "uniCloud-alipay/database/crm_vehicle_cargo_bottles.schema.json",
-          "uniCloud-alipay/database/crm_vehicle_cargo_heads.schema.json",
-          "uniCloud-alipay/database/crm_vehicle_cargo_pilot.schema.json"
+          "uniCloud-alipay/database/crm_sale_records.schema.json",
+          "uniCloud-alipay/database/schema/crm_sale_records.schema.json"
         ],
         "functions": [
-          "crm-vehicle",
-          "crm-sale",
-          "crm-filling"
+          "crm-customer-settlement",
+          "crm-sale"
         ],
         "databaseFiles": [
-          "crm_vehicle_cargo_batches.schema.json",
-          "crm_vehicle_cargo_bottles.schema.json",
-          "crm_vehicle_cargo_heads.schema.json",
-          "crm_vehicle_cargo_pilot.schema.json"
+          "crm_sale_records.schema.json"
         ],
         "aclCanonicalRevisions": {
           "crm-sale": {
@@ -101,14 +96,10 @@
               "sha256": "c5414274da0b0eab175341df8e9ecfa3c219e61860df64613aff1599dd7dd641"
             }
           },
-          "crm-vehicle": {
-            "helper": {
-              "commit": "e162288e34345b0bf223a46d5c898c303feb16dd",
-              "sha256": "2b7c980403ffb09218bd751f43999e12e82d8e263e060bfa47c4266a70ce0edb"
-            },
+          "crm-customer-settlement": {
             "registry": {
-              "commit": "e162288e34345b0bf223a46d5c898c303feb16dd",
-              "sha256": "c5414274da0b0eab175341df8e9ecfa3c219e61860df64613aff1599dd7dd641"
+              "commit": "a1163058634aea177b7140dd3aed39d34896016d",
+              "sha256": "370723ae79e35179450acd1d336b256ed16beeda192a9dd0203a165704844477"
             }
           }
         }

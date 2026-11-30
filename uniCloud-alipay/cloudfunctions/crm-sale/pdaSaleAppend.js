@@ -1,6 +1,7 @@
 'use strict'
 const { hash } = require('./webSaleSave')
 const { normalizeRows } = require('./mobileSaleCreate')
+const { previewPickups } = require('./pilotBillingReturns')
 const { writeSaleSource } = require('./saleSourceWrite')
 const { assertOffsetSourceEditable } = require('./saleOffsetGuard')
 const { assertCustomerAdjustmentSourceMutable } = require('./customerAdjustmentGuardLocal')
@@ -27,7 +28,7 @@ function version(sale) {
   return hash(business)
 }
 
-function merge(sale, outRows, backRows) {
+function merge(sale, outRows, backRows, pickupNumbers = new Map()) {
   if (!outRows.length && !backRows.length) reject('请先称一只要补录的瓶', 400)
   if (!Array.isArray(sale.deposit_rows)) reject('原单存瓶快照缺失，请核对原单')
   const outs = sale.out_items || [], backs = sale.back_items || []
@@ -42,7 +43,7 @@ function merge(sale, outRows, backRows) {
     registered.add(no(row))
   }
   for (const row of backRows) {
-    if (!deposits.delete(no(row))) reject(row.bottle_no + ' 号瓶不在原单客户存瓶中，请核对余液瓶')
+    if (!deposits.delete(no(row)) && !pickupNumbers.has(no(row))) reject(row.bottle_no + ' 号瓶不在原单客户存瓶中，请核对余液瓶')
   }
   for (const row of outRows) {
     if (deposits.has(no(row))) reject(row.bottle_no + ' 号瓶已在客户处，请核对出瓶')
@@ -89,11 +90,12 @@ function createHandler({ db, mobile, resolveCustomerRefs, flowWarnings, canCreat
     const outRows = normalizeRows(input.outRows, '出瓶'), backRows = normalizeRows(input.backRows, '回瓶')
     if ([...outRows, ...backRows].some(row => !['ble_scale', 'filling_reweigh'].includes(row.weight_source))) reject('补录瓶缺少 PDA 称重记录', 400)
     const delta = { outRows, backRows, depositRows: [] }
-    const patch = merge(sale, outRows, backRows)
+    const preview = await previewPickups(db, user, sale, backRows, resolveCustomerRefs)
+    const patch = merge(sale, outRows, backRows, preview.numbers)
     const customerId = sale.delivery_customer_id || sale.customer_id
     const refs = await resolveCustomerRefs(customerId)
     if (!refs.ok || refs.billingCustomer._id !== sale.customer_id || refs.chain.some(r => r.is_active === false)) reject('原单客户或结算归属已变化，请核对')
-    const warnings = await flowWarnings({ date: sale.date, customerId, outRows, backRows })
+    const warnings = await flowWarnings({ date: sale.date, customerId, outRows, backRows: backRows.filter(row => !preview.numbers.has(no(row))) })
     if (warnings.length) reject(warnings.map(w => w.bottle_no + ' 号瓶：' + w.reason).join('；'))
     const proofs = await mobile.verifyRows(delta, token)
     const after = { ...sale, ...patch, updated_at: Date.now() }
@@ -123,7 +125,7 @@ function createHandler({ db, mobile, resolveCustomerRefs, flowWarnings, canCreat
       for (const [direction, rows] of [['back', backRows], ['out', outRows]]) {
         for (const row of rows) {
           const bottle = first(await tx.collection('crm_bottles').doc(row.bottle_id).get())
-          if ((direction === 'back' && bottle.current_customer_id !== customerId) || (direction === 'out' && bottle.current_customer_id)) reject(row.bottle_no + ' 号瓶的当前归属与本次补录不符')
+          if ((direction === 'back' && bottle.current_customer_id !== (preview.numbers.get(no(row)) || customerId)) || (direction === 'out' && bottle.current_customer_id)) reject(row.bottle_no + ' 号瓶的当前归属与本次补录不符')
         }
       }
       const addedProofs = await mobile.lockLabelProofs(tx, proofs)
@@ -135,7 +137,7 @@ function createHandler({ db, mobile, resolveCustomerRefs, flowWarnings, canCreat
       const update = { ...patch, updated_at: after.updated_at }
       if (addedProofs.length) update.mobile_filling_label_sources = after.mobile_filling_label_sources
       return tx.collection('crm_sale_records').doc(sale._id).update(update)
-    })
+    }, { user, rows: backRows, resolveCustomerRefs, preview })
     return { code: 0, data: { _id: sale._id } }
   }
 }

@@ -627,3 +627,151 @@ test('PDA appends to the original sale, charges one extra bottle, deducts 10 kg 
   assert.match(blocked.msg,/收款|冲抵/)
   assert.equal((await detail()).pda_append_revision,2)
 })
+
+function billingPickupFixture(hooks) {
+  const h = harness(hooks)
+  const date = new Date(Date.now() + 8 * 3600000).toISOString().slice(0, 10)
+  const period = date.slice(0, 7)
+  if (!h.tables.crm_periods.some(row => row.period === period)) {
+    h.tables.crm_periods.push({ _id:'period-' + period, period, status:'open', version:1, revision:1 })
+  }
+  for (const [id, parent] of [['A','B'], ['B',''], ['C','B'], ['X','']]) {
+    h.tables.crm_customers.push({ ...h.tables.crm_customers[0], _id:id, name:'Test ' + id, settlement_customer_id:parent })
+  }
+  h.tables.crm_vehicles = [{ _id:'vehicle-test', plate_no:'TEST', is_active:true }]
+  h.tables.crm_vehicle_cargo_pilot = [{ _id:'active', revision:1, vehicleId:'vehicle-test', plate:'TEST', changedAt:Date.now()-30000 }]
+  const weighed = no => ({ bottle_no:no, bottle_id:'test-'+no, gross:2, tare:2, net:0, weight_source:'ble_scale',
+    scale_session_id:'scale-'+no, scale_stable_seq:1, weight_sampled_at:Date.now() })
+  for (const [owner, numbers] of [['A',['A1','A2']], ['B',['B9']], ['C',['C1']], ['X',['X1']]]) {
+    h.tables.crm_sale_records.push({ _id:'prior-'+owner, customer_id:owner==='X'?'X':'B', delivery_customer_id:owner,
+      date:'2026-09-20', created_at:1, biz_mode:'bottle', out_items:numbers.map(weighed), back_items:[] })
+    h.tables.crm_bottles.push(...numbers.map(no => ({_id:'test-'+no,bottle_no:no,tare_weight:2,is_active:true,status:'at_customer',current_customer_id:owner})))
+  }
+  function input(id, numbers, customer='B') {
+    const request=h.input(id)
+    Object.assign(request.payload.base,{ date, customerId:customer, customerName:'Test '+customer, settlementCustomerId:customer==='C'?'B':customer, vehicleId:'vehicle-test' })
+    Object.assign(request.payload,{outRows:[], backRows:numbers.map(weighed), depositRows:[]})
+    return request
+  }
+  const stock = async (owner, until=date) => {
+    const res=await h.invoke('getCustomerDepositV1',{customerId:owner,date:until})
+    assert.equal(res.code,0,JSON.stringify(res))
+    return Array.from(res.data.bottles)
+  }
+  return { ...h, input, stock, weighed }
+}
+
+test('pilot PDA collects A and C bottles at billing customer B on one formal sale and preserves site stocks on replay and after pilot ends', async () => {
+  const h=billingPickupFixture(), request=h.input('billing-return-0001',['A1','C1'])
+  const result=await h.invoke('createMobileV1',request)
+  assert.equal(result.code,0,JSON.stringify(result))
+  assert.equal(result.data.processing_state,'completed',JSON.stringify(result))
+  const id=result.data.sale_id, sale=h.tables.crm_sale_records.find(row=>row._id===id)
+  assert.equal(sale.customer_id,'B')
+  assert.equal(sale.delivery_customer_id,'B')
+  assert.deepEqual(sale.pilot_return_origins.map(row=>[row.bottle_no,row.customer_id]),[['A1','A'],['C1','C']])
+  assert.equal((await h.invoke('createMobileV1',request)).data.sale_id,id)
+  assert.equal(h.tables.crm_vehicle_cargo_batches.filter(row=>row.saleId===id).length,1)
+  assert.deepEqual(h.tables.crm_vehicle_cargo_bottles.map(row=>row.no).sort(),['A1','C1'])
+  assert.deepEqual(h.tables.crm_bottle_movements.filter(row=>row.source_id===id).map(row=>[row.bottle_no,row.customer_id]),[['A1','A'],['C1','C']])
+  assert.equal(h.tables.crm_bottles.find(row=>row.bottle_no==='A1').current_customer_id,null)
+  assert.deepEqual(await h.stock('A','2026-09-20'),['A1','A2'])
+  Object.assign(h.tables.crm_vehicle_cargo_pilot.find(row=>row._id==='active'),{vehicleId:'',revision:2})
+  assert.deepEqual(await h.stock('A'),['A2'])
+  assert.deepEqual(await h.stock('C'),[])
+  assert.deepEqual(await h.stock('B'),['B9'])
+  assert.deepEqual(await h.stock('X'),['X1'])
+})
+
+test('pilot billing pickup rejects unrelated, sibling, disabled customer, foreign web rows and partially eligible batches atomically',async()=>{
+  for (const [customer,numbers,mode] of [['B',['A1','X1'],'mixed'],['C',['A1'],'sibling'],['B',['A1'],'web'],['B',['A1'],'inactive'],['B',['A1'],'off']]) {
+    const h=billingPickupFixture(), request=h.input('billing-reject-0001',numbers,customer)
+    request.payload.ignore_bottle_flow_warning=true
+    if(mode==='web') request.payload.backRows[0].weight_source='web_ble'
+    if(mode==='inactive') h.tables.crm_customers.find(row=>row._id==='A').is_active=false
+    const original=process.env.CRM_PILOT_BILLING_RETURNS
+    try {
+      if(mode==='off') process.env.CRM_PILOT_BILLING_RETURNS='off'
+      const result=await h.invoke('createMobileV1',request)
+      assert.notEqual(result.code,0,mode + JSON.stringify(result))
+    } finally {
+      if(original===undefined) delete process.env.CRM_PILOT_BILLING_RETURNS
+      else process.env.CRM_PILOT_BILLING_RETURNS=original
+    }
+    assert.equal(h.tables.crm_sale_records.length,4,mode)
+    assert.equal(h.tables.crm_vehicle_cargo_batches?.length||0,0)
+    assert.equal(h.tables.crm_vehicle_cargo_pilot.length,1)
+    assert.deepEqual(await h.stock('A'),['A1','A2'])
+  }
+})
+
+test('two PDA sales collecting the same child bottle on its billing account commit one claim and one original return',async()=>{
+  const h=billingPickupFixture()
+  const requests=['billing-compete-001','billing-compete-002'].map(id=>h.invoke('createMobileV1',h.input(id,['A1'])))
+  const results=await Promise.all(requests)
+  assert.equal(results.filter(r=>r.code===0).length,1,JSON.stringify(results))
+  assert.equal(h.tables.crm_sale_records.length,5)
+  assert.equal(h.tables.crm_vehicle_cargo_bottles.length,1)
+  assert.equal(h.tables.crm_vehicle_cargo_pilot.filter(r=>r._id.startsWith('pickup-')).length,1)
+  assert.deepEqual(await h.stock('A'),['A2'])
+})
+
+test('pilot PDA appends A return at B to the same formal sale and replays without deducting B twice', async () => {
+  const h=billingPickupFixture({ cloud:async()=>({result:{code:0,data:{completion:'complete',job_id:'test-job',done:true,status:'completed',applied_amount:0}}}) })
+  const req=h.input('billing-append-original',['C1'])
+  const first=await h.invoke('createMobileV1',req)
+  assert.equal(first.code,0,JSON.stringify(first))
+  const id=first.data.sale_id
+  const detail=async()=>(await h.invoke('getPdaV1',{id})).data
+  const base=(await detail()).append_info.version
+  const append={sale_id:id,base_version:base,operation_id:'append-billing-child-01',outRows:[],backRows:[h.weighed('A1')]}
+  const res=await h.invoke('appendMobileV1',append)
+  assert.equal(res.code,0,JSON.stringify(res))
+  assert.equal(res.data.processing_state,'complete',JSON.stringify(res))
+  assert.equal((await h.invoke('appendMobileV1',append)).data.sale_id,id)
+  const sale=h.tables.crm_sale_records.find(row=>row._id===id)
+  assert.deepEqual(sale.pilot_return_origins.map(r=>[r.bottle_no,r.customer_id]),[['C1','C'],['A1','A']])
+  assert.deepEqual(await h.stock('A'),['A2'])
+  assert.deepEqual(await h.stock('B'),['B9'])
+  assert.deepEqual(await h.stock('C'),[])
+  assert.deepEqual(h.tables.crm_bottle_movements.filter(row=>row.source_id===id).map(row=>[row.bottle_no,row.customer_id]).sort(),[['A1','A'],['C1','C']])
+  const wrong=await h.invoke('appendMobileV1',{...append,base_version:(await detail()).append_info.version,operation_id:'append-billing-wrong-01',backRows:[h.weighed('X1')]})
+  assert.notEqual(wrong.code,0)
+  assert.equal(h.tables.crm_vehicle_cargo_bottles.length,2)
+})
+
+test('billing statement has one formal collection at B and the next A delivery starts from its reduced deposit balance', async()=>{
+  const h=billingPickupFixture()
+  const saved=await h.invoke('createMobileV1',h.input('statement-billing-0001',['A1']))
+  assert.equal(saved.code,0,JSON.stringify(saved))
+  const sale=h.tables.crm_sale_records.find(row=>row._id===saved.data.sale_id)
+  h.tables.crm_sale_records.push({...h.tables.crm_sale_records.find(row=>row._id==='prior-A'),_id:'next-A',
+    date:sale.date,created_at:sale.created_at+1,out_items:[{...h.weighed('A3'),net:1,gross:3}]})
+  for(const row of h.tables.crm_sale_records){
+    Object.assign(row,{price_unit:'kg',unit_price:5,settlement_mode:'sale',amount_received:0,payment_status:'unpaid',payment_method:'on_account'})
+  }
+  const result=await loadDownstream('crm-customer-settlement',h.db)({action:'getCustomerStatementV1',token:'admin',data:{customer_id:'B'}})
+  assert.equal(result.code,0,JSON.stringify(result))
+  const rows=result.data.recent_sales
+  assert.deepEqual(Array.from(rows.find(row=>row._id==='next-A').deposit_balance_bottles_preview),['A2','A3'])
+  assert.deepEqual(Array.from(rows.find(row=>row._id===sale._id).deposit_balance_bottles_preview),['B9'])
+  assert.equal(rows.filter(row=>row._id===sale._id).length,1)
+  assert.equal(rows.length,5)
+})
+
+test('reassigning A to another billing customer during submission prevents a stale cross-return from committing',async()=>{
+  let h, changed=false
+  h=billingPickupFixture({beforeCommit:async writes=>{
+    if(!changed && writes.some(w=>w.kind==='add' && w.name==='crm_sale_records')){
+      changed=true
+      h.tables.crm_customers.find(row=>row._id==='A').settlement_customer_id='X'
+    }
+  }})
+  const req=h.input('billing-reparent-001',['A1'])
+  assert.notEqual((await h.invoke('createMobileV1',req)).code,0)
+  assert.equal(changed,true)
+  assert.equal(h.tables.crm_sale_records.length,4)
+  assert.equal(h.tables.crm_vehicle_cargo_bottles?.length || 0,0)
+  assert.equal(h.tables.crm_vehicle_cargo_pilot.length,1)
+  assert.deepEqual(await h.stock('A'),['A1','A2'])
+})

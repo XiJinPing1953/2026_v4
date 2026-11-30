@@ -1,4 +1,6 @@
 'use strict'
+const pickupReturns = require('./pilotBillingReturns')
+const pickupStock = require('./pilotReturnStockLocal')
 const { assertCustomerAdjustmentSourceMutable } = require('./customerAdjustmentGuardLocal')
 const { advanceSaleBottleIndex } = require('./buildSaleBottleIndex')
 const { writeSaleSource } = require('./saleSourceWrite')
@@ -188,12 +190,14 @@ async function appendMovementRecords(user, saleDoc, outRows, backRows, sink = mo
 			})
 		)
 	})
+	const returnOrigins = new Map((saleDoc.pilot_return_origins || []).map(item => [item.bottle_no, item]))
 	backRows.forEach((row) => {
 		if (!row?.bottle_no) return
+		const origin = returnOrigins.get(normalizeBottleNoForCreate(row.bottle_no))
 		inserts.push(
 			buildSaleMovementDoc({
 				user,
-				saleDoc,
+				saleDoc: origin ? { ...saleDoc, delivery_customer_id: origin.customer_id, delivery_customer_name: origin.customer_name } : saleDoc,
 				type: 'back',
 				bottleNo: row.bottle_no,
 				date,
@@ -1408,7 +1412,7 @@ function collectSaleBackBottleNosFromDoc(doc) {
 
 function collectSaleCustomerIdsFromDoc(doc) {
 	const customerId = normalizeString((doc && doc.delivery_customer_id) || (doc && doc.customer_id))
-	return customerId ? [customerId] : []
+	return [...new Set([customerId, ...pickupStock.ownerIds(doc)].filter(Boolean))]
 }
 
 function collectSaleTruckNosFromDoc(doc) {
@@ -1436,26 +1440,26 @@ async function fetchCustomerDepositSaleRows(customerId, dateEnd = '', excludeSal
 	]
 	if (dateEnd) whereParts.push({ date: dbCmd.lte(dateEnd) })
 	const where = whereParts.length === 1 ? whereParts[0] : dbCmd.and(whereParts)
-	const res = await sales
-		.where(where)
-		.field({
-			_id: true,
-			customer_id: true,
-			customer_name: true,
-			delivery_customer_id: true,
-			delivery_customer_name: true,
-			out_items: true,
-			back_items: true,
-			deposit_rows: true,
-			date: true,
-			created_at: true
-		})
-		.orderBy('date', 'asc')
-		.orderBy('created_at', 'asc')
-		.limit(5000)
-		.get()
+	const field = { customer_id: true, customer_name: true, delivery_customer_id: true, delivery_customer_name: true,
+		out_items: true, back_items: true, deposit_rows: true, pilot_return_origins: true, date: true, created_at: true }
+	const saleRows = []
+	let cursor = ''
+	for (;;) {
+		const pageWhere = cursor ? dbCmd.and([where, { _id: dbCmd.gt(cursor) }]) : where
+		const page = (await sales.where(pageWhere).field({ ...field, _id: true }).orderBy('_id', 'asc').limit(200).get()).data
+		if (!Array.isArray(page)) throw Error('客户存瓶原单未读全')
+		if (!page.length) break
+		for (const row of page) {
+			if (!row._id || row._id <= cursor) throw Error('客户存瓶原单读取顺序异常')
+			saleRows.push(row)
+			cursor = row._id
+		}
+	}
 	const excludedId = normalizeString(excludeSaleId)
-	return (res.data || []).filter((row) => !excludedId || normalizeString(row && row._id) !== excludedId)
+	const normal = saleRows.filter(row => row._id !== excludedId).map(row => pickupStock.stockRow(row, resolvedCustomerId))
+	const pickups = await pickupReturns.pickupStockRows(db, resolvedCustomerId, dateEnd, excludedId)
+	return normal.concat(pickups).sort((a, b) => String(a.date).localeCompare(String(b.date)) ||
+		Number(a.created_at || 0) - Number(b.created_at || 0) || String(a._id).localeCompare(String(b._id)))
 }
 
 function buildCustomerDepositBottleSet(rows = []) {
@@ -3043,12 +3047,16 @@ async function createV2(user, payload, requestId, token, options = {}) {
 		return { code: 400, msg: '瓶装模式需填写出瓶/回瓶/存瓶' }
 	}
 
+	const pickupPreview = options.mobile && backRows.length ? await pickupReturns.previewPickups(db, user, {
+		customer_id: customer._id, delivery_customer_id: deliveryCustomer._id,
+		vehicle_id: normalizeString(base.vehicleId), car_no: normalizeString(base.carNo)
+	}, backRows, resolveSaleCustomerRefs) : null
 	const bottleFlowWarnings = bizMode === 'bottle'
 		? await collectSaleBottleFlowWarnings({
 			date,
 			customerId: deliveryCustomer._id,
 			outRows,
-			backRows
+			backRows: pickupPreview?.numbers.size ? backRows.filter(row => !pickupPreview.numbers.has(row.bottle_no)) : backRows
 		})
 		: []
 	if (!ignoreBottleFlowWarning && bottleFlowWarnings.length > 0) {
@@ -3190,7 +3198,7 @@ async function createV2(user, payload, requestId, token, options = {}) {
 		doc.offset_sync_status = 'pending'
 	}
 
-	const res = options.insertSource ? await options.insertSource(doc)
+	const res = options.insertSource ? await options.insertSource(doc, pickupPreview)
 		: await writeSaleSource(db, null, doc, tx => tx.collection('crm_sale_records').add(doc))
 	const saleDoc = { ...doc, _id: res.id }
 	if (webSave.context.getStore()?.saved) return { code: 0, data: { _id: res.id } }
@@ -4941,12 +4949,15 @@ async function updateV2(user, data, requestId, token) {
 		depositRows = buildDepositRowsFromOutRows(outRows)
 	}
 
+	const originalReturns = new Map((existing.pilot_return_origins || []).map(item => [item.bottle_no, item.bottle_id]))
+	const sameCustomer = existing.customer_id === customer._id && existing.delivery_customer_id === deliveryCustomer._id
 	const bottleFlowWarnings = bizMode === 'bottle'
 		? await collectSaleBottleFlowWarnings({
 			date,
 			customerId: deliveryCustomer._id,
 			outRows,
-			backRows,
+			backRows: sameCustomer && originalReturns.size
+				? backRows.filter(row => !originalReturns.has(row.bottle_no) || originalReturns.get(row.bottle_no) !== row.bottle_id) : backRows,
 			excludeSaleId: recordId
 		})
 		: []
@@ -5106,7 +5117,7 @@ async function updateV2(user, data, requestId, token) {
 	await movements
 		.where({ source_type: 'sale', source_id: recordId })
 		.remove()
-	await appendSaleMovementRecords(user, { ...updateDoc, _id: recordId }, {
+	await appendSaleMovementRecords(user, { ...existing, ...updateDoc, _id: recordId }, {
 		bizMode,
 		outRows,
 		backRows,

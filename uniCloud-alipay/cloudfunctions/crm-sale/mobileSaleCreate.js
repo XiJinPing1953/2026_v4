@@ -6,7 +6,7 @@ const crypto = require('crypto')
 const { newToken, tokenHash } = require('./mobileSaleEffectsLocal')
 const { updateSaleRefs } = require('./saleBottleIndexLocal')
 const { guardSaleSource } = require('./saleSourceWrite')
-const { applySale } = require('./vehicleCargoPilotLocal')
+const { applyPickupSale } = require('./pilotBillingReturns')
 const { createGuard } = require('./mobileSaleMasters')
 const OPERATIONS = 'crm_mobile_sale_operations', SALES = 'crm_sale_records'
 const SOURCE = 'mobile-sale-v1'
@@ -358,7 +358,7 @@ function createService({ db, createSale, verifyFillingLabel, resolveCustomerRefs
       if (repeated) fail(`${repeated.bottle_no} 号瓶不能在同一销售单既出又回`)
       const labelChecks = await verifyRows(payload, token)
       const masterSignature = await masters.capture(user, payload, id)
-      const result = await createSale(user, payload, requestId, token, { mobile: true, getSideEffectCapability: () => capability, insertSource: async doc => {
+      const result = await createSale(user, payload, requestId, token, { mobile: true, getSideEffectCapability: () => capability, insertSource: async (doc, pickupPreview) => {
         if (typeof db.startTransaction !== 'function') fail('当前数据库不支持事务，销售尚未保存', 503, 'MOBILE_SALE_TRANSACTION_UNAVAILABLE')
         const now = Date.now(), tx = await db.startTransaction()
         
@@ -374,7 +374,7 @@ function createService({ db, createSale, verifyFillingLabel, resolveCustomerRefs
           await guardSaleSource(tx, db.command, null, doc)
           const proofs = await lockLabelProofs(tx, labelChecks)
           if (proofs.length) doc.mobile_filling_label_sources = proofs
-          await applySale(tx, db.command, null, doc, saleId)
+          await applyPickupSale(tx, db.command, null, doc, saleId, user, payload.backRows, resolveCustomerRefs, pickupPreview)
           await tx.collection(OPERATIONS).add(operation)
           await tx.collection(SALES).add(doc)
           await updateSaleRefs(tx, saleId, null, doc)
