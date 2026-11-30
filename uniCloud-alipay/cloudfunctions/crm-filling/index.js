@@ -4616,6 +4616,7 @@ async function saveOperationFillingRow(row, op, user) {
 		if (Number(op.saved_cursor || 0) > Number(op.row_cursor || 0)) throw Object.assign(new Error('已保存源记录被删除，旧操作不会重建'), { permanent: true })
 		const inventoryLinked = isInventoryLinkedRecordType(row.record_type)
 		if (inventoryLinked && row.bottle_no) {
+			await require('./vehicleCargoPilotLocal').guardFilling(transaction, dbCmd, row)
 			const historical = await txFillings.where({ date: row.date, bottle_no: row.bottle_no }).limit(1).get()
 			if ((historical.data || []).some((item) => item._id !== row._id)) {
 				throw Object.assign(new Error('同日期同瓶号历史记录已存在，不能重复保存'), { permanent: true })

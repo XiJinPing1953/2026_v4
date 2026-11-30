@@ -19,6 +19,7 @@
     "revision": {
       "bsonType": "number"
     },
+    "pilotHistory": { "bsonType": "bool" },
     "bottles": {
       "bsonType": "array",
       "items": {
@@ -32,6 +33,17 @@
             "bsonType": "string"
           },
           "no": {
+            "bsonType": "string"
+          },
+          "kind": {
+            "bsonType": "string",
+            "enum": [
+              "full",
+              "empty"
+            ]
+          },
+          "saleId": { "bsonType": "string" },
+          "fillingId": {
             "bsonType": "string"
           }
         }

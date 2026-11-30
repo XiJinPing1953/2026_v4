@@ -1,0 +1,18 @@
+{
+  "bsonType": "object",
+  "description": "单车试点范围、换车记录、已关联销售和卸空瓶记录",
+  "permission": { "read": false, "create": false, "update": false, "delete": false },
+  "required": ["_id"],
+  "properties": {
+    "_id": { "bsonType": "string" },
+    "vehicleId": { "bsonType": "string" },
+    "previousVehicleId": { "bsonType": "string" },
+    "plate": { "bsonType": "string" },
+    "revision": { "bsonType": "number" },
+    "bottleId": { "bsonType": "string" },
+    "receivedFrom": { "bsonType": "string" },
+    "at": { "bsonType": "number" },
+    "changedAt": { "bsonType": "number" },
+    "changedBy": { "bsonType": "string" }
+  }
+}

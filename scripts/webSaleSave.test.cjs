@@ -199,3 +199,77 @@ test('updateV2 preserves authoritative row scan_location for legacy clients, res
   assert.equal(h2.tables.crm_sale_records[0].out_items[0].scan_location, undefined)
   assert.equal(h2.tables.crm_bottle_movements[0].scan_location, undefined)
 })
+
+test('pilot web sale commits the source, truck and receipt once; missing archives are not created on rejection', async () => {
+  const h = make(), vehicleId = 'trial-vehicle', plate = 'TEST'
+  h.tables.crm_vehicles = [{ _id:vehicleId, plate_no:plate }]
+  h.tables.crm_vehicle_cargo_pilot = [{ _id:'active', vehicleId, plate, revision:1, changedAt:Date.now() }]
+  const aboard = { id:'bottle-1', no:'B1', kind:'full', fillingId:'fill-1' }
+  h.tables.crm_vehicle_cargo_heads = [{ _id:vehicleId, revision:1, bottles:[aboard] }]
+  h.tables.crm_vehicle_cargo_bottles = [{ _id:aboard.id, vehicleId, no:aboard.no, kind:'full', pilotRevision:1 }]
+  const first = input(h, 'web-pilot-source-0001')
+  first.payload.base.vehicleId = vehicleId
+  first.payload.base.date = new Date(Date.now()+8*3600000).toISOString().slice(0,10)
+  const invalid = structuredClone(first)
+  invalid.operation_id = 'web-pilot-invalid-0001'
+  invalid.payload.backRows=[{bottle_no:'NO-ARCHIVE',gross:2,tare:2,net:0}]
+  const rejected=await submit(h,invalid)
+  assert.notEqual(rejected.code,0)
+  assert.equal(h.tables.crm_sale_records.length,0)
+  assert.equal(h.tables.crm_vehicle_cargo_heads[0].revision,1)
+  assert.equal(h.tables.crm_bottles.some(b => b.bottle_no==='NO-ARCHIVE'),false)
+  const saved = await submit(h,first)
+  assert.equal(saved.code,0,JSON.stringify(saved))
+  assert.equal((await submit(h,first)).data.sale_id,saved.data.sale_id)
+  assert.equal(h.tables.crm_vehicle_cargo_batches.length,1)
+  assert.equal(h.tables.crm_vehicle_cargo_batches[0].direction,'sale_out')
+  assert.equal(h.tables.crm_vehicle_cargo_heads[0].bottles.length,0)
+  assert.equal(h.tables.crm_vehicle_cargo_bottles.length,0)
+})
+
+test('concurrent formal returns for the same customer bottle result in one sale, one empty claim and one movement', async () => {
+  const h = make(), vehicleId = 'trial-car', plate = 'TEST'
+  h.tables.crm_vehicles = [{ _id:vehicleId, plate_no:plate }]
+  h.tables.crm_vehicle_cargo_pilot = [{ _id:'active', vehicleId, plate, revision:1, changedAt:Date.now() }]
+  const bottle=h.tables.crm_bottles.find(row=>row._id==='bottle-1')
+  Object.assign(bottle,{current_customer_id:'customer-1',status:'at_customer'})
+  const attempts=['web-cargo-race-0001','web-cargo-race-0002'].map(id=>{
+    const req=input(h,id)
+    req.payload.base.vehicleId=vehicleId
+    req.payload.base.date=new Date(Date.now()+8*3600000).toISOString().slice(0,10)
+    req.payload.backRows=[{...req.payload.outRows[0],gross:2,tare:2,net:0}]
+    req.payload.outRows=[]
+    req.payload.depositRows=[]
+    return req
+  })
+  const results=await Promise.all(attempts.map(req=>submit(h,req)))
+  assert.equal(results.filter(r=>r.code===0).length,1,JSON.stringify(results))
+  assert.equal(h.tables.crm_sale_records.length,1)
+  assert.equal(h.tables.crm_vehicle_cargo_bottles.length,1)
+  assert.equal(h.tables.crm_vehicle_cargo_batches.length,1)
+  assert.equal(h.tables.crm_vehicle_cargo_heads[0].revision,1)
+  assert.equal(h.tables.crm_vehicle_cargo_heads[0].bottles[0].kind,'empty')
+})
+
+test('a different vehicle already returned this bottle on a formal source while customer projection still lags', async () => {
+  const h=make(), active='pilot', other='ordinary'
+  h.tables.crm_vehicles=[{_id:active,plate_no:'TEST'},{_id:other,plate_no:'OTHER'}]
+  h.tables.crm_vehicle_cargo_pilot=[{_id:'active',vehicleId:active,plate:'TEST',revision:1,changedAt:Date.now()-1000}]
+  Object.assign(h.tables.crm_bottles[0],{current_customer_id:'customer-1',status:'at_customer'})
+  const returned=(id,car,plate)=>{
+    const r=input(h,id)
+    Object.assign(r.payload.base,{vehicleId:car,carNo:plate,date:new Date(Date.now()+8*3600000).toISOString().slice(0,10)})
+    r.payload.backRows=[{...r.payload.outRows[0],gross:2,tare:2,net:0}]
+    r.payload.outRows=[];r.payload.depositRows=[]
+    return r
+  }
+  const ordinary=await submit(h,returned('cross-return-old-001',other,'OTHER'))
+  assert.equal(ordinary.code,0,JSON.stringify(ordinary))
+  // Deliberately delay operational projections after the genuine source committed.
+  h.tables.crm_bottle_movements=[]
+  Object.assign(h.tables.crm_bottles[0],{current_customer_id:'customer-1',status:'at_customer'})
+  const duplicate=await submit(h,returned('cross-return-new-001',active,'TEST'))
+  assert.notEqual(duplicate.code,0)
+  assert.equal(h.tables.crm_sale_records.length,1)
+  assert.equal(h.tables.crm_vehicle_cargo_bottles?.length || 0,0)
+})

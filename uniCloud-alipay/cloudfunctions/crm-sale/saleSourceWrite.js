@@ -1,5 +1,6 @@
 'use strict'
 
+const { applySale } = require('./vehicleCargoPilotLocal')
 const { updateSaleRefs } = require('./saleBottleIndexLocal')
 const { touchBottleSources } = require('./bottleSourceGuardLocal')
 const { context: webSaveContext } = require('./webSaleSave')
@@ -28,6 +29,7 @@ async function writeSaleSource(db, before, after, write) {
 		}
 		await guardSaleSource(tx, db.command, before, after)
 		const result = await write(tx)
+		await applySale(tx, db.command, before, after, before?._id || result.id)
 		await updateSaleRefs(tx, before?._id || result.id, before, after)
 		if (webSave) await webSave.record(tx, before, after, result)
 		await tx.commit()

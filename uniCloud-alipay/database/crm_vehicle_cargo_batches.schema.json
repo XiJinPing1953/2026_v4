@@ -55,11 +55,25 @@
           },
           "no": {
             "bsonType": "string"
+          },
+          "kind": {
+            "bsonType": "string",
+            "enum": [
+              "full",
+              "empty"
+            ]
+          },
+          "saleId": { "bsonType": "string" },
+          "fillingId": {
+            "bsonType": "string"
           }
         }
       }
     },
     "rejection": {
+      "bsonType": "string"
+    },
+    "saleId": {
       "bsonType": "string"
     }
   }

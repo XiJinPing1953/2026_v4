@@ -17,6 +17,19 @@
     },
     "vehicleId": {
       "bsonType": "string"
+    },
+    "no": {
+      "bsonType": "string"
+    },
+    "kind": {
+      "bsonType": "string",
+      "enum": [
+        "full",
+        "empty"
+      ]
+    },
+    "pilotRevision": {
+      "bsonType": "number"
     }
   }
 }

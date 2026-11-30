@@ -800,3 +800,63 @@ test('reclaiming a printed draft cannot recreate a deleted sale under a fresh op
   assert.equal(restored.data.source_exists,false)
   assert.equal(h.tables.crm_sale_records.length,0)
 })
+
+test('rotating pilot records a real PDA sale and historical customer return atomically, and leaves other vehicles outside the trial', async () => {
+  const h = harness()
+  const truck = 'vehicle-test', plate = 'TEST'
+  h.tables.crm_vehicles = [{ _id: truck, plate_no: plate }, { _id: 'second', plate_no: 'OTHER' }]
+  h.tables.crm_bottles.push({ _id:'legacy', bottle_no:'EX3', tare_weight:2, is_active:true, status:'at_customer', current_customer_id:'customer-1' })
+  const time = Date.now() - 3600000
+  h.tables.crm_fillings = [{ _id:'fill-1', bottle_no:'B1', fill_weight:10, status:'completed', created_at:time }]
+  h.tables.crm_bottle_movements = [{ _id:'move-1', type:'fill', bottle_no:'B1', source_type:'filling', source_id:'fill-1',
+    date:'2026-10-14', event_day:'2026-10-14', event_at:time, created_at:time, type_order:20 }]
+  const vehicle = loadDownstream('crm-vehicle', h.db)
+  const run = (action,data,token='operator') => vehicle({action,data,token})
+  const select = (vehicleId, revision, token='admin') => run('cargoPilotSelect',{vehicleId,revision},token)
+  const board = async () => (await run('cargoBoard',{vehicleId:truck,cargoProtocol:2})).data
+  const station = (direction, revision, id, no, op) => run('cargoSubmit', {vehicleId:truck,direction,revision,pilotRevision:1,bottles:[{id,no}],operationId:'station-pilot-'+op})
+  assert.equal((await select(truck,0,'operator')).code,403)
+  assert.equal((await select(truck,0)).data.revision,1)
+  assert.equal((await station('load',0,'legacy','EX3','customer')).code,422)
+  assert.equal((await station('load',0,'bottle-1','B1','load')).code,0)
+  assert.equal((await select('second',1)).code,422)
+  assert.equal((await station('unload',1,'bottle-1','B1','full')).code,422)
+  const input = h.input('pilot-save-00001')
+  input.payload.base.date = new Date(Date.now()+8*3600000).toISOString().slice(0,10)
+  input.payload.ignore_bottle_flow_warning = true
+  input.payload.backRows = [{...input.payload.outRows[0], bottle_no:'EX3', bottle_id:'legacy',gross:2,tare:2,net:0}]
+  const invalid = structuredClone(input)
+  invalid.operation_id = 'pilot-invalid-0001'
+  h.tables.crm_bottles.find(b => b._id === 'legacy').current_customer_id='another-customer'
+  const failed = await h.invoke('createMobileV1',invalid)
+  assert.notEqual(failed.code,0)
+  assert.equal(h.tables.crm_sale_records.length,0)
+  assert.deepEqual(Array.from((await board()).bottles,r=>r.no),['B1'])
+  assert.equal((await board()).revision,1)
+  h.tables.crm_bottles.find(b => b._id === 'legacy').current_customer_id='customer-1'
+  const saved = await h.invoke('createMobileV1',input)
+  assert.equal(saved.code,0,JSON.stringify(saved))
+  const again = await h.invoke('createMobileV1',input)
+  assert.equal(again.data.sale_id,saved.data.sale_id)
+  const snapshot = await board()
+  assert.deepEqual(Array.from(snapshot.history, r => r.direction),['sale_back','sale_out','load'])
+  assert.deepEqual(Array.from(snapshot.bottles, r => [r.no,r.kind]),[['EX3','empty']])
+  const beforeRemove = h.writes.length
+  const removal = await h.invoke('removeV2',{_id:saved.data.sale_id},'admin')
+  assert.equal(removal.code,422,JSON.stringify(removal))
+  assert.equal(h.writes.length,beforeRemove)
+  assert.equal((await station('unload',3,'legacy','EX3','empty')).code,0)
+  assert.equal((await board()).bottles.length,0)
+  assert.equal((await select('second',1)).data.revision,2)
+  assert.equal((await select(truck,1)).code,422)
+  assert.equal((await board()).pilotRevision,0)
+  assert.equal((await station('load',4,'bottle-1','B1','stale')).code,422)
+  const legacy = await run('cargoBoard',{vehicleId:truck})
+  assert.deepEqual(Array.from(legacy.data.history, r => r.direction),['unload','load'])
+  const ordinary=h.input('ordinary-sale-0002')
+  ordinary.payload.ignore_bottle_flow_warning=true
+  const unaffected=await h.invoke('createMobileV1',ordinary)
+  assert.equal(unaffected.code,0,JSON.stringify(unaffected))
+  assert.equal((await board()).revision,4)
+  assert.equal((await select('',2)).data.vehicleId,'')
+})

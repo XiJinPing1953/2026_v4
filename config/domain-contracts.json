@@ -2,6 +2,14 @@
   "version": 1,
   "copies": [
     {
+      "source": "uniCloud-alipay/cloudfunctions/common/vehicleCargoPilot.js",
+      "targets": [
+        "uniCloud-alipay/cloudfunctions/crm-vehicle/vehicleCargoPilotLocal.js",
+        "uniCloud-alipay/cloudfunctions/crm-sale/vehicleCargoPilotLocal.js",
+        "uniCloud-alipay/cloudfunctions/crm-filling/vehicleCargoPilotLocal.js"
+      ]
+    },
+    {
       "source": "uniCloud-alipay/cloudfunctions/crm-gas-in/boilerMeter.js",
       "targets": ["uniCloud-alipay/cloudfunctions/crm-dashboard/boilerMeterLocal.js"]
     },

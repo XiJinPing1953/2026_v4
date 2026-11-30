@@ -42,6 +42,11 @@ function fixture() {
     },
     enterBarcodeSession: async ({ onResult }) => { controls.scan = onResult; return { code: 0 } },
     leaveBarcodeSession: async () => {}, resolvePdaBottleByQrCode: controlsResolve,
+    findPdaBottleByNo: async value => {
+      if (controls.delay) await controls.delay
+      const bottle = table('crm_bottles').find(b => b.bottle_no === value)
+      return bottle ? { code: 0, data: bottle } : { code: 404, msg: '未匹配完整瓶号' }
+    },
     ensurePdaBleRuntimePermission: async () => ({ code: 0 }),
     selectPairedPrinter: async () => ({ address: native.address, name: '测试打印机' }), rememberPrinter() {},
     createLabelPrinterSession: (_, notify) => ({
@@ -145,4 +150,42 @@ test('long load slips carry original vehicle, sequence and every bottle through 
   assert.ok(rows.includes('装车时间 2026-11-30 02:20:00'))
   assert.deepEqual(rows.filter(no => /^C\d+$/.test(no)), receipt.bottles.map(b => b.no))
   assert.throws(() => layout.cargoPrintPages({ ...receipt, direction: 'unload' }), /无法打印/)
+})
+
+test('manual number and QR share an archive on load and unload; unresolved numbers are never silently submitted', async () => {
+  const h = fixture(), page = h.useVehicleCargo('load')
+  await page.activate()
+  page.manualNo.value = '101'
+  await Promise.all([page.addManual(), h.scan('qr')])
+  assert.equal(page.draft.value.bottles.length,1)
+  assert.equal(page.manualNo.value,'')
+  page.manualNo.value = '10'
+  await page.addManual()
+  await page.submit()
+  assert.equal(page.manualNo.value,'10')
+  assert.equal(h.requests.filter(r => r.action==='cargoSubmit').length,0)
+  page.manualNo.value = ''
+  await page.submit()
+  await page.deactivate()
+  const unload = h.useVehicleCargo('unload')
+  await unload.activate()
+  unload.manualNo.value = '101'
+  await unload.addManual()
+  await unload.submit()
+  assert.equal(unload.board.value.bottles.length,0)
+  assert.equal(unload.board.value.history[0].bottles[0].no,'101')
+})
+
+test('an unsubmitted pilot draft must be rescanned if the pilot selection changed', async () => {
+  const h=fixture(),page=h.useVehicleCargo('load')
+  await page.activate()
+  page.board.value.pilotRevision=3
+  await h.scan('registration')
+  page.board.value.pilotRevision=5
+  await page.submit()
+  assert.match(page.message.value,/试点车辆已切换/)
+  assert.equal(h.requests.filter(r=>r.action==='cargoSubmit').length,0)
+  page.remove('b1')
+  await h.scan('registration')
+  assert.equal(page.draft.value.pilotRevision,5)
 })

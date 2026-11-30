@@ -120,7 +120,7 @@
 									<AppButton kind="neutral" size="sm" @click="cargoVehicle = cargoVehicle === item._id ? '' : item._id">{{ cargoVehicle === item._id ? '收起动态' : '车上瓶动态' }}</AppButton>
 									<AppButton v-if="canUpdateVehicle" kind="ghost" size="sm" @click.stop="onEdit(item)">编辑详情</AppButton>
 								</view>
-								<VehicleCargoPanel v-if="cargoVehicle === item._id" :vehicle-id="item._id" class="cargo-panel" />
+								<VehicleCargoPanel v-if="cargoVehicle === item._id" :key="item._id" :vehicle-id="item._id" :plate="item.plate_no" class="cargo-panel" />
 							</view>
 						</template>
 					</AppListItem>

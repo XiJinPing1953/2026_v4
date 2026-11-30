@@ -6,6 +6,7 @@ const crypto = require('crypto')
 const { newToken, tokenHash } = require('./mobileSaleEffectsLocal')
 const { updateSaleRefs } = require('./saleBottleIndexLocal')
 const { guardSaleSource } = require('./saleSourceWrite')
+const { applySale } = require('./vehicleCargoPilotLocal')
 const { createGuard } = require('./mobileSaleMasters')
 const OPERATIONS = 'crm_mobile_sale_operations', SALES = 'crm_sale_records'
 const SOURCE = 'mobile-sale-v1'
@@ -365,6 +366,7 @@ function createService({ db, createSale, verifyFillingLabel, resolveCustomerRefs
             proof.filling_time = fillingPrintTime(source)
           }
           if (labelChecks.length) doc.mobile_filling_label_sources = labelChecks.map(proof => ({ filling_time:proof.filling_time, filling_id:proof.filling_id, operation_id:proof.operation_id, source_version:proof.source_version, label_token:proof.label_token, bottle_no:proof.bottle_no, tare_weight:proof.tare_weight, gross_weight:proof.gross_weight, net_weight:proof.net_weight }))
+          await applySale(tx, db.command, null, doc, saleId)
           await tx.collection(OPERATIONS).add(operation)
           await tx.collection(SALES).add(doc)
           await updateSaleRefs(tx, saleId, null, doc)
@@ -378,7 +380,10 @@ function createService({ db, createSale, verifyFillingLabel, resolveCustomerRefs
           // No failure after attempting an insert permits a new operation number.
           uncertain = true
           let raced
-          try { raced = await one(OPERATIONS, key) } catch (_) { uncertain = true }
+          try {
+            raced = await one(OPERATIONS, key)
+            if (!raced && error.cargoCode && !saved) uncertain = false
+          } catch (_) { uncertain = true }
           if (raced) throw Object.assign(new Error('Existing mobile operation'), { mobileResult: await existingResult(raced, user, fingerprint) })
           throw error
         }
