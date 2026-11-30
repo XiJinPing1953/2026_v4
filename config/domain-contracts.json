@@ -2,6 +2,10 @@
   "version": 1,
   "copies": [
     {
+      "source": "uniCloud-alipay/cloudfunctions/common/pilotReturnStock.js",
+      "targets": ["uniCloud-alipay/cloudfunctions/crm-sale/pilotReturnStockLocal.js", "uniCloud-alipay/cloudfunctions/crm-customer-settlement/pilotReturnStockLocal.js"]
+    },
+    {
       "source": "uniCloud-alipay/cloudfunctions/common/vehicleCargoPilot.js",
       "targets": [
         "uniCloud-alipay/cloudfunctions/crm-vehicle/vehicleCargoPilotLocal.js",

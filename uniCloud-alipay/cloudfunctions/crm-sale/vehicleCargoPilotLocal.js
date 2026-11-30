@@ -137,11 +137,11 @@ function matches(sale, pilot) {
 }
 
 // Called in the existing sale source transaction, including the PDA's separate create transaction.
-async function applySale(tx, command, before, after, saleId) {
+async function applySale(tx, command, before, after, saleId, onForeignReturn) {
   if (!after) return guardRemove(tx, saleId)
   const source = before && await one(tx, CONTROL, 'sale-' + saleId)
   if (source && (before.vehicle_id !== after.vehicle_id || no(before.car_no) !== no(after.car_no) ||
-      customer(before) !== customer(after) || before.biz_mode !== after.biz_mode || before.date !== after.date)) refuse('试点销售单不能变更车辆、客户、业务类型或日期')
+      customer(before) !== customer(after) || (before.pilot_return_origins?.length && before.customer_id !== after.customer_id) || before.biz_mode !== after.biz_mode || before.date !== after.date)) refuse('试点销售单不能变更车辆、客户、业务类型或日期')
   if (after.biz_mode !== 'bottle' || !(after.out_items?.length || after.back_items?.length || source)) return
   const pilot = await scope(tx)
   if (!source && !matches(after, pilot)) {
@@ -196,14 +196,17 @@ async function applySale(tx, command, before, after, saleId) {
         aboard.delete(bottle._id)
         bottles.push(row)
       } else {
-        if (!customer(after) || bottle.current_customer_id !== customer(after)) refuse(number + ' 不在本单送达客户名下')
+        const owner = bottle.current_customer_id
+        if (!owner || !customer(after) || (owner !== customer(after) && !await onForeignReturn?.(owner, bottle))) {
+          refuse(number + ' 不在本单送达客户名下')
+        }
         if (claim || aboard.has(bottle._id)) refuse(number + ' 已在车上，请核对归属')
         const latest = await recentSaleForBottle(tx, command, number, pilot.changedAt, saleId)
-        if (latest && (latest.back || latest.customerId !== customer(after))) refuse(number + ' 最新正式销售单与本次客户回瓶不符')
+        if (latest && (latest.back || latest.customerId !== owner)) refuse(number + ' 最新正式销售单与本次客户回瓶不符')
         const lastUnload = await one(tx, CONTROL, 'unload-' + bottle._id)
         if (lastUnload) {
           // A stale customer projection immediately after unloading cannot create a second return.
-          const latestOut = (await tx.collection('crm_bottle_movements').where({ bottle_no: number, type: 'out', customer_id: customer(after) })
+          const latestOut = (await tx.collection('crm_bottle_movements').where({ bottle_no: number, type: 'out', customer_id: owner })
             .orderBy('event_at', 'desc').orderBy('created_at', 'desc').limit(1).get()).data[0]
           if (!latestOut || latestOut.created_at <= lastUnload.at) refuse(number + ' 上轮已卸车，尚无新的客户出瓶记录')
         }

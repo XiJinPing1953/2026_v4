@@ -6,7 +6,7 @@ const crypto = require('crypto')
 const { newToken, tokenHash } = require('./mobileSaleEffectsLocal')
 const { updateSaleRefs } = require('./saleBottleIndexLocal')
 const { guardSaleSource } = require('./saleSourceWrite')
-const { applySale } = require('./vehicleCargoPilotLocal')
+const { applyPickupSale } = require('./pilotBillingReturns')
 const { createGuard } = require('./mobileSaleMasters')
 const OPERATIONS = 'crm_mobile_sale_operations', SALES = 'crm_sale_records'
 const SOURCE = 'mobile-sale-v1'
@@ -344,7 +344,7 @@ function createService({ db, createSale, verifyFillingLabel, resolveCustomerRefs
         if (response?.result?.code !== 0) fail(response?.result?.msg || '充装标签无法核对，请重新称重', 409, 'FILLING_LABEL_INVALID')
         labelChecks.push(response.result.data)
       }
-      const result = await createSale(user, payload, requestId, token, { mobile: true, getSideEffectCapability: () => capability, insertSource: async doc => {
+      const result = await createSale(user, payload, requestId, token, { mobile: true, getSideEffectCapability: () => capability, insertSource: async (doc, pickupPreview) => {
         if (typeof db.startTransaction !== 'function') fail('当前数据库不支持事务，销售尚未保存', 503, 'MOBILE_SALE_TRANSACTION_UNAVAILABLE')
         const now = Date.now(), tx = await db.startTransaction()
         
@@ -366,7 +366,7 @@ function createService({ db, createSale, verifyFillingLabel, resolveCustomerRefs
             proof.filling_time = fillingPrintTime(source)
           }
           if (labelChecks.length) doc.mobile_filling_label_sources = labelChecks.map(proof => ({ filling_time:proof.filling_time, filling_id:proof.filling_id, operation_id:proof.operation_id, source_version:proof.source_version, label_token:proof.label_token, bottle_no:proof.bottle_no, tare_weight:proof.tare_weight, gross_weight:proof.gross_weight, net_weight:proof.net_weight }))
-          await applySale(tx, db.command, null, doc, saleId)
+          await applyPickupSale(tx, db.command, null, doc, saleId, user, payload.backRows, resolveCustomerRefs, pickupPreview)
           await tx.collection(OPERATIONS).add(operation)
           await tx.collection(SALES).add(doc)
           await updateSaleRefs(tx, saleId, null, doc)

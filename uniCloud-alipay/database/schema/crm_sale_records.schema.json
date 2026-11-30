@@ -228,6 +228,20 @@
         }
       }
     },
+    "pilot_return_origins": {
+      "bsonType": "array",
+      "description": "试点 PDA 在结算客户处代收的钢瓶及原存瓶客户，由云端在销售事务中确定",
+      "items": {
+        "bsonType": "object",
+        "required": ["bottle_id", "bottle_no", "customer_id", "customer_name"],
+        "properties": {
+          "bottle_id": { "bsonType": "string" },
+          "bottle_no": { "bsonType": "string" },
+          "customer_id": { "bsonType": "string" },
+          "customer_name": { "bsonType": "string" }
+        }
+      }
+    },
     "back_items": {
       "bsonType": "array",
       "items": {

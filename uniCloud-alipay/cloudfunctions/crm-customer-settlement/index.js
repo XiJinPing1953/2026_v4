@@ -1,4 +1,5 @@
 'use strict'
+const pickupStock = require('./pilotReturnStockLocal')
 const { authorizeMobileSaleEffect } = require('./mobileSaleEffectsLocal')
 const { isSettlementFeeReceipt, isOpeningPrepayReceipt, isDepositTransferReceipt, isNonCashPrepayReceipt, isOffsetCreditReceipt, isCashReceipt } = require('./receiptSource')
 const { isConfirmedOpeningPrepay, isConfirmedPrepayWriteoff } = require('./confirmedPrepayWriteoff')
@@ -1162,7 +1163,12 @@ function buildSaleDepositBalanceSnapshotMapByDelivery(salesDocs = [], previewLim
 	docs.forEach((doc) => {
 		const deliveryCustomerId = resolveSaleDeliveryCustomerId(doc) || '__unknown__'
 		if (!groupMap.has(deliveryCustomerId)) groupMap.set(deliveryCustomerId, [])
-		groupMap.get(deliveryCustomerId).push(doc)
+		groupMap.get(deliveryCustomerId).push(pickupStock.stockRow(doc, deliveryCustomerId))
+		for (const owner of pickupStock.ownerIds(doc)) {
+			if (!groupMap.has(owner)) groupMap.set(owner, [])
+			// Apply A's physical return in chronological order without emitting another settlement line.
+			groupMap.get(owner).push({ ...pickupStock.stockRow(doc, owner), _id: '' })
+		}
 	})
 	const merged = new Map()
 	groupMap.forEach((groupDocs) => {

@@ -6,12 +6,13 @@
 
 1. 在试点网页打开“生产与资产 → 车辆档案 → 车上瓶动态 → 选这辆车试点”。以空车开趟，先处理原有草稿和待核单据。换车时原车、新车账上都须清空，管理员点新车同一按钮，司机改用新车绑定账号。原车各批流水留在原车。
 2. 站内照常灌装。车辆账号在试点 PDA 首页点“装车扫码”，扫瓶或手输完整瓶号加入本批。手输默认数字键盘，字母瓶号可切换。连接打印机，点“完成装车并打印”，打印服务器确认的本批装车单。未确认时按原单重试，补打从原装车流水取原回执。
-3. 到客户处走“称重销售”。销售单出瓶移走本车重瓶，销售单回瓶将该客户的空瓶加到本车。已有档案、确实在这个客户名下的老瓶可以回收，无需此前有装卸记录。整批归属或客户有冲突时，销售原单和车辆流水一起回滚。
+3. 到客户处走“称重销售”。销售单出瓶移走本车重瓶，销售单回瓶将该客户的空瓶加到本车。首次回收已有档案的客户老瓶，无需补录历史装卸。在结算客户 B 处收送达客户 A 的瓶时，PDA 可以直接选 B。销售单记 B，回瓶扣 A 的存瓶，并把空瓶记入本车。整批归属或客户有冲突时，销售原单和车辆流水一起回滚。
 4. 回站点“卸车扫码”，扫描或手输本车回收的空瓶，点“完成卸车”。卸下后按原流程灌装。网页可以刷新或等待约 30 秒，核对当前空瓶、重瓶和四种进出流水。
 
 ## 正式业务边界
 
 - 试点适用于本车正式瓶装销售，车牌与车辆档案须一致。历史单据不会自动推算开趟库存。已有试点销售流水的原单受保护，换趟后不能再往上趟销售单追加瓶号。车辆与瓶档案有误须先核实。
+- 结算客户代收临时适用于当前试点车的 PDA 称重销售，新开单和本人当天原单追加回瓶均支持。在站点 A 和 C 都由 B 结算时，司机在 B 可一次收两家的瓶。系统按档案逐瓶确认各自有效的最终结算客户；选 C 收 A 的瓶、跨结算客户、关系已变、已在别车的瓶仍须核对。停试点后已收的瓶仍按原客户查账。运维可把销售函数环境变量 `CRM_PILOT_BILLING_RETURNS` 设为 `off`，单独恢复原有同客户校验。
 - 装车需要有效、未使用的正式灌装依据；已在车上的重瓶须走销售出瓶。当前“卸车扫码”只接收销售回来的空瓶，余下重瓶仍列在原车，不能强制清零换车。
 - 同一瓶同一业务日已有正式灌装记录时，既有灌装防重规则仍然生效。按日防重意味着同一瓶当日无法完成第二次正式灌装。
 - 普通网页和全体 PDA 更新指针均未切换。首次安装试点 APK 只涉及指定手持机。已参加试点的车辆从试点网页查看完整历史，常规旧版网页展示其可识别的站内装卸历史。[常规 1.0.96 发布记录](2026-11-30-vehicle-cargo.md)
@@ -21,9 +22,10 @@
 | 端 | 源码与运行依据 |
 | --- | --- |
 | 支付宝云 | `69480c6`。以正式空间原文件为基线，保留现有销售追加、定时器及权限文件。重新下载逐文件核验 `crm-vehicle`、`crm-sale`、`crm-filling`，四份表结构均核验。 |
+| 结算客户代收 | 发布源码 `9b96535`。销售单新增可选原客户明细，先发对账读取再发销售写入，两个函数全部文件与销售单结构已回读。集成回归 148 项，发布候选回归 138 项，另验原试点闭环和已安装版本的小票代码。覆盖同结算客户下多站点代收、存瓶和对账单、原单追加、重复提交、并发抢瓶、提交期间变更结算归属及整批回滚。回读时试点尚未选车（版本 0），两处只读入口均正常要求登录。新增场景待现场实单验收。[试点开关](../../outputs/trust-audit/pilot-billing-return/runtime-readback.json) · [云端回执](../../outputs/trust-audit/pilot-billing-return/receipt.json) |
 | 试点网页 | `66461ec`。两域各 233 个构建文件已回读，另已复用并核对正式站登录标志。浏览器从试点车辆链接跳转至同目录的正式登录页。 |
 | 试点 APK | `1b4184f`，版本 1.0.97/198，17,548,047 字节。包名、原公司签名、高德配置、扫码/打印及地秤组件、正式空间和应用代码已从 APK 核对。APK SHA-256 为 `77da46c52fa43f42d881e0eb5bfae8f6c51415d189e2adb8479281eeec9e215c`。两域均回读专用 APK、WGT 与元数据。 |
 | 试点机安装 | i6310（尾号 904c）已保留数据覆盖安装。Android 回读 1.0.97/198，已安装 APK 摘要与发布包一致。应用启动后可见 1.0.97、“装车扫码”和“卸车扫码”。[设备安装回执](../../outputs/trust-audit/vehicle-cargo-pilot/installation-904c.json) |
 | 隔离业务验证 | 集成源码 117 项、线上版本基线组装的发布候选 100 项通过。含混合销售回滚、客户老瓶回收、两个正式回瓶单抢同瓶、另一辆车原单已存但客户投影延迟、冻结草稿重试、手输与扫码去重、原单补打和空车换车。生产实单、真机数字键盘、实瓶扫码及打印机出纸待现场验证。 |
 
-[领域规则](../domains/pda.md#p-28-可换车的正式单试点2026-11-30) · [云函数](../../uniCloud-alipay/cloudfunctions/common/vehicleCargoPilot.js) · [PDA 装卸](../../src/composables/pda/useVehicleCargo.js) · [网页切车](../../src/components/domain/vehicle/VehicleCargoPilotControl.vue) · [云端回读](../../outputs/trust-audit/vehicle-cargo-pilot/cloud-final-receipt.json) · [网页双域核验](../../outputs/trust-audit/vehicle-cargo-pilot/web-host-receipt.json) · [安装包双域核验](../../outputs/trust-audit/vehicle-cargo-pilot/pda-host-receipt.json)
+[代收判定与事务](../../uniCloud-alipay/cloudfunctions/crm-sale/pilotBillingReturns.js) · [存瓶归属](../../uniCloud-alipay/cloudfunctions/common/pilotReturnStock.js) · [领域规则](../domains/pda.md#p-28-可换车的正式单试点2026-11-30) · [云函数](../../uniCloud-alipay/cloudfunctions/common/vehicleCargoPilot.js) · [PDA 装卸](../../src/composables/pda/useVehicleCargo.js) · [网页切车](../../src/components/domain/vehicle/VehicleCargoPilotControl.vue) · [云端回读](../../outputs/trust-audit/vehicle-cargo-pilot/cloud-final-receipt.json) · [网页双域核验](../../outputs/trust-audit/vehicle-cargo-pilot/web-host-receipt.json) · [安装包双域核验](../../outputs/trust-audit/vehicle-cargo-pilot/pda-host-receipt.json)
