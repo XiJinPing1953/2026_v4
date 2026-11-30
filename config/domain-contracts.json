@@ -161,6 +161,14 @@
         "uniCloud-alipay/cloudfunctions/crm-filling/fillingPrintTimeLocal.js",
         "uniCloud-alipay/cloudfunctions/crm-sale/fillingPrintTimeLocal.js"
       ]
+    },
+    {
+      "source": "uniCloud-alipay/cloudfunctions/common/vehicleCargoPilot.js",
+      "targets": [
+        "uniCloud-alipay/cloudfunctions/crm-vehicle/vehicleCargoPilotLocal.js",
+        "uniCloud-alipay/cloudfunctions/crm-sale/vehicleCargoPilotLocal.js",
+        "uniCloud-alipay/cloudfunctions/crm-filling/vehicleCargoPilotLocal.js"
+      ]
     }
   ],
   "promotedSchemas": [

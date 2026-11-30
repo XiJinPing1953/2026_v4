@@ -10,6 +10,7 @@ try {
 const db = uniCloud.database()
 const dbCmd = db.command
 
+const pilot = require('./vehicleCargoPilotLocal')
 const cargo = require('./cargo').createCargoService(db, aclHelpers)
 const { ensureActionAcl } = aclHelpers
 const users = db.collection('crm_users')
@@ -277,13 +278,15 @@ exports.main = async (event, context) => {
 
 	const user = await getUserByToken(token)
 	if (!user) return { code: 401, msg: '未登录或登录已过期' }
-	const acl = await ensureActionAcl(user, action, PAGE_ACTION_RULES, [], {
+	const acl = await ensureActionAcl(user, action, PAGE_ACTION_RULES, ['cargoPilotScope', 'cargoPilotSelect'], {
 		recordLog,
 		requestId,
 		cloudFunction: 'crm-vehicle'
 	})
 	if (!acl.ok) return { code: acl.code, msg: acl.msg }
 
+	if (action === 'cargoPilotScope') return { code: 0, data: await pilot.scope(db) }
+	if (action === 'cargoPilotSelect') return pilot.select(db, user, data)
 	if (['cargoSubmit', 'cargoResult', 'cargoBoard', 'cargoReceipt'].includes(action)) return cargo(user, action, data)
 	if (action === 'listV1') return listV1(user, data)
 	if (action === 'getV1') return getV1(user, data)

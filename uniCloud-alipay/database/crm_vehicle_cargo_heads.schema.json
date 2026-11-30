@@ -1,1 +1,53 @@
-{"bsonType":"object","description":"每车最后提交的版次与完整车载瓶清单，主键为车辆档案 ID。","permission":{"read":false,"create":false,"update":false,"delete":false},"required":["_id","revision","bottles"],"properties":{"_id":{"bsonType":"string"},"revision":{"bsonType":"number"},"bottles":{"bsonType":"array","items":{"bsonType":"object","required":["id","no"],"properties":{"id":{"bsonType":"string"},"no":{"bsonType":"string"}}}}}}
+{
+  "bsonType": "object",
+  "description": "每车最后提交的版次与完整车载瓶清单，主键为车辆档案 ID。",
+  "permission": {
+    "read": false,
+    "create": false,
+    "update": false,
+    "delete": false
+  },
+  "required": [
+    "_id",
+    "revision",
+    "bottles"
+  ],
+  "properties": {
+    "_id": {
+      "bsonType": "string"
+    },
+    "revision": {
+      "bsonType": "number"
+    },
+    "pilotHistory": { "bsonType": "bool" },
+    "bottles": {
+      "bsonType": "array",
+      "items": {
+        "bsonType": "object",
+        "required": [
+          "id",
+          "no"
+        ],
+        "properties": {
+          "id": {
+            "bsonType": "string"
+          },
+          "no": {
+            "bsonType": "string"
+          },
+          "kind": {
+            "bsonType": "string",
+            "enum": [
+              "full",
+              "empty"
+            ]
+          },
+          "saleId": { "bsonType": "string" },
+          "fillingId": {
+            "bsonType": "string"
+          }
+        }
+      }
+    }
+  }
+}

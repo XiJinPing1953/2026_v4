@@ -685,6 +685,11 @@ function isDuplicateKeyError(err) {
 	return msg.includes('duplicate key') || msg.includes('E11000')
 }
 
+async function isCargoPilotVehicle(base) {
+	const pilot = require('./vehicleCargoPilotLocal')
+	return pilot.matches({ vehicle_id: base.vehicleId, car_no: base.carNo }, await pilot.scope(db))
+}
+
 async function ensureBottlesExist({ customerId, customerName, outRows = [], backRows = [], depositRows = [] }) {
 	const outNos = outRows
 		.map((row) => normalizeBottleNoForCreate(row?.bottle_no))
@@ -3050,7 +3055,7 @@ async function createV2(user, payload, requestId, token, options = {}) {
 		return buildBottleFlowWarningResponse(bottleFlowWarnings)
 	}
 
-	if (bizMode === 'bottle' && !options.mobile) {
+	if (bizMode === 'bottle' && !options.mobile && !await isCargoPilotVehicle(base)) {
 		const ensureRes = await ensureBottlesExist({
 			customerId: deliveryCustomer._id,
 			customerName: deliveryCustomer.name,
@@ -5086,7 +5091,7 @@ async function updateV2(user, data, requestId, token) {
 	// balances. A pending operation is continued only through the explicit retry.
 	const shouldSyncOffset = financialChanged && settlementMode !== 'customer_flow'
 	if (shouldSyncOffset) { updateDoc.offset_sync_revision = `offset-${generateRequestId()}`; updateDoc.offset_sync_status = 'pending' }
-	if (bizMode === 'bottle') {
+	if (bizMode === 'bottle' && !await isCargoPilotVehicle(base)) {
 		const ensureRes = await ensureBottlesExist({
 			customerId: deliveryCustomer._id,
 			customerName: deliveryCustomer.name,
@@ -5438,6 +5443,10 @@ async function removeV2(user, data, requestId, token) {
 	const hiddenCustomerIds = await fetchHiddenCustomerIds(customers)
 	if (saleMentionsHiddenCustomer(saleDoc, hiddenCustomerIds)) return { code: 404, msg: '记录不存在' }
 	try { await webSaleService.guard(saleDoc) } catch (error) { return { code: error.code || 409, msg: error.message } }
+	try { await require('./vehicleCargoPilotLocal').guardRemove(db, recordId) } catch (error) {
+		if (error.cargoCode) return { code: error.cargoCode, msg: error.message }
+		throw error
+	}
 	const mobileGuard = await mobileSaleService.guardMutation(saleDoc)
 	if (mobileGuard) return mobileGuard
 

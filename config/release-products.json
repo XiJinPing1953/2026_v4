@@ -57,46 +57,38 @@
       "integrityScope": "deployment"
     },
     "cloud": {
-      "version": "2026.11.28-pda-sale-append",
+      "version": "2026.11.30-rotating-cargo",
       "output": "release/cloud",
-      "acceptance": "PDA 首次稳定称重锁定，原单补出瓶或回瓶，核对整单修订、两联小票和重复提交。",
+      "acceptance": "Default off, only the selected vehicle uses formal cargo tracking.",
       "integrityScope": "deployment",
       "deploymentScope": {
-        "baseCommit": "c80a28d4845a865d8b6b20feb5e738cfeb167e51",
+        "baseCommit": "7ff06dd68560b2995bad6449973e18ea7a1c1336",
         "sourceFiles": [
-          "src/components/domain/pda/PdaNativeSaleView.vue",
-          "src/components/domain/pda/PdaSaleRecordsView.vue",
-          "src/components/domain/pda/PdaWeighScale.vue",
-          "src/composables/pda/usePdaNativeSale.js",
-          "src/composables/pda/usePdaSaleForm.js",
-          "src/manifest.json",
-          "src/pages/pda/sale-create.vue",
-          "src/services/pda/mobileSaleDraft.js",
-          "src/services/pda/sale.js",
-          "src/services/pda/salePrint.js",
-          "uniCloud-alipay/cloudfunctions/common/mobileSaleEffects.js",
-          "uniCloud-alipay/cloudfunctions/crm-bottle-anomaly/mobileSaleEffectsLocal.js",
-          "uniCloud-alipay/cloudfunctions/crm-customer-settlement/mobileSaleEffectsLocal.js",
-          "uniCloud-alipay/cloudfunctions/crm-filling/mobileSaleEffectsLocal.js",
+          "uniCloud-alipay/cloudfunctions/common/vehicleCargoPilot.js",
+          "uniCloud-alipay/cloudfunctions/crm-filling/index.js",
+          "uniCloud-alipay/cloudfunctions/crm-filling/vehicleCargoPilotLocal.js",
           "uniCloud-alipay/cloudfunctions/crm-sale/index.js",
           "uniCloud-alipay/cloudfunctions/crm-sale/mobileSaleCreate.js",
-          "uniCloud-alipay/cloudfunctions/crm-sale/mobileSaleEffectsLocal.js",
-          "uniCloud-alipay/cloudfunctions/crm-sale/pdaSaleAppend.js",
-          "uniCloud-alipay/cloudfunctions/crm-sale/pdaSaleRecords.js",
-          "uniCloud-alipay/cloudfunctions/crm-sale/saleOffsetGuard.js",
           "uniCloud-alipay/cloudfunctions/crm-sale/saleSourceWrite.js",
-          "uniCloud-alipay/cloudfunctions/crm-sale/webSaleSave.js",
-          "uniCloud-alipay/database/crm_sale_records.schema.json",
-          "uniCloud-alipay/database/schema/crm_sale_records.schema.json"
+          "uniCloud-alipay/cloudfunctions/crm-sale/vehicleCargoPilotLocal.js",
+          "uniCloud-alipay/cloudfunctions/crm-vehicle/cargo.js",
+          "uniCloud-alipay/cloudfunctions/crm-vehicle/index.js",
+          "uniCloud-alipay/cloudfunctions/crm-vehicle/vehicleCargoPilotLocal.js",
+          "uniCloud-alipay/database/crm_vehicle_cargo_batches.schema.json",
+          "uniCloud-alipay/database/crm_vehicle_cargo_bottles.schema.json",
+          "uniCloud-alipay/database/crm_vehicle_cargo_heads.schema.json",
+          "uniCloud-alipay/database/crm_vehicle_cargo_pilot.schema.json"
         ],
         "functions": [
+          "crm-vehicle",
           "crm-sale",
-          "crm-customer-settlement",
-          "crm-filling",
-          "crm-bottle-anomaly"
+          "crm-filling"
         ],
         "databaseFiles": [
-          "crm_sale_records.schema.json"
+          "crm_vehicle_cargo_batches.schema.json",
+          "crm_vehicle_cargo_bottles.schema.json",
+          "crm_vehicle_cargo_heads.schema.json",
+          "crm_vehicle_cargo_pilot.schema.json"
         ],
         "aclCanonicalRevisions": {
           "crm-sale": {
@@ -109,16 +101,14 @@
               "sha256": "c5414274da0b0eab175341df8e9ecfa3c219e61860df64613aff1599dd7dd641"
             }
           },
-          "crm-bottle-anomaly": {
+          "crm-vehicle": {
+            "helper": {
+              "commit": "e162288e34345b0bf223a46d5c898c303feb16dd",
+              "sha256": "2b7c980403ffb09218bd751f43999e12e82d8e263e060bfa47c4266a70ce0edb"
+            },
             "registry": {
-              "commit": "1d3c9b4335c0afc1df787bff7dd9e74cb3672ad8",
-              "sha256": "2feb03820918c5f08340a690efaed39388c5927007639ca4cbb2a34628b84756"
-            }
-          },
-          "crm-customer-settlement": {
-            "registry": {
-              "commit": "a1163058634aea177b7140dd3aed39d34896016d",
-              "sha256": "370723ae79e35179450acd1d336b256ed16beeda192a9dd0203a165704844477"
+              "commit": "e162288e34345b0bf223a46d5c898c303feb16dd",
+              "sha256": "c5414274da0b0eab175341df8e9ecfa3c219e61860df64613aff1599dd7dd641"
             }
           }
         }

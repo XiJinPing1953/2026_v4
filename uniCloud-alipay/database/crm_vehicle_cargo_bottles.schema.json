@@ -1,1 +1,35 @@
-{"bsonType":"object","description":"当前占用钢瓶的车辆，主键为钢瓶档案 ID。","permission":{"read":false,"create":false,"update":false,"delete":false},"required":["_id","vehicleId"],"properties":{"_id":{"bsonType":"string"},"vehicleId":{"bsonType":"string"}}}
+{
+  "bsonType": "object",
+  "description": "当前占用钢瓶的车辆，主键为钢瓶档案 ID。",
+  "permission": {
+    "read": false,
+    "create": false,
+    "update": false,
+    "delete": false
+  },
+  "required": [
+    "_id",
+    "vehicleId"
+  ],
+  "properties": {
+    "_id": {
+      "bsonType": "string"
+    },
+    "vehicleId": {
+      "bsonType": "string"
+    },
+    "no": {
+      "bsonType": "string"
+    },
+    "kind": {
+      "bsonType": "string",
+      "enum": [
+        "full",
+        "empty"
+      ]
+    },
+    "pilotRevision": {
+      "bsonType": "number"
+    }
+  }
+}
