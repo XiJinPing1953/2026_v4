@@ -115,8 +115,12 @@
 						</template>
 						
 						<template #footer>
-							<view class="footer-btns">
-								<AppButton v-if="canUpdateVehicle" kind="ghost" size="sm" @click.stop="onEdit(item)">编辑详情</AppButton>
+							<view class="vehicle-footer" @click.stop>
+								<view class="footer-btns">
+									<AppButton kind="neutral" size="sm" @click="cargoVehicle = cargoVehicle === item._id ? '' : item._id">{{ cargoVehicle === item._id ? '收起动态' : '车上瓶动态' }}</AppButton>
+									<AppButton v-if="canUpdateVehicle" kind="ghost" size="sm" @click.stop="onEdit(item)">编辑详情</AppButton>
+								</view>
+								<VehicleCargoPanel v-if="cargoVehicle === item._id" :vehicle-id="item._id" class="cargo-panel" />
 							</view>
 						</template>
 					</AppListItem>
@@ -132,6 +136,7 @@
 
 <script setup>
 import { computed, onMounted, reactive, ref } from 'vue'
+import VehicleCargoPanel from './VehicleCargoPanel.vue'
 import AppPage from '@/components/base/AppPage.vue'
 import AppSection from '@/components/base/AppSection.vue'
 import AppList from '@/components/base/AppList.vue'
@@ -144,6 +149,7 @@ import { useAuthGuard } from '@/composables/useAuthGuard'
 import { useQuery } from '@/composables/useQuery'
 import { searchVehiclesV1 } from '@/services/vehicle'
 
+const cargoVehicle = ref('')
 const list = ref([])
 const summary = ref({ total: 0, active: 0, inactive: 0, withRemark: 0 })
 const pager = reactive({
@@ -412,8 +418,13 @@ defineExpose({
 	border-radius: 8rpx;
 }
 
+.vehicle-footer { width: 100%; min-width: 0; }
+.cargo-panel { margin-top: 16px; }
+
 .footer-btns {
 	display: flex;
+	justify-content: flex-end;
+	flex-wrap: wrap;
 	gap: 12rpx;
 }
 

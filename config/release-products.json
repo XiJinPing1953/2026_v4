@@ -6,14 +6,18 @@
   },
   "products": {
     "web": {
-      "version": "2026.11.23-boiler-outflow.2",
+      "version": "2026.11.30-vehicle-cargo.1",
       "output": "dist/build/web",
-      "acceptance": "锅炉晨读按 1.49 m³/kg 计站内自用；核对跨日、缺读、区间出罐合计及同范围估算损耗。",
+      "acceptance": "车辆档案查看本车车载清单和分页装卸历史。",
       "deploymentScope": {
-        "baseCommit": "c61dba4c50882d027548bf18ee991e303b7a8e31",
+        "baseCommit": "1b92f89c5443b7bc90d7b6ed90875702e49a0e93",
         "sourceFiles": [
-          "src/composables/dashboard/useOperatingBrief.js",
-          "src/services/api/dashboard.js"
+          "src/components/domain/vehicle/VehicleCargoDetails.vue",
+          "src/components/domain/vehicle/VehicleCargoPanel.vue",
+          "src/components/domain/vehicle/VehicleListView.vue",
+          "src/composables/useVehicleCargoBoard.js",
+          "src/services/api/vehicleCargo.js",
+          "src/services/pda/vehicleCargoPrint.js"
         ],
         "functions": [],
         "databaseFiles": []
