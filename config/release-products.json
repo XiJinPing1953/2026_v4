@@ -172,70 +172,20 @@
       "integrityScope": "deployment"
     },
     "pda": {
-      "version": "1.0.94",
+      "version": "1.0.95",
       "output": "release/pda",
-      "acceptance": "PDA 首次稳定称重锁定，原单补出瓶或回瓶，核对整单修订、两联小票和重复提交。",
+      "acceptance": "首页吊秤读数。原始公斤数保留协议精度，缺测留空。秤内零点和实时 AD 待厂家提供读取协议。",
       "deploymentScope": {
-        "baseCommit": "c80a28d4845a865d8b6b20feb5e738cfeb167e51",
+        "baseCommit": "0139319d6299f8a27339324ab3c0c9d052d74b44",
         "sourceFiles": [
-          "src/components/domain/pda/PdaNativeSaleView.vue",
-          "src/components/domain/pda/PdaSaleRecordsView.vue",
-          "src/components/domain/pda/PdaWeighScale.vue",
-          "src/composables/pda/usePdaNativeSale.js",
-          "src/composables/pda/usePdaSaleForm.js",
+          "src/components/domain/pda/PdaHangingScaleReadings.vue",
+          "src/components/domain/pda/PdaHomeView.vue",
+          "src/composables/pda/useHangingScaleReadings.js",
           "src/manifest.json",
-          "src/pages/pda/sale-create.vue",
-          "src/services/pda/mobileSaleDraft.js",
-          "src/services/pda/sale.js",
-          "src/services/pda/salePrint.js",
-          "uniCloud-alipay/cloudfunctions/common/mobileSaleEffects.js",
-          "uniCloud-alipay/cloudfunctions/crm-bottle-anomaly/mobileSaleEffectsLocal.js",
-          "uniCloud-alipay/cloudfunctions/crm-customer-settlement/mobileSaleEffectsLocal.js",
-          "uniCloud-alipay/cloudfunctions/crm-filling/mobileSaleEffectsLocal.js",
-          "uniCloud-alipay/cloudfunctions/crm-sale/index.js",
-          "uniCloud-alipay/cloudfunctions/crm-sale/mobileSaleCreate.js",
-          "uniCloud-alipay/cloudfunctions/crm-sale/mobileSaleEffectsLocal.js",
-          "uniCloud-alipay/cloudfunctions/crm-sale/pdaSaleAppend.js",
-          "uniCloud-alipay/cloudfunctions/crm-sale/pdaSaleRecords.js",
-          "uniCloud-alipay/cloudfunctions/crm-sale/saleOffsetGuard.js",
-          "uniCloud-alipay/cloudfunctions/crm-sale/saleSourceWrite.js",
-          "uniCloud-alipay/cloudfunctions/crm-sale/webSaleSave.js",
-          "uniCloud-alipay/database/crm_sale_records.schema.json",
-          "uniCloud-alipay/database/schema/crm_sale_records.schema.json"
+          "src/services/pda/bleScaleCore.js"
         ],
-        "functions": [
-          "crm-sale",
-          "crm-customer-settlement",
-          "crm-filling",
-          "crm-bottle-anomaly"
-        ],
-        "databaseFiles": [
-          "crm_sale_records.schema.json"
-        ],
-        "aclCanonicalRevisions": {
-          "crm-sale": {
-            "helper": {
-              "commit": "e162288e34345b0bf223a46d5c898c303feb16dd",
-              "sha256": "2b7c980403ffb09218bd751f43999e12e82d8e263e060bfa47c4266a70ce0edb"
-            },
-            "registry": {
-              "commit": "e162288e34345b0bf223a46d5c898c303feb16dd",
-              "sha256": "c5414274da0b0eab175341df8e9ecfa3c219e61860df64613aff1599dd7dd641"
-            }
-          },
-          "crm-bottle-anomaly": {
-            "registry": {
-              "commit": "1d3c9b4335c0afc1df787bff7dd9e74cb3672ad8",
-              "sha256": "2feb03820918c5f08340a690efaed39388c5927007639ca4cbb2a34628b84756"
-            }
-          },
-          "crm-customer-settlement": {
-            "registry": {
-              "commit": "a1163058634aea177b7140dd3aed39d34896016d",
-              "sha256": "370723ae79e35179450acd1d336b256ed16beeda192a9dd0203a165704844477"
-            }
-          }
-        }
+        "functions": [],
+        "databaseFiles": []
       },
       "integrityScope": "deployment",
       "artifactType": "wgt"

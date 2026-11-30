@@ -37,6 +37,7 @@
 		</view>
 		<PdaAppUpdate v-if="isNative" />
 		<PdaPrinterTest v-if="isNative && canViewPage('/pages/pda/reweigh')" ref="printerRef" />
+		<PdaHangingScaleReadings v-if="isNative && (canRecords || canSales)" ref="scaleReadingsRef" />
 	</AppPage>
 </template>
 
@@ -48,6 +49,7 @@ import AppButton from '@/components/base/AppButton.vue'
 import AppPage from '@/components/base/AppPage.vue'
 import AppSection from '@/components/base/AppSection.vue'
 import PdaPrinterTest from './PdaPrinterTest.vue'
+import PdaHangingScaleReadings from './PdaHangingScaleReadings.vue'
 import PdaAppUpdate from '@/components/domain/pda/PdaAppUpdate.vue'
 import { clearAuth, getUser } from '@/services/auth'
 import { goLogin } from '@/services/navigation'
@@ -64,6 +66,7 @@ const showRecords = ref(false)
 const recordsOpened = ref(false)
 const recordsRef = ref(null)
 const printerRef = ref(null)
+const scaleReadingsRef = ref(null)
 let visible = false
 let lifecycle = 0
 async function activate() {
@@ -73,13 +76,14 @@ async function activate() {
 	if (visible && version === lifecycle && showRecords.value) { await recordsRef.value?.activate() }
 	if (visible && version === lifecycle && showSales.value) { await salesRef.value?.activate() }
 }
-function deactivate() { printerRef.value?.close(); visible = false; lifecycle++; return Promise.all([recordsRef.value?.deactivate(), salesRef.value?.deactivate()]) }
+function deactivate() { printerRef.value?.close(); visible = false; lifecycle++; return Promise.all([scaleReadingsRef.value?.close(), recordsRef.value?.deactivate(), salesRef.value?.deactivate()]) }
 async function openRecords() {
 	printerRef.value?.close()
 	if (!canRecords || showRecords.value) return
 	recordsOpened.value = true
 	showRecords.value = true
 	const version = ++lifecycle
+	await scaleReadingsRef.value?.close()
 	await nextTick()
 	if (visible && version === lifecycle && showRecords.value) { await recordsRef.value?.activate() }
 }
@@ -89,6 +93,7 @@ async function openSales() {
 	await recordsRef.value?.deactivate()
 	salesOpened.value = true; showSales.value = true
 	const version = ++lifecycle
+	await scaleReadingsRef.value?.close()
 	await nextTick()
 	if (visible && version === lifecycle && showSales.value) { await salesRef.value?.activate() }
 }
