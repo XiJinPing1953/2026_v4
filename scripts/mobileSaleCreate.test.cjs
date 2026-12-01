@@ -984,3 +984,72 @@ test('reassigning A to another billing customer during submission prevents a sta
   assert.equal(h.tables.crm_vehicle_cargo_pilot.length,1)
   assert.deepEqual(await h.stock('A'),['A1','A2'])
 })
+
+function pilotOpeningLoadFixture() {
+  const h = harness({ read(name, rows, opts) {
+    // On Alipay, _id in([historical sale IDs]) can return no rows even for a single existing ID.
+    if (name === 'crm_sale_records' && opts.where?._id?.$in) rows.length = 0
+    if (name === 'crm_sale_bottle_refs' && rows.length > 17) rows.length = 17
+  } })
+  const number='H250', vehicleId='vehicle-test', plate='TEST', now=Date.now()
+  const today=new Date(now+8*3600000).toISOString().slice(0,10)
+  const priorDay=new Date(now+8*3600000-86400000).toISOString().slice(0,10)
+  h.tables.crm_vehicles=[{_id:vehicleId,plate_no:plate}]
+  h.tables.crm_bottles.push({_id:'h250',bottle_no:number,is_active:true,tare_weight:2,status:'in_station'},
+    {_id:'legacy-return',bottle_no:'B8',is_active:true,tare_weight:2,status:'at_customer',current_customer_id:'customer-1'})
+  h.tables.crm_fillings=[{_id:'prior-fill',bottle_no:number,fill_weight:10,status:'completed',created_at:now-86400000}]
+  h.tables.crm_bottle_movements=[{_id:'prior-fill-move',bottle_no:number,type:'fill',source_type:'filling',source_id:'prior-fill',created_at:now-86400000,event_at:now-86400000}]
+  h.tables.crm_vehicle_cargo_pilot=[{_id:'active',vehicleId,plate,revision:1,changedAt:now-60000}]
+  const hash=id=>require('node:crypto').createHash('sha256').update(id).digest('hex').slice(0,32)
+  const refs=h.tables.crm_sale_bottle_refs=[]
+  for(let i=0;i<96;i++){
+    const id='historical-'+i
+    refs.push({_id:hash(number)+hash(id),sale_id:id,bottle_no:number})
+    h.tables.crm_sale_records.push({_id:id,date:priorDay,created_at:now-2*86400000-i,
+      customer_id:'customer-1',delivery_customer_id:'customer-1',biz_mode:'bottle',out_items:[],back_items:[{bottle_no:number}]})
+  }
+  const finalId=[...refs].sort((a,b)=>a._id.localeCompare(b._id)).at(-1).sale_id
+  const vehicle=loadDownstream('crm-vehicle',h.db)
+  const request={operationId:'opening-load-from-yesterday',vehicleId,pilotRevision:1,revision:0,direction:'load',bottles:[{id:'h250',no:number}]}
+  const load=()=>vehicle({token:'operator',action:'cargoSubmit',data:request})
+  const sale=h.input('pilot-retry-original-sale')
+  Object.assign(sale.payload.base,{date:today,vehicleId})
+  Object.assign(sale.payload.outRows[0],{bottle_no:number,bottle_id:'h250',weight_source:'ble_scale'})
+  sale.payload.backRows=[{...sale.payload.outRows[0],bottle_no:'B8',bottle_id:'legacy-return',gross:2,net:0}]
+  sale.payload.depositRows=[{bottle_no:number,bottle_id:'h250'}]
+  sale.payload.ignore_bottle_flow_warning=true
+  return {h,load,sale,finalId}
+}
+
+test('opening delivery keeps both weighed lines after rejection, back-enters prior load once, then saves one original sale', async()=>{
+  const {h,load,sale}=pilotOpeningLoadFixture()
+  const submit=()=>h.invoke('createMobileV1',sale)
+  const denied=await submit()
+  assert.equal(denied.data.source_saved,false,JSON.stringify(denied))
+  assert.match(denied.msg,/尚未在本站装入本车/)
+  assert.equal(h.tables.crm_sale_records.length,96)
+  const loaded=await load()
+  assert.equal(loaded.code,0,JSON.stringify(loaded))
+  assert.deepEqual((await load()).data,loaded.data)
+  const result=await submit()
+  assert.equal(result.code,0,JSON.stringify(result))
+  assert.equal((await submit()).data.sale_id,result.data.sale_id)
+  assert.equal(h.tables.crm_sale_records.length,97)
+  assert.deepEqual(h.tables.crm_vehicle_cargo_batches.map(row=>row.direction),['load','sale_out','sale_back'])
+  assert.deepEqual(h.tables.crm_vehicle_cargo_heads[0].bottles.map(row=>[row.no,row.kind]),[['B8','empty']])
+})
+
+test('opening load refuses a later indexed sale on the final short page and refuses missing source evidence',async()=>{
+  for (const missing of [false,true]) {
+    const {h,load,finalId}=pilotOpeningLoadFixture()
+    const index=h.tables.crm_sale_records.findIndex(row=>row._id===finalId)
+    if(missing) h.tables.crm_sale_records.splice(index,1)
+    else h.tables.crm_sale_records[index].created_at=Date.now()
+    const result=await load().catch(error=>({code:500,msg:error.message}))
+    assert.notEqual(result.code,0)
+    if (!missing) assert.match(result.msg,/已有销售原单/)
+    assert.equal(h.tables.crm_vehicle_cargo_bottles?.length||0,0)
+    assert.equal(h.tables.crm_vehicle_cargo_heads?.length||0,0)
+    assert.equal(h.tables.crm_vehicle_cargo_batches?.filter(row=>row.revision>0).length||0,0)
+  }
+})
