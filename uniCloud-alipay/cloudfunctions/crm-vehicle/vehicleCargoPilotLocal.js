@@ -51,7 +51,7 @@ async function recentSaleForBottle(tx, command, number, since, excluding) {
   let cursor = prefix, newest = null
   for (;;) {
     const range = command.and([{ _id: command.gt(cursor) }, { _id: command.lt(prefix + 'g') }])
-    const links = (await tx.collection('crm_sale_bottle_refs').where(range).orderBy('_id', 'asc').limit(100).get()).data
+    const links = (await tx.collection('crm_sale_bottle_refs').where(range).orderBy('_id', 'asc').limit(40).get()).data
     if (!Array.isArray(links)) throw Error('销售依据未读完')
     if (!links.length) return newest
     for (const ref of links) {
@@ -60,11 +60,16 @@ async function recentSaleForBottle(tx, command, number, since, excluding) {
     }
     const ids = links.map(link => link.sale_id).filter(id => id !== excluding)
     if (ids.length) {
-      const rows = (await tx.collection('crm_sale_records').where({ _id: command.in(ids) }).field({
-        created_at: true, updated_at: true, pda_append_revision: true, customer_id: true, delivery_customer_id: true,
+      // Alipay resolves older sale IDs through equality, including ORs of equalities.
+      // An _id IN query on those same IDs can return an empty result.
+      const keys = ids.map(id => ({ _id: id }))
+      const where = keys.length === 1 ? keys[0] : command.or(keys)
+      const rows = (await tx.collection('crm_sale_records').where(where).field({
+        _id: true, created_at: true, updated_at: true, pda_append_revision: true, customer_id: true, delivery_customer_id: true,
         out_items: true, back_items: true
       }).limit(ids.length).get()).data
-      if (rows.length !== ids.length) throw Error('销售原单暂未读全，请稍后核对')
+      const found = new Set((rows || []).map(row => row._id))
+      if (found.size !== ids.length || ids.some(id => !found.has(id))) throw Error('销售原单暂未读全，请稍后核对')
       for (const sale of rows) {
         const at = Number(sale.pda_append_revision ? sale.updated_at : sale.created_at)
         if (!(at >= since) || (newest && at < newest.at)) continue
@@ -75,7 +80,6 @@ async function recentSaleForBottle(tx, command, number, since, excluding) {
         newest = { at, back: !!back, customerId: customer(sale) }
       }
     }
-    if (links.length < 100) return newest
   }
 }
 
@@ -137,11 +141,11 @@ function matches(sale, pilot) {
 }
 
 // Called in the existing sale source transaction, including the PDA's separate create transaction.
-async function applySale(tx, command, before, after, saleId) {
+async function applySale(tx, command, before, after, saleId, onForeignReturn) {
   if (!after) return guardRemove(tx, saleId)
   const source = before && await one(tx, CONTROL, 'sale-' + saleId)
   if (source && (before.vehicle_id !== after.vehicle_id || no(before.car_no) !== no(after.car_no) ||
-      customer(before) !== customer(after) || before.biz_mode !== after.biz_mode || before.date !== after.date)) refuse('试点销售单不能变更车辆、客户、业务类型或日期')
+      customer(before) !== customer(after) || (before.pilot_return_origins?.length && before.customer_id !== after.customer_id) || before.biz_mode !== after.biz_mode || before.date !== after.date)) refuse('试点销售单不能变更车辆、客户、业务类型或日期')
   if (after.biz_mode !== 'bottle' || !(after.out_items?.length || after.back_items?.length || source)) return
   const pilot = await scope(tx)
   if (!source && !matches(after, pilot)) {
@@ -196,14 +200,17 @@ async function applySale(tx, command, before, after, saleId) {
         aboard.delete(bottle._id)
         bottles.push(row)
       } else {
-        if (!customer(after) || bottle.current_customer_id !== customer(after)) refuse(number + ' 不在本单送达客户名下')
+        const owner = bottle.current_customer_id
+        if (!owner || !customer(after) || (owner !== customer(after) && !await onForeignReturn?.(owner, bottle))) {
+          refuse(number + ' 不在本单送达客户名下')
+        }
         if (claim || aboard.has(bottle._id)) refuse(number + ' 已在车上，请核对归属')
         const latest = await recentSaleForBottle(tx, command, number, pilot.changedAt, saleId)
-        if (latest && (latest.back || latest.customerId !== customer(after))) refuse(number + ' 最新正式销售单与本次客户回瓶不符')
+        if (latest && (latest.back || latest.customerId !== owner)) refuse(number + ' 最新正式销售单与本次客户回瓶不符')
         const lastUnload = await one(tx, CONTROL, 'unload-' + bottle._id)
         if (lastUnload) {
           // A stale customer projection immediately after unloading cannot create a second return.
-          const latestOut = (await tx.collection('crm_bottle_movements').where({ bottle_no: number, type: 'out', customer_id: customer(after) })
+          const latestOut = (await tx.collection('crm_bottle_movements').where({ bottle_no: number, type: 'out', customer_id: owner })
             .orderBy('event_at', 'desc').orderBy('created_at', 'desc').limit(1).get()).data[0]
           if (!latestOut || latestOut.created_at <= lastUnload.at) refuse(number + ' 上轮已卸车，尚无新的客户出瓶记录')
         }

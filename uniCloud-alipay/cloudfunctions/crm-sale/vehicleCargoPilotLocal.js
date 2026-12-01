@@ -51,7 +51,7 @@ async function recentSaleForBottle(tx, command, number, since, excluding) {
   let cursor = prefix, newest = null
   for (;;) {
     const range = command.and([{ _id: command.gt(cursor) }, { _id: command.lt(prefix + 'g') }])
-    const links = (await tx.collection('crm_sale_bottle_refs').where(range).orderBy('_id', 'asc').limit(100).get()).data
+    const links = (await tx.collection('crm_sale_bottle_refs').where(range).orderBy('_id', 'asc').limit(40).get()).data
     if (!Array.isArray(links)) throw Error('销售依据未读完')
     if (!links.length) return newest
     for (const ref of links) {
@@ -60,11 +60,16 @@ async function recentSaleForBottle(tx, command, number, since, excluding) {
     }
     const ids = links.map(link => link.sale_id).filter(id => id !== excluding)
     if (ids.length) {
-      const rows = (await tx.collection('crm_sale_records').where({ _id: command.in(ids) }).field({
-        created_at: true, updated_at: true, pda_append_revision: true, customer_id: true, delivery_customer_id: true,
+      // Alipay resolves older sale IDs through equality, including ORs of equalities.
+      // An _id IN query on those same IDs can return an empty result.
+      const keys = ids.map(id => ({ _id: id }))
+      const where = keys.length === 1 ? keys[0] : command.or(keys)
+      const rows = (await tx.collection('crm_sale_records').where(where).field({
+        _id: true, created_at: true, updated_at: true, pda_append_revision: true, customer_id: true, delivery_customer_id: true,
         out_items: true, back_items: true
       }).limit(ids.length).get()).data
-      if (rows.length !== ids.length) throw Error('销售原单暂未读全，请稍后核对')
+      const found = new Set((rows || []).map(row => row._id))
+      if (found.size !== ids.length || ids.some(id => !found.has(id))) throw Error('销售原单暂未读全，请稍后核对')
       for (const sale of rows) {
         const at = Number(sale.pda_append_revision ? sale.updated_at : sale.created_at)
         if (!(at >= since) || (newest && at < newest.at)) continue
@@ -75,7 +80,6 @@ async function recentSaleForBottle(tx, command, number, since, excluding) {
         newest = { at, back: !!back, customerId: customer(sale) }
       }
     }
-    if (links.length < 100) return newest
   }
 }
 
