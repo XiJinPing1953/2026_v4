@@ -2,17 +2,23 @@
   <AppPage :title="title" :subtitle="plate" icon="truck" hideBottleQuery>
     <view class="cargo">
       <AppSection :title="'本批 ' + draft.bottles.length + ' 瓶'">
-        <text class="line">{{ resolving ? '正在识别 ' + resolving + ' 个扫码' : scannerMessage }}</text>
+        <text class="line">{{ resolving ? '正在识别 ' + resolving + ' 个瓶号' : scannerMessage }}</text>
+        <PdaBottleInput v-model="manualNo" label="手输瓶号" placeholder="输入完整瓶号" confirm-hold
+          :disabled="locked || !board" @confirm="addManual">
+          <template #action>
+            <AppButton kind="outline" :disabled="locked || !board || !manualNo.trim()" @click="addManual">加入本批</AppButton>
+          </template>
+        </PdaBottleInput>
         <view v-for="b in draft.bottles" :key="b.id" class="row">
           <text>{{ b.no }}</text><AppButton size="sm" kind="ghost" :disabled="locked" @click="remove(b.id)">移除</AppButton>
         </view>
         <text v-if="message" class="notice" role="status">{{ message }}</text>
         <AppButton v-if="draft.pending" :disabled="busy" @click="submit">按原单重试</AppButton>
-        <AppButton v-else :disabled="locked || resolving > 0 || !draft.bottles.length || !board || reading || !!readError" @click="submit">
+        <AppButton v-else :disabled="locked || resolving > 0 || !!manualNo.trim() || !draft.bottles.length || !board || reading || !!readError" @click="submit">
           {{ direction === 'load' ? '完成装车并打印' : '完成卸车' }}
         </AppButton>
       </AppSection>
-      <AppSection v-if="direction === 'load'" title="装车单打印">
+      <AppSection v-if="direction === 'load'" title="装车打印（两联）">
         <text class="line" role="status">{{ printer.status.value }}</text>
         <AppButton kind="outline" :disabled="printer.connecting.value || printer.busy.value || busy" @click="printer.connect">选择打印机</AppButton>
       </AppSection>
@@ -20,7 +26,7 @@
         <VehicleCargoDetails :board="board" :reading="reading" :error="readError" @refresh="read()" @older="read(true)">
           <template #action="{ batch }">
             <AppButton v-if="direction === 'load' && batch.direction === 'load'" size="sm" kind="outline"
-              :disabled="busy || printer.busy.value || !printer.connected.value" @click="printer.print(batch.id)">补打装车单</AppButton>
+              :disabled="busy || printer.busy.value || !printer.connected.value" @click="printer.print(batch.id)">补打装车两联</AppButton>
           </template>
         </VehicleCargoDetails>
       </AppSection>
@@ -31,11 +37,12 @@
 import AppButton from '@/components/base/AppButton.vue'
 import AppPage from '@/components/base/AppPage.vue'
 import AppSection from '@/components/base/AppSection.vue'
+import PdaBottleInput from './PdaBottleInput.vue'
 import VehicleCargoDetails from '@/components/domain/vehicle/VehicleCargoDetails.vue'
 import { useVehicleCargo } from '@/composables/pda/useVehicleCargo'
 const props = defineProps({ direction: { type: String, required: true } })
 const { plate, title, draft, board, reading, readError, read, message, scannerMessage, busy, resolving,
-  locked, printer, activate, deactivate, remove, submit } = useVehicleCargo(props.direction)
+  locked, printer, activate, deactivate, remove, manualNo, addManual, submit } = useVehicleCargo(props.direction)
 defineExpose({ activate, deactivate })
 </script>
 <style scoped>
