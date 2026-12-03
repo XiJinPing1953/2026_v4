@@ -55,6 +55,9 @@
 						<view class="form-item">
 							<AppInput v-model="form.qr_code" label="二维码号" placeholder="客户二维码" size="sm" />
 						</view>
+						<picker class="form-item" mode="selector" :range="regionLabels" :value="regionIndex" @change="onRegionChange">
+							<AppInput :model-value="regionLabels[regionIndex]" label="区域" size="sm" disabled />
+						</picker>
 						<view class="form-item span-2">
 							<AppInput v-model="form.address" label="配送地址" placeholder="详细的送货地址" size="sm" />
 						</view>
@@ -131,6 +134,7 @@
 </template>
 
 <script setup>
+import regions from '../../../../uniCloud-alipay/cloudfunctions/crm-customer/regions.json'
 import { computed, reactive, ref, toRef, watch } from 'vue'
 import AppPage from '@/components/base/AppPage.vue'
 import AppSection from '@/components/base/AppSection.vue'
@@ -144,6 +148,8 @@ const props = defineProps({
 })
 
 const recordId = toRef(props, 'recordId')
+const regionLabels = ['未分区', ...regions]
+const savedRegion = ref('')
 const submitting = ref(false)
 
 const priceUnitOptions = ['kg', 'bottle', 'm3']
@@ -159,6 +165,7 @@ const form = reactive({
 	phone: '',
 	qr_code: '',
 	address: '',
+	region: '',
 	remark: '',
 	is_active: true,
 	settlement_customer_id: '',
@@ -167,6 +174,11 @@ const form = reactive({
 	default_price_unit: 'kg'
 })
 const settlementSuggestions = ref([])
+const regionIndex = computed(() => Math.max(0, regionLabels.indexOf(form.region)))
+
+function onRegionChange(event) {
+	form.region = regions[Number(event.detail.value) - 1] || ''
+}
 const showSettlementSuggestions = ref(false)
 let settlementFetchTimer = null
 
@@ -225,6 +237,8 @@ async function loadRecord(id) {
 	form.phone = doc.phone || ''
 	form.qr_code = doc.qr_code || ''
 	form.address = doc.address || ''
+	form.region = doc.region || ''
+	savedRegion.value = form.region
 	form.remark = doc.remark || ''
 	form.is_active = Boolean(doc.is_active)
 	form.settlement_customer_id = doc.settlement_customer_id || ''
@@ -326,6 +340,7 @@ async function onSubmit() {
 			default_unit_price: String(form.default_unit_price || '').trim()
 		}
 
+		if (recordId.value && form.region === savedRegion.value) delete payload.region
 		const result = recordId.value
 			? await updateCustomerV1({ _id: recordId.value, ...payload })
 			: await createCustomerV1(payload)

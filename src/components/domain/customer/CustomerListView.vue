@@ -13,7 +13,7 @@
 				:disabled="loading || exporting || exportingAccounting"
 				@click="onExportDebtSnapshot"
 			>
-				导出未结清欠款表
+				{{ filters.regionIndex ? '导出全部未结清欠款表' : '导出未结清欠款表' }}
 			</AppButton>
 			<AppButton
 				v-if="isStatementEntryMode && canViewStatement"
@@ -131,6 +131,9 @@
 							disabled
 							size="sm"
 						/>
+					</picker>
+					<picker class="picker-block" mode="selector" :range="regionOptions" range-key="label" :value="filters.regionIndex" @change="onRegionChange">
+						<AppInput :model-value="selectedRegion.label" label="区域" disabled size="sm" />
 					</picker>
 					<picker class="picker-block" mode="selector" :range="activeOptions" range-key="label" @change="onActiveChange">
 						<AppInput
@@ -258,6 +261,7 @@
 						<template #header>
 							<view class="customer-heading">
 								<text class="customer-heading__title">{{ item.name }}</text>
+								<text v-if="item.region" class="customer-heading__contact">{{ item.region }}</text>
 								<text class="customer-heading__contact">{{ item.contact || '暂无联系人' }}</text>
 								<text v-if="isStatementEntryMode" class="customer-heading__price">{{ customerUnitPriceText(item) }}</text>
 								<view class="customer-heading__deposit">
@@ -340,6 +344,7 @@ import { useQuery } from '@/composables/useQuery'
 import { useAuthGuard } from '@/composables/useAuthGuard'
 import { getUser } from '@/services/auth'
 import { hideCustomerV1, listCustomersV1, unhideCustomerV1 } from '@/services/customer'
+import regions from '../../../../uniCloud-alipay/cloudfunctions/crm-customer/regions.json'
 import { exportCustomerAccountingLedgerV1, exportCustomerDebtSnapshotV1, exportCustomerStatementV1 } from '@/services/customerSettlement'
 import {
 	buildCustomerDebtSnapshotExportFileName,
@@ -369,6 +374,7 @@ const pager = reactive({
 
 const filters = reactive({
 	keyword: '',
+	regionIndex: 0,
 	activeIndex: 0,
 	visibilityIndex: 0,
 	balanceIndex: 0,
@@ -390,6 +396,13 @@ const activeOptions = [
 	{ label: '启用中', value: 'true' },
 	{ label: '已停用', value: 'false' }
 ]
+
+const regionOptions = [
+	{ label: '全部区域', value: '' },
+	...regions.map(region => ({ label: region, value: region })),
+	{ label: '未分区', value: '__unassigned__' }
+]
+const selectedRegion = computed(() => regionOptions[filters.regionIndex] || regionOptions[0])
 
 const visibilityOptions = [
 	{ label: '可见客户', value: 'visible' },
@@ -468,6 +481,7 @@ const totalPages = computed(() => {
 const filterChips = computed(() => {
 	const chips = []
 	if (filters.keyword) chips.push({ key: 'keyword', label: `关键词: ${filters.keyword}` })
+	if (filters.regionIndex) chips.push({ key: 'region', label: `区域 · ${selectedRegion.value.label}` })
 	if (filters.activeIndex > 0) chips.push({ key: 'active', label: `状态: ${activeLabel.value}` })
 	if (canManageHiddenCustomers.value && filters.visibilityIndex > 0) chips.push({ key: 'visibility', label: `显隐: ${visibilityLabel.value}` })
 	if (isStatementEntryMode.value && filters.balanceIndex > 0) chips.push({ key: 'balance', label: `余额: ${balanceLabel.value}` })
@@ -485,6 +499,10 @@ const filterChips = computed(() => {
 
 function clearFilterChip(key) {
 	if (key === 'keyword') filters.keyword = ''
+	if (key === 'region') {
+		filters.regionIndex = 0
+		clearSuggestions()
+	}
 	if (key === 'active') filters.activeIndex = 0
 	if (key === 'visibility') filters.visibilityIndex = 0
 	if (key === 'balance') filters.balanceIndex = 0
@@ -586,6 +604,7 @@ function buildListParams(page = 1, pageSize = 50, options = {}) {
 	return {
 		keyword: filters.keyword,
 		is_active: buildIsActiveParam(),
+		region: selectedRegion.value.value,
 		visibility: forceVisible ? 'visible' : buildVisibilityParam(),
 		settlementOnly: isStatementEntryMode.value,
 		balance_type: buildBalanceTypeParam(),
@@ -673,12 +692,13 @@ async function onSearch(resetPage = false, options = {}) {
 
 async function fetchAllRowsForExport() {
 	const rows = []
+	const params = buildListParams(1, 50, { forceVisible: true })
 	let page = 1
 	let hasMore = true
 	let guard = 0
 	while (hasMore) {
 		if (guard > 500) throw new Error('导出分页异常，请缩小筛选后重试')
-		const res = await listCustomersV1(buildListParams(page, 50, { forceVisible: true }))
+		const res = await listCustomersV1({ ...params, page })
 		if (res?.code !== 0) throw new Error(res?.msg || '导出查询失败')
 		const pageRows = Array.isArray(res.data) ? res.data : []
 		rows.push(...pageRows)
@@ -692,6 +712,7 @@ async function fetchAllRowsForExport() {
 
 async function onExport() {
 	if (exporting.value) return
+	const regionLabel = selectedRegion.value.label
 	exporting.value = true
 	uni.showLoading({ title: '正在导出...', mask: true })
 	try {
@@ -712,6 +733,7 @@ async function onExport() {
 			filters: {
 				keyword: filters.keyword,
 				activeLabel: activeLabel.value,
+				regionLabel,
 				visibilityLabel: '可见客户',
 				balanceLabel: balanceLabel.value,
 				updatedDateStart: filters.updatedDateStart,
@@ -846,6 +868,7 @@ async function onExportAccountingLedger() {
 
 function onReset() {
 	filters.keyword = ''
+	filters.regionIndex = 0
 	filters.activeIndex = 0
 	filters.visibilityIndex = 0
 	filters.balanceIndex = 0
@@ -854,8 +877,7 @@ function onReset() {
 	filters.cashierUnallocatedIndex = 0
 	filters.cashierDateStart = ''
 	filters.cashierDateEnd = ''
-	suggestions.value = []
-	showSuggestions.value = false
+	clearSuggestions()
 	onSearch(true)
 }
 
@@ -863,6 +885,18 @@ function onActiveChange(e) {
 	const idx = Number(e?.detail?.value)
 	filters.activeIndex = Number.isFinite(idx) ? idx : 0
 	onSearch(true)
+}
+
+function onRegionChange(e) {
+	filters.regionIndex = Number(e?.detail?.value) || 0
+	clearSuggestions()
+	onSearch(true)
+}
+
+function clearSuggestions() {
+	clearTimeout(searchTimer)
+	suggestions.value = []
+	showSuggestions.value = false
 }
 
 function onVisibilityChange(e) {
@@ -1054,15 +1088,20 @@ function onKeywordInput(value) {
 		return
 	}
 	showSuggestions.value = true
+	const region = selectedRegion.value.value
 	searchTimer = setTimeout(async () => {
 		try {
 			const res = await listCustomersV1({
 				keyword,
+				region,
+				visibility: buildVisibilityParam(),
 				page: 1,
 				pageSize: 8,
 				settlementOnly: isStatementEntryMode.value
 			})
-			suggestions.value = res?.code === 0 ? res.data || [] : []
+			if (region === selectedRegion.value.value && keyword === String(filters.keyword || '').trim()) {
+				suggestions.value = res?.code === 0 ? res.data || [] : []
+			}
 		} catch (err) {
 			console.error(err)
 		}
