@@ -43,7 +43,7 @@ function fixture(extra = {}) {
       if (['./customerDirectoryScopeLocal','./customerVisibilityLocal','./directorySettings','./service'].includes(key)) return load(realRequire.resolve(key))
       return realRequire(key)
     }
-    vm.runInNewContext(source, { module:result, exports:result.exports, require:requireLocal, uniCloud:{ database:() => db },
+    vm.runInNewContext(source, { module:result, exports:result.exports, require:requireLocal, uniCloud:{ database:() => db, getTempFileURL:async () => ({fileList:[{tempFileURL:'https://example.invalid/fixture.zip'}]}) },
       console, Date, Buffer, Set, Map, process, __filename:file, __dirname:path.dirname(file), setTimeout, clearTimeout }, {filename:file})
     cache.set(file, result.exports)
     return result.exports
@@ -247,4 +247,17 @@ test('the homepage control reads, toggles, reloads after conflicts and indicates
     dom.window.close()
     domGlobals.forEach((key,i) => {if (previous[i] === undefined) delete global[key]; else global[key] = previous[i]})
   }
+})
+
+test('a ready safety archive verifies each source owner and rejects a reassigned inspection without expiring the file', async () => {
+  const job = {_id:'archive-test',created_by:'admin',customer_ids:[ids[0]],status:'ready',zip_file_id:'cloud://fixture',total_count:1,created_at:10,expires_at:Date.now()+86400000}
+  const inspection = {_id:'inspection-test',customer_id:ids[0],revision_no:1,updated_at:1}
+  const f = fixture({crm_home_safety_export_jobs:[job],crm_home_safety_inspections:[inspection],
+    crm_home_safety_export_items:[{_id:'item',job_id:job._id,inspection_id:inspection._id,customer_id:ids[0],status:'generated'}]})
+  await f.flip(true,0)
+  const download = () => f.invoke('crm-home-safety-export','admin','getDownloadV1',{job_id:job._id})
+  assert.equal((await download()).code,0)
+  Object.assign(inspection,{customer_id:outside,revision_no:2,updated_at:20})
+  assert.equal((await download()).code,409)
+  assert.equal(job.status,'ready')
 })

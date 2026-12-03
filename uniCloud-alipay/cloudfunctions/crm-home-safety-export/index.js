@@ -416,6 +416,35 @@ async function cleanupExpiredJobs() {
 	}
 }
 
+// A job created before the switch existed may have been generated after an
+// inspection was reassigned. Validate the archive's individual sources before
+// issuing a URL, including ownership changes on older, already-packaged jobs.
+async function archiveMatchesViewer(job) {
+	const scope = directory.scope()
+	if (!scope) return true
+	const expected = job.total_count
+	if (!Number.isSafeInteger(expected) || expected <= 0 || !Number.isFinite(job.created_at)) return false
+	const seen = new Set()
+	while (seen.size < expected) {
+		const page = await jobItems.where({ job_id: job._id }).orderBy('_id', 'asc')
+			.skip(seen.size).limit(50).field({ inspection_id: true, customer_id: true, status: true }).get()
+		if (!page.data?.length) return false
+		const owners = new Map()
+		for (const item of page.data) {
+			if (item.status !== 'generated' || !scope.allowed.has(item.customer_id) || !item.inspection_id || seen.has(item.inspection_id)) return false
+			owners.set(item.inspection_id, item.customer_id)
+			seen.add(item.inspection_id)
+		}
+		const records = await inspections.where({ _id: dbCmd.in([...owners.keys()]) })
+			.field({ customer_id: true, revision_no: true, last_edited_at: true, updated_at: true }).limit(50).get()
+		if (records.data?.length !== owners.size || !records.data.every(row =>
+			row.customer_id === owners.get(row._id) && (row.revision_no <= 1 ||
+				Math.max(Number(row.last_edited_at || 0), Number(row.updated_at || 0)) < job.created_at &&
+				Number(row.last_edited_at || row.updated_at) > 0))) return false
+	}
+	return seen.size === expected && (await rawDb.collection('crm_home_safety_export_items').where({ job_id: job._id }).count()).total === expected
+}
+
 async function getDownloadV1(user, data, requestId) {
 	const job = await getOwnedJob(user, data.job_id ?? data.jobId)
 	if (!job) return { code: 404, msg: '导出任务不存在' }
@@ -424,6 +453,7 @@ async function getDownloadV1(user, data, requestId) {
 		return { code: 410, msg: '导出文件已过期，请重新生成' }
 	}
 	if (job.status !== 'ready' || !normalizeString(job.zip_file_id)) return { code: 409, msg: '导出文件尚未生成完成' }
+	if (!(await archiveMatchesViewer(job))) return { code: 409, msg: '归档资料已变化，请按当前可见客户重新导出' }
 	const visibleIds = await listVisibleCustomerIds(job.customer_ids || [])
 	if (visibleIds.size !== new Set(job.customer_ids || []).size) {
 		await jobs.doc(job._id).update({
@@ -489,7 +519,8 @@ async function generateInspectionFile(job, item) {
 	const inspectionRes = await inspections.doc(item.inspection_id).get()
 	const inspection = (inspectionRes.data || [])[0]
 	if (!inspection) throw new Error('巡检单不存在')
-	if (!(await getVisibleCustomer(inspection.customer_id))) {
+	if (inspection.customer_id !== item.customer_id || !job.customer_ids?.includes(item.customer_id) ||
+		!(await getVisibleCustomer(inspection.customer_id))) {
 		const staleError = new Error('客户已隐藏，导出任务需要重新生成')
 		staleError.code = 'STALE_CUSTOMER'
 		throw staleError
