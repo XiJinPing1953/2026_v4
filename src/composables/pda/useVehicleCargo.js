@@ -21,13 +21,13 @@ export function useVehicleCargo(direction) {
     vehicleId === getUser()?.mobile_sale_defaults?.vehicle_id
   const { board, reading, readError, read, invalidate } = useVehicleCargoBoard(vehicleId, current)
   const printer = usePdaReceiptPrinter(current, {
-    storagePrefix: 'pda_cargo_print_v1', copies: ['装车单'],
+    storagePrefix: 'pda_cargo_print_v1', copies: ['装车单', '车上清单'],
     read: async (id, valid) => {
-      const result = await vehicleCargo('cargoReceipt', { id, vehicleId }, valid)
+      const result = await vehicleCargo('cargoReceipt', { id, vehicleId, includeInventory: true }, valid)
       if (result.code === 0 && (result.data?.id !== id || result.data.vehicleId !== vehicleId)) throw Error('装车单与原回执不符')
       return result
     },
-    pages: cargoPrintPages, write: writeCargoPage, sent: n => '装车单已发送，共 ' + n + ' 页，请查看出纸'
+    pages: cargoPrintPages, write: writeCargoPage, sent: n => '装车单、车上清单两联已发送，共 ' + n + ' 页，请查看出纸'
   })
   const locked = computed(() => !storageOk.value || busy.value || !!draft.value.pending || printer.busy.value)
   function persist(next) {

@@ -172,18 +172,20 @@
       "integrityScope": "deployment"
     },
     "pda": {
-      "version": "1.0.97",
+      "version": "1.0.100",
       "output": "release/pda",
-      "acceptance": "指定车辆正式单闭环，仅独立试点入口。",
+      "acceptance": "试点原生底包 1.0.97 在线升级。验证试点装卸、销售进出、装车两联和按原批次补打，验证检车提醒。",
       "deploymentScope": {
-        "baseCommit": "3982060d55de66323bad901c1eb401e8e120d79e",
+        "baseCommit": "1b4184f6619c0a038afda199d0c1d05114a905ed",
         "sourceFiles": [
+          "src/App.vue",
           "src/components/domain/pda/PdaVehicleCargoView.vue",
-          "src/components/domain/vehicle/VehicleCargoDetails.vue",
+          "src/composables/pda/usePdaSalePrinter.js",
           "src/composables/pda/useVehicleCargo.js",
-          "src/composables/useVehicleCargoBoard.js",
           "src/manifest.json",
-          "src/services/pda/appUpdate.js"
+          "src/pages/login/login.vue",
+          "src/services/pda/inspectionReminder.js",
+          "src/services/pda/vehicleCargoPrint.js"
         ],
         "functions": [],
         "databaseFiles": []

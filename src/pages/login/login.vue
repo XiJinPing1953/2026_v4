@@ -63,6 +63,10 @@ import { consumePendingLoginRedirect, setPendingLoginRedirect } from '@/services
 import { reLaunchOnce } from '@/services/navigation'
 import { normalizeAppPagePath, resolveHomePath, resolveLoginRedirectForRuntime } from '@/services/pda/entry'
 
+// #ifdef APP-PLUS
+import { checkVehicleInspection } from '@/services/pda/inspectionReminder'
+// #endif
+
 const username = ref('')
 const password = ref('')
 const loading = ref(false)
@@ -103,6 +107,9 @@ async function onLogin() {
 		setToken(result.token || '')
 		setUser(result.user || null)
 		await reLaunchOnce(resolveRedirectPathAfterLogin(result.user || null))
+        // #ifdef APP-PLUS
+        void checkVehicleInspection()
+        // #endif
 	} catch (e) {
 		console.error('login error', e)
 		uni.showToast({ title: '登录失败', icon: 'none' })
