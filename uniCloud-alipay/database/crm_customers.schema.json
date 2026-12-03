@@ -41,6 +41,10 @@
     "address": {
       "bsonType": "string"
     },
+    "region": {
+      "bsonType": "string",
+      "description": "客户所在区域，缺失或空字符串表示未分区"
+    },
     "remark": {
       "bsonType": "string"
     },

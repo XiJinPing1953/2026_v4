@@ -148,6 +148,7 @@ function buildOverviewRows(payload = {}) {
 		[{ type: 'String', value: '导出时间' }, { type: 'String', value: exportAt }],
 		[{ type: 'String', value: '关键词' }, { type: 'String', value: keyword }],
 		[{ type: 'String', value: '状态筛选' }, { type: 'String', value: activeLabel }],
+		[{ type: 'String', value: '区域' }, { type: 'String', value: payload?.filters?.regionLabel || '全部区域' }],
 		[{ type: 'String', value: '显隐范围' }, { type: 'String', value: visibilityLabel }],
 		[{ type: 'String', value: '余额方向' }, { type: 'String', value: balanceLabel }],
 		[{ type: 'String', value: '更新时间范围' }, { type: 'String', value: updatedDateRangeLabel }],
@@ -173,6 +174,7 @@ function buildDetailRows(payload = {}) {
 	const rows = [
 		[
 			{ type: 'String', value: '客户名称' },
+			{ type: 'String', value: '区域' },
 			{ type: 'String', value: '联系人' },
 			{ type: 'String', value: '电话' },
 			{ type: 'String', value: '状态' },
@@ -190,6 +192,7 @@ function buildDetailRows(payload = {}) {
 	source.forEach((row) => {
 		rows.push([
 			{ type: 'String', value: normalizeString(row?.name) },
+			{ type: 'String', value: normalizeString(row?.region) || '未分区' },
 			{ type: 'String', value: normalizeString(row?.contact) },
 			{ type: 'String', value: normalizeString(row?.phone) },
 			{ type: 'String', value: row?.is_active ? '启用中' : '已停用' },

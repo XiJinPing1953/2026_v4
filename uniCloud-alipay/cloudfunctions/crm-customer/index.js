@@ -20,6 +20,7 @@ const {
 	docIsHiddenCustomer
 } = require('./customerVisibilityLocal')
 
+const regions = require('./regions.json')
 const users = db.collection('crm_users')
 const logs = db.collection('crm_operation_logs')
 const customers = db.collection('crm_customers')
@@ -459,6 +460,10 @@ async function resolveUniqueCustomerByQrCode(rawQrCode) {
 	}
 }
 
+function unassignedRegionWhere() {
+	return dbCmd.or([{ region: dbCmd.exists(false) }, { region: dbCmd.in(['', null]) }])
+}
+
 async function listV1(user, data) {
 	const keyword = normalizeString(data.keyword)
 	const visibility = normalizeVisibility(data.visibility)
@@ -466,6 +471,11 @@ async function listV1(user, data) {
 		return { code: 403, msg: '仅超级管理员可查看隐藏客户' }
 	}
 	const balanceType = normalizeBalanceType(data.balance_type ?? data.balanceType)
+	const region = normalizeString(data.region)
+	if (region && region !== '__unassigned__' && !regions.includes(region)) return { code: 400, msg: '客户区域无效' }
+	const regionWhere = region === '__unassigned__'
+		? unassignedRegionWhere()
+		: region ? { region } : null
 	const updatedDateStart = parseDateStart(data.updated_date_start ?? data.updatedDateStart ?? data.date_start ?? data.dateStart)
 	const updatedDateEnd = parseDateEnd(data.updated_date_end ?? data.updatedDateEnd ?? data.date_end ?? data.dateEnd)
 	const cashierUnallocatedOnly = normalizeBoolean(data.cashier_unallocated_only ?? data.cashierUnallocatedOnly)
@@ -577,6 +587,7 @@ async function listV1(user, data) {
 		const visibilityWhere = customerVisibilityWhere(dbCmd, visibility)
 		if (Object.keys(visibilityWhere).length) parts.push(visibilityWhere)
 		if (!ignoreActive && activeWhere) parts.push(activeWhere)
+		if (regionWhere) parts.push(regionWhere)
 		if (keywordWhere) parts.push(keywordWhere)
 		if (balanceWhere) parts.push(balanceWhere)
 		if (updatedWhere) parts.push(updatedWhere)
@@ -588,7 +599,7 @@ async function listV1(user, data) {
 	}
 	const mergeWhere = (base, extra, hasBaseFilter) => (hasBaseFilter ? dbCmd.and([base, extra]) : extra)
 	const hasVisibilityFilter = visibility !== 'all'
-	const hasListFilter = Boolean(hasVisibilityFilter || activeWhere || keywordWhere || balanceWhere || updatedWhere || cashierUnallocatedWhere || settlementOnly)
+	const hasListFilter = Boolean(hasVisibilityFilter || activeWhere || regionWhere || keywordWhere || balanceWhere || updatedWhere || cashierUnallocatedWhere || settlementOnly)
 
 	const where = buildWhere()
 
@@ -610,7 +621,7 @@ async function listV1(user, data) {
 	}
 	const summaryWhere = buildWhere({ ignoreActive: summaryIgnoreActive })
 	const hasSummaryFilter = summaryIgnoreActive
-		? Boolean(hasVisibilityFilter || keywordWhere || balanceWhere || updatedWhere || cashierUnallocatedWhere || settlementOnly)
+		? Boolean(hasVisibilityFilter || regionWhere || keywordWhere || balanceWhere || updatedWhere || cashierUnallocatedWhere || settlementOnly)
 		: hasListFilter
 	const summaryTotalRes = await customers.where(summaryWhere).count()
 	const summaryTotal = Number(summaryTotalRes.total || 0)
@@ -677,6 +688,8 @@ async function getV1(user, data) {
 }
 
 async function createV1(user, data, requestId) {
+	const region = normalizeString(data.region)
+	if (region && !regions.includes(region)) return { code: 400, msg: '客户区域无效' }
 	const name = normalizeString(data.name)
 	if (!name) return { code: 400, msg: '客户名称必填' }
 
@@ -702,6 +715,7 @@ async function createV1(user, data, requestId) {
 		phone,
 		qr_code: normalizeQrCode(data.qr_code ?? data.qrCode),
 		address: normalizeString(data.address),
+		region,
 		remark: normalizeString(data.remark),
 		settlement_customer_id: settlementRef.id || '',
 		settlement_customer_name: settlementRef.name || '',
@@ -758,6 +772,10 @@ async function updateV1(user, data, requestId) {
 	if (docIsHiddenCustomer(existing) && !currentIsSuperAdmin(user)) return { code: 404, msg: '客户不存在' }
 
 	const patch = {}
+	if (Object.prototype.hasOwnProperty.call(data, 'region')) {
+		if (typeof data.region !== 'string' || (data.region && !regions.includes(data.region))) return { code: 400, msg: '客户区域无效' }
+		patch.region = data.region
+	}
 	if (data.name != null) patch.name = normalizeString(data.name)
 	if (data.short_name != null) patch.short_name = normalizeString(data.short_name)
 	if (data.contact != null) patch.contact = normalizeString(data.contact)
@@ -782,8 +800,11 @@ async function updateV1(user, data, requestId) {
 		patch.settlement_customer_name = settlementRef.name || ''
 	}
 
-	if (patch.short_name == null) patch.short_name = normalizeString(existing.short_name)
-	if (patch.contact == null) patch.contact = normalizeString(existing.contact)
+	const onlyRegion = patch.region !== undefined && Object.keys(patch).length === 1
+	if (!onlyRegion) {
+		if (patch.short_name == null) patch.short_name = normalizeString(existing.short_name)
+		if (patch.contact == null) patch.contact = normalizeString(existing.contact)
+	}
 
 	if (patch.name != null || patch.phone != null) {
 		const nextName = patch.name != null ? patch.name : existing.name
@@ -792,17 +813,28 @@ async function updateV1(user, data, requestId) {
 	}
 
 	patch.updated_at = Date.now()
-	const uniqueMsg = await ensureCustomerIdentityUnique(
-		{
-			uniq_key: patch.uniq_key != null ? patch.uniq_key : buildUniqKey(existing.name, existing.phone),
-			qr_code: patch.qr_code != null ? patch.qr_code : normalizeQrCode(existing.qr_code)
-		},
-		id
-	)
-	if (uniqueMsg) return { code: 409, msg: uniqueMsg }
+	if (!onlyRegion) {
+		const uniqueMsg = await ensureCustomerIdentityUnique(
+			{
+				uniq_key: patch.uniq_key != null ? patch.uniq_key : buildUniqKey(existing.name, existing.phone),
+				qr_code: patch.qr_code != null ? patch.qr_code : normalizeQrCode(existing.qr_code)
+			},
+			id
+		)
+		if (uniqueMsg) return { code: 409, msg: uniqueMsg }
+	}
 
 	try {
-		await customers.doc(id).update(patch)
+		if (Object.prototype.hasOwnProperty.call(data, 'expected_region')) {
+			if (!onlyRegion || typeof data.expected_region !== 'string' || !data.expected_name) return { code: 400, msg: '区域更新需指定原客户名称和原区域' }
+			const previous = data.expected_region ? { region: data.expected_region } : unassignedRegionWhere()
+			const conditions = [{ _id: id, name: data.expected_name }, previous]
+			if (!currentIsSuperAdmin(user)) conditions.push(visibleCustomerWhere(dbCmd))
+			const result = await customers.where(dbCmd.and(conditions)).update(patch)
+			if (result.updated !== 1) return { code: 409, msg: '客户档案已变化，请重新核对区域' }
+		} else {
+			await customers.doc(id).update(patch)
+		}
 		if (patch.name != null) {
 			await customers
 				.where({ settlement_customer_id: id })
