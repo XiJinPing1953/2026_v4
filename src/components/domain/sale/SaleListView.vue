@@ -222,7 +222,7 @@
 								</view>
 								<view v-if="item.biz_mode === 'bottle'" class="sale-mini-amounts">
 									<text class="sale-mini-amounts__movement">
-										本单出瓶 {{ resolveOutBottleCount(item) }} · 本单回瓶 {{ resolveBackBottleCount(item) }} · 存瓶(截止本单) {{ resolveDepositBalanceCount(item) }}
+										本单出瓶 {{ resolveOutBottleCount(item) }} · 本单回瓶 {{ resolveBackBottleCount(item) }} · 存瓶(截止本单) {{ resolveDepositBalanceCount(item) }}<text v-if="item.deposit_pending_bottles?.length"> 已确认，待核 {{ item.deposit_pending_bottles.join('、') }}</text>
 									</text>
 									<text class="sale-mini-amounts__detail">本单出瓶明细：{{ resolveOutBottleDetailText(item) }}</text>
 									<text class="sale-mini-amounts__detail">本单回瓶明细：{{ resolveBackBottleDetailText(item) }}</text>
@@ -1127,8 +1127,7 @@ function resolveDepositDetailText(item) {
 		if (truncated) return `${text} 等${total}只`
 		return text
 	}
-	const fallbackRows = Array.isArray(item?.deposit_rows) ? item.deposit_rows : (Array.isArray(item?.deposit_items) ? item.deposit_items : [])
-	return formatBottleNoList(fallbackRows)
+	return ''
 }
 
 function isAccountingUnresolved(item) {

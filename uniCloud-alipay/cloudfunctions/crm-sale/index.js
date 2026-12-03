@@ -14,6 +14,7 @@ const { inventoryTon, kgToTon } = require('./gasInventoryPrecisionLocal')
 const saleAccounting = require('./saleAccountingLocal')
 const { readComplete, withFinancialEvidence, FinancialReadError } = require('./financialReadLocal')
 
+const stock = require('./customerBottleStockLocal')
 const directory = require('./customerDirectoryScopeLocal')
 const rawDb = uniCloud.database()
 const db = directory.customerScopedDb(rawDb)
@@ -1484,34 +1485,6 @@ function buildCustomerDepositBottleSet(rows = []) {
 	return set
 }
 
-function buildCustomerDepositBottleSnapshotMap(rows = [], previewLimit = 20) {
-	const set = new Set()
-	const map = new Map()
-	const limit = Math.max(toNumber(previewLimit, 20), 1)
-	;(rows || []).forEach((row) => {
-		const saleId = normalizeString(row && row._id)
-		const outs = Array.isArray(row && row.out_items) ? row.out_items : []
-		const backs = Array.isArray(row && row.back_items) ? row.back_items : []
-		const deposits = Array.isArray(row && row.deposit_rows) ? row.deposit_rows : []
-		const hasOutOrBack = outs.length > 0 || backs.length > 0
-
-		collectBottleNosFromRows(outs).forEach((bottleNo) => set.add(bottleNo))
-		// 存瓶行仅在纯补录（无出/回）时参与，避免旧存瓶行残留污染快照。
-		if (!hasOutOrBack) collectBottleNosFromRows(deposits).forEach((bottleNo) => set.add(bottleNo))
-		collectBottleNosFromRows(backs).forEach((bottleNo) => set.delete(bottleNo))
-
-		if (saleId) {
-			const allBottles = Array.from(set).sort()
-			map.set(saleId, {
-				count: allBottles.length,
-				bottles_preview: allBottles.slice(0, limit),
-				bottles_truncated: allBottles.length > limit
-			})
-		}
-	})
-	return map
-}
-
 function normalizeMovementEventType(value) {
 	const text = normalizeString(value)
 	if (text === 'back' || text === 'fill' || text === 'out' || text === 'adjust') return text
@@ -1866,8 +1839,10 @@ async function recoverSaleFlowStates(numbers, states, excludeSaleId) {
 async function syncBottleCurrentStatusByBottleNos(bottleNos = [], { openingNos = new Set(), customerIds = [], excludeSaleId = '' } = {}) {
 	const docs = await fetchBottleDocsByBottleNos(bottleNos)
 	const numbers = docs.map(doc => normalizeBottleNoForCreate(doc.bottle_no))
-	const states = buildBottleFlowStateMap(await fetchBottleMovementRowsByBottleNos(numbers), numbers)
+	const movements = await fetchBottleMovementRowsByBottleNos(numbers, {excludeSaleId})
+	const states = buildBottleFlowStateMap(movements, numbers)
 	if (customerIds.length) await recoverSaleFlowStates(numbers, states, excludeSaleId)
+	await stock.clarifyStates(rawDb, states, movements, numbers)
 	const opening = numbers.filter(no => openingNos.has(no) && !states.get(no)?.last_effective_event && !states.get(no)?.has_pending_same_day_back_out)
 	const owners = new Map()
 	if (opening.length) {
@@ -1973,13 +1948,13 @@ async function collectSaleBottleFlowWarnings({
 	const targetBottleNos = Array.from(new Set([...backNos, ...outNos]))
 	if (!targetDate || !resolvedCustomerId || !targetBottleNos.length) return []
 
-	const [depositRows, movementRows] = await Promise.all([
-		fetchCustomerDepositSaleRows(resolvedCustomerId, targetDate, excludeSaleId),
-		fetchBottleMovementRowsByBottleNos(targetBottleNos, { dateEnd: targetDate, excludeSaleId })
-	])
-	const depositSet = buildCustomerDepositBottleSet(depositRows)
-	const stateMap = buildBottleFlowStateMap(movementRows, targetBottleNos)
-	const warningItems = []
+	const [holding, movementRows] = await Promise.all([
+    stockForSite(resolvedCustomerId, targetDate, excludeSaleId),
+    fetchBottleMovementRowsByBottleNos(targetBottleNos, { dateEnd: targetDate, excludeSaleId })
+  ])
+  const depositSet = new Set(holding.bottles)
+  const stateMap = buildBottleFlowStateMap(movementRows, targetBottleNos)
+  const warningItems = []
 
 	backNos.forEach((bottleNo) => {
 		if (depositSet.has(bottleNo)) return
@@ -3077,6 +3052,7 @@ async function createV2(user, payload, requestId, token, options = {}) {
 	const ticketImages = normalizeTicketImages(base.ticketImages, base.ticketImage)
 
 	const doc = {
+		stock_receipt_version: 1,
 		date,
 		customer_id: customer._id,
 		customer_name: customer.name,
@@ -3506,40 +3482,9 @@ async function enrichSaleListRowsWithBottleStats(rows = []) {
 			deposit_balance_bottles_truncated: false
 		}
 	})
-	const customerMap = new Map()
-	enriched.forEach((row, index) => {
-		const customerId = normalizeString((row && row.delivery_customer_id) || (row && row.customer_id))
-		const date = normalizeString(row && row.date)
-		if (!customerId || !date) return
-		const current = customerMap.get(customerId) || { indexes: [], maxDate: '' }
-		current.indexes.push(index)
-		if (!current.maxDate || date > current.maxDate) current.maxDate = date
-		customerMap.set(customerId, current)
-	})
-	await Promise.all(
-		Array.from(customerMap.entries()).map(async ([customerId, meta]) => {
-			try {
-				const salesRows = await fetchCustomerDepositSaleRows(customerId, meta.maxDate, '')
-				const snapshotMap = buildCustomerDepositBottleSnapshotMap(salesRows, 20)
-				meta.indexes.forEach((index) => {
-					const saleId = normalizeString(enriched[index] && enriched[index]._id)
-					const snapshot = snapshotMap.get(saleId) || {
-						count: 0,
-						bottles_preview: [],
-						bottles_truncated: false
-					}
-					enriched[index].deposit_balance_count = Number(snapshot.count || 0)
-					enriched[index].deposit_balance_bottles_preview = Array.isArray(snapshot.bottles_preview)
-						? snapshot.bottles_preview
-						: []
-					enriched[index].deposit_balance_bottles_truncated = Boolean(snapshot.bottles_truncated)
-				})
-			} catch (err) {
-				console.error('[crm-sale] enrichSaleListRowsWithBottleStats failed', customerId, err && err.message)
-			}
-		})
-	)
-	return enriched
+	const snapshots = await stock.snapshotsFor(rawDb, readComplete, enriched)
+  for (const row of enriched) Object.assign(row, stock.balanceFields(snapshots.get(row._id)))
+  return enriched
 }
 
 const computeSaleAmountsForDoc = saleAccounting.computeSaleAmountsForDoc
@@ -4262,12 +4207,14 @@ async function getV2(user, data) {
 	const doc = (res.data && res.data[0]) || null
 	if (!doc) return { code: 404, msg: '记录不存在' }
 	if (saleMentionsHiddenCustomer(doc, await fetchHiddenCustomerIds(customers))) return { code: 404, msg: '记录不存在' }
-	const { amounts, accounting } = computeSaleAmountsForDoc(doc, { allowUnresolved: true })
+	const corrected = data.includeBottleStock ? (await stock.snapshotsFor(rawDb, readComplete, [doc])).get(id) : null
+  const { amounts, accounting } = computeSaleAmountsForDoc(doc, { allowUnresolved: true })
 
 	return {
 		code: 0,
 		data: {
 			...applyRemarkMetaToDoc(doc),
+			...(corrected ? { customer_bottle_stock: corrected } : {}),
 			mobile_create_review: await mobileSaleService.review(doc),
 			web_save_review: await webSaleService.review(doc),
 			accounting,
@@ -4467,6 +4414,67 @@ async function quickReceiveV1(user, data, requestId, token) {
 	}
 }
 
+function ticketStockKey(sale) {
+  const lines = field => (sale[field] || []).map(item => [stock.noOf(item.bottle_no), item.bottle_id || '',
+    item.weight_sampled_at || item.scan_location?.captured_at || 0, item.filling_record_id || ''])
+  const physical = [lines('out_items'), lines('back_items'), lines('agent_sale_items')]
+  const evidence = [sale._id, sale.date, stock.siteOf(sale), sale.created_at, physical,
+    physical.some(rows => rows.length) ? [] : lines('deposit_rows')]
+  return 'stock-ticket-' + require('crypto').createHash('sha256').update(JSON.stringify(evidence)).digest('hex').slice(0,40)
+}
+
+// A newly issued ticket keeps its first verified as-of-sale stock even if earlier business is later corrected.
+async function getPdaSaleWithStock(user, data) {
+  const result = await pdaSaleRecords.get(user, data)
+  if (result.code !== 0 || result.data?.stock_receipt_version !== 1 || result.data.biz_mode !== 'bottle') return result
+  const sale = result.data, key = ticketStockKey(sale)
+  const first = res => Array.isArray(res.data) ? res.data[0] : res.data
+  const receipt = async database => first(await database.collection('crm_operation_logs').doc(key).get())
+  let saved = await receipt(db)
+  if (!saved) {
+    const version = await stock.revision(rawDb)
+    const resolved = (await stock.snapshotsFor(rawDb, readComplete, [sale])).get(sale._id)
+    if (await stock.revision(rawDb) !== version) throw Error('存瓶原单已变动，请重新查询小票')
+    const readAt = Date.now()
+    const tx = await db.startTransaction()
+    try {
+      const source = first(await tx.collection('crm_sale_records').doc(sale._id).get())
+      if (!source || ticketStockKey(source) !== key) throw Error('销售原单已变化，请刷新')
+      saved = await receipt(tx)
+      if (!saved) {
+        saved = { _id:key, action:'customer_bottle_stock_ticket', created_at:Date.now(),
+          detail:{sale_id:sale._id, basis_read_at:readAt, date:sale.date, site:stock.siteOf(sale), bottles:resolved.bottles, pending:resolved.pending} }
+        await tx.collection('crm_operation_logs').add(saved)
+      }
+      await tx.commit()
+    } catch (error) {
+      try { await tx.rollback() } catch (_) {}
+      saved = await receipt(db)
+      if (!saved) throw error
+    }
+  }
+  if (saved.detail?.sale_id !== sale._id || !Array.isArray(saved.detail.bottles)) throw Error('存瓶小票依据待核')
+  result.data.deposit_rows = saved.detail.pending?.length ? null : saved.detail.bottles.map(bottle_no => ({bottle_no}))
+  result.data.deposit_pending_bottles = saved.detail.pending
+  return result
+}
+
+async function stockForSite(site, date, beforeSaleId = '') {
+  if (!beforeSaleId && (!date || date === stock.businessDate())) {
+    const sites = await stock.current(rawDb, readComplete)
+    return sites.get(site) || { bottles: [], pending: [] }
+  }
+  const history = await stock.historyFor(rawDb, readComplete)
+  const point = { site, date: date || stock.businessDate() }
+  if (beforeSaleId) {
+    const original = history.saleById.get(beforeSaleId)
+    if (!original) throw Error('原销售单已变化，请刷新')
+    point.exclude = original._id
+    if (point.date === original.date) Object.assign(point, {time: stock.pointForSale(original).time, id: original._id})
+  }
+  return stock.snapshot(history, point)
+}
+
 async function getCustomerDepositV1(user, data) {
 	void user
 	const customerId = normalizeString(data.customerId)
@@ -4479,15 +4487,21 @@ async function getCustomerDepositV1(user, data) {
 	const resolvedName = customer.name
 
 	const dateEnd = normalizeString(data.dateEnd || data.date)
-	const depositRows = await fetchCustomerDepositSaleRows(resolvedId, dateEnd, '')
-	const bottles = Array.from(buildCustomerDepositBottleSet(depositRows)).sort()
+	if (dateEnd && (!/^\d{4}-\d{2}-\d{2}$/.test(dateEnd) || dateEnd > stock.businessDate())) {
+    return { code: 400, msg: '请选择已发生的业务日期' }
+  }
+  const beforeSaleId = normalizeString(data.beforeSaleId)
+	if (beforeSaleId && directory.scope() && !(await sales.doc(beforeSaleId).get()).data?.length) {
+		return { code: 404, msg: '原销售单不存在' }
+	}
+	const { bottles, pending } = await stockForSite(resolvedId, dateEnd, beforeSaleId)
 	return {
 		code: 0,
 		data: {
 			customer_id: resolvedId,
 			customer_name: resolvedName,
-			bottles,
-			raw: bottles.join(' / '),
+			pending, bottles, complete: !pending.length, confirmed_count: bottles.length,
+			raw: [bottles.join(' / '), pending.length ? '待核：' + pending.join('、') : ''].filter(Boolean).join('；'),
 			count: bottles.length
 		}
 	}
@@ -5799,7 +5813,7 @@ const main = async (event, context) => {
 		return result
 	}
 	if (action === 'listPdaV1') return pdaSaleRecords.list(user, data)
-	if (action === 'getPdaV1') return pdaSaleRecords.get(user, data)
+	if (action === 'getPdaV1') return getPdaSaleWithStock(user, data)
 	if (action === 'closeMissingMobileV1') return mobileSaleService.closeMissing(user, data)
 	if (action === 'watchMobileSaleContextV1') return mobileSaleContext.watch(user, data)
 	if (action === 'setMobileSaleVehicleTicketV1') return mobileSaleContext.vehicleTicket(user, data)

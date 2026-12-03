@@ -38,6 +38,16 @@
       ]
     },
     {
+      "source": "uniCloud-alipay/cloudfunctions/common/customerBottleStock.js",
+      "targets": [
+        "uniCloud-alipay/cloudfunctions/crm-sale/customerBottleStockLocal.js",
+        "uniCloud-alipay/cloudfunctions/crm-customer/customerBottleStockLocal.js",
+        "uniCloud-alipay/cloudfunctions/crm-customer-settlement/customerBottleStockLocal.js",
+        "uniCloud-alipay/cloudfunctions/crm-bottle/customerBottleStockLocal.js",
+        "uniCloud-alipay/cloudfunctions/crm-filling/customerBottleStockLocal.js"
+      ]
+    },
+    {
       "source": "uniCloud-alipay/cloudfunctions/common/pilotReturnStock.js",
       "targets": ["uniCloud-alipay/cloudfunctions/crm-sale/pilotReturnStockLocal.js", "uniCloud-alipay/cloudfunctions/crm-customer-settlement/pilotReturnStockLocal.js"]
     },
@@ -97,6 +107,7 @@
     {
       "source": "uniCloud-alipay/cloudfunctions/common/financialRead.js",
       "targets": [
+        "uniCloud-alipay/cloudfunctions/crm-bottle/stockSourceReadLocal.js",
         "uniCloud-alipay/cloudfunctions/crm-sale/financialReadLocal.js",
         "uniCloud-alipay/cloudfunctions/crm-customer-settlement/financialReadLocal.js",
         "uniCloud-alipay/cloudfunctions/crm-dashboard/financialReadLocal.js",
