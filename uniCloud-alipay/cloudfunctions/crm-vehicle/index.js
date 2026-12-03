@@ -8,7 +8,9 @@ try {
 	aclHelpers = require('./pageAclLocal')
 }
 const { isInspectionDate, getInspectionReminder } = require('./inspection')
-const db = uniCloud.database()
+const directory = require('./customerDirectoryScopeLocal')
+const rawDb = uniCloud.database()
+const db = directory.customerScopedDb(rawDb)
 const dbCmd = db.command
 
 const pilot = require('./vehicleCargoPilotLocal')
@@ -301,6 +303,7 @@ exports.main = async (event, context) => {
 		cloudFunction: 'crm-vehicle'
 	})
 	if (!acl.ok) return { code: acl.code, msg: acl.msg }
+	await directory.initialize(rawDb, user, event, 'crm-vehicle')
 
 	if (action === 'cargoPilotScope') return { code: 0, data: await pilot.scope(db) }
 	if (action === 'cargoPilotSelect') return pilot.select(db, user, data)
@@ -317,3 +320,5 @@ exports.main = async (event, context) => {
 
 	return { code: 400, msg: '未知 action' }
 }
+
+exports.main = directory.withDirectoryRequest(exports.main)

@@ -9,7 +9,9 @@ try {
 }
 const { ensureActionAcl } = aclHelpers
 
-const db = uniCloud.database()
+const directory = require('./customerDirectoryScopeLocal')
+const rawDb = uniCloud.database()
+const db = directory.customerScopedDb(rawDb)
 const users = db.collection('crm_users')
 const logs = db.collection('crm_operation_logs')
 const latestSnapshots = db.collection('crm_pda_scale_latest')
@@ -202,6 +204,7 @@ exports.main = async (event, context) => {
 		cloudFunction: 'crm-pda-scale'
 	})
 	if (!acl.ok) return { code: acl.code || 403, msg: acl.msg || '无权限执行该操作' }
+	await directory.initialize(rawDb, user, event, 'crm-pda-scale')
 
 	try {
 		if (action === 'upsertLatestV1') return upsertLatestV1(user, data)
@@ -215,3 +218,5 @@ exports.main = async (event, context) => {
 		}
 	}
 }
+
+exports.main = directory.withDirectoryRequest(exports.main)

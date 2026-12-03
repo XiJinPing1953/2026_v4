@@ -1,6 +1,8 @@
 'use strict'
 
-const db = uniCloud.database()
+const directory = require('./customerDirectoryScopeLocal')
+const rawDb = uniCloud.database()
+const db = directory.customerScopedDb(rawDb)
 const dbCmd = db.command
 const {
 	fetchHiddenCustomerRows,
@@ -256,8 +258,24 @@ async function listOperationLogsV1(user, data, requestId) {
 		const hiddenRows = await fetchHiddenCustomerRows(customers, { includeNames: true })
 		if (hiddenRows.length) {
 			const allRows = await fetchLogRowsForVisibilityFilter(where)
+			const scope = directory.scope()
+			const matchesHidden = scope ? await directory.hiddenTextMatcher(scope) : null
+			const saleIds = new Set(scope?.saleIds || [])
 			const filteredRows = allRows
-				.filter((row) => !logMentionsHiddenCustomer(row, hiddenRows))
+				.filter(row => {
+					if (!scope) return !logMentionsHiddenCustomer(row, hiddenRows)
+					if (directory.hasForeignOwner(row, scope) || matchesHidden(row)) return false
+					const detail = row.detail || {}
+					const saleId = detail.sale_id || (String(row.action).startsWith('sale_') && detail.id)
+					if (saleId) return saleIds.has(saleId)
+					if (String(row.action).startsWith('customer_') && detail.id) return scope.allowed.has(detail.id)
+					// Historical logs of customer operations without an identifiable owner
+					// may contain whole-directory totals or references to deleted records.
+					if (/^(sale|customer|collection|voucher|home_safety|reconciliation|receipt)_/.test(row.action)) {
+						return scope.allowed.has(detail.customer_id || row.customer_id)
+					}
+					return true
+				})
 				.map(sanitizeLog)
 				.filter(Boolean)
 			const total = filteredRows.length
@@ -312,7 +330,10 @@ exports.main = async (event, context) => {
 		cloudFunction: 'crm-log'
 	})
 	if (!acl.ok) return { code: acl.code || 403, msg: acl.msg || '无权限执行该操作' }
+	await directory.initialize(rawDb, user, event, 'crm-log')
 
 	if (action === 'listOperationLogsV1') return listOperationLogsV1(user, data, requestId)
 	return { code: 400, msg: '未知 action' }
 }
+
+exports.main = directory.withDirectoryRequest(exports.main)

@@ -82,6 +82,7 @@
 						</view>
 					</view>
 					<view class="topbar-right">
+						<CustomerDirectorySwitch v-if="isDirectoryAdmin" :key="authRevision" :activation="boilerActivation" />
 						<AppButton
 							size="sm"
 							kind="ghost"
@@ -364,6 +365,7 @@ import AppStatCard from '@/components/base/AppStatCard.vue'
 import AppIcon from '@/components/base/AppIcon.vue'
 import AppButton from '@/components/base/AppButton.vue'
 import OperatingBrief from './OperatingBrief.vue'
+import CustomerDirectorySwitch from './CustomerDirectorySwitch.vue'
 import { useAuthGuard } from '@/composables/useAuthGuard'
 import { getDashboardSummaryV1 } from '@/services/dashboard'
 import { mapTankDisplay } from '@/services/mappers/tankDisplay'
@@ -453,6 +455,8 @@ const nowMs = ref(Date.now())
 const normalizedRole = computed(() =>
 	normalizeRoleTemplate(currentUser.value?.role_template || currentUser.value?.role || 'user')
 )
+
+const isDirectoryAdmin = computed(() => normalizedRole.value === 'superadmin' || currentUser.value?.role === 'superadmin')
 
 const currentUsername = computed(() =>
 	String(currentUser.value?.nickname || currentUser.value?.username || '当前账号')

@@ -81,6 +81,8 @@ async function fetchAllByWhere(collection, where, field = null, { pageSize = 200
 }
 
 async function fetchHiddenCustomerRows(customers, { maxRows = 10000, includeNames = false } = {}) {
+	const scopedRows = await require('./customerDirectoryScopeLocal').hiddenRows()
+	if (scopedRows) return scopedRows
 	const field = includeNames
 		? { _id: true, name: true, short_name: true, phone: true }
 		: { _id: true }
@@ -120,7 +122,8 @@ async function collectCustomerAndDescendantIds(customers, dbCmd, rootId, { maxRo
 }
 
 function docIsHiddenCustomer(doc) {
-	return Boolean(doc && doc.is_hidden === true)
+	const ctx = require('./customerDirectoryScopeLocal').scope()
+	return Boolean(doc && (doc.is_hidden === true || (ctx && !ctx.allowed.has(doc._id))))
 }
 
 function logMentionsHiddenCustomer(doc, hiddenRows = []) {

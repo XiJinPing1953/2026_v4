@@ -7,7 +7,9 @@ const { readComplete } = require('./financialReadLocal')
 const flowRules = require('./bottleFlowRulesLocal')
 const confirmedFillLoss = require('./confirmedFillLossLocal')
 
-const db = uniCloud.database()
+const directory = require('./customerDirectoryScopeLocal')
+const rawDb = uniCloud.database()
+const db = directory.customerScopedDb(rawDb)
 
 const users = db.collection('crm_users')
 const logs = db.collection('crm_operation_logs')
@@ -3495,6 +3497,7 @@ exports.main = async (event, context) => {
 		cloudFunction: 'crm-bottle-anomaly'
 	})
 	if (!acl.ok) return { code: acl.code || 403, msg: acl.msg || '无权限执行该操作' }
+	await directory.initialize(rawDb, user, event, 'crm-bottle-anomaly')
 
 	if (action === 'listV1') return listV1(user, data)
 	if (action === 'typesV1') return typesV1(user, data)
@@ -3513,3 +3516,5 @@ exports.main = async (event, context) => {
 
 	return { code: 400, msg: '未知 action' }
 }
+
+exports.main = directory.withDirectoryRequest(exports.main)

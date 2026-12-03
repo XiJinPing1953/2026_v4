@@ -28,7 +28,9 @@ const {
 } = require('./exportPolicy')
 const { buildInspectionWorkbookBuffer } = require('./workbookBuilder')
 
-const db = uniCloud.database()
+const directory = require('./customerDirectoryScopeLocal')
+const rawDb = uniCloud.database()
+const db = directory.customerScopedDb(rawDb)
 const dbCmd = db.command
 const users = db.collection('crm_users')
 const logs = db.collection('crm_operation_logs')
@@ -190,12 +192,18 @@ function publicJob(job = {}) {
 	}
 }
 
+function visibleJob(job) {
+	const ctx = directory.scope()
+	return !ctx || (Array.isArray(job.customer_ids) && job.customer_ids.length > 0 &&
+		job.customer_ids.every(id => ctx.allowed.has(id)))
+}
+
 async function getOwnedJob(user, jobId) {
 	const id = normalizeString(jobId)
 	if (!id) return null
 	const res = await jobs.doc(id).get()
 	const job = (res.data || [])[0] || null
-	if (!job) return null
+	if (!job || !visibleJob(job)) return null
 	if (!isSuperAdmin(user) && normalizeString(job.created_by) !== normalizeString(user?._id)) return null
 	return job
 }
@@ -236,6 +244,7 @@ async function createV1(user, data, requestId) {
 		.get()
 	const existing = (existingRes.data || [])[0]
 	if (existing) {
+		if (!visibleJob(existing)) return { code: 409, msg: '请重新发起导出' }
 		if (!sameRange(existing, rangeResult.data)) return { code: 409, msg: '该请求标识已用于其他导出范围' }
 		if (['queued', 'processing', 'packaging'].includes(existing.status) && Number(existing.lease_until || 0) <= Date.now()) {
 			await triggerWorker(existing._id, existing.worker_token)
@@ -304,7 +313,7 @@ async function createV1(user, data, requestId) {
 				.limit(1)
 				.get()
 			const found = (retry.data || [])[0]
-			if (found) return { code: 0, msg: '导出任务已存在', data: publicJob(found) }
+			if (found && visibleJob(found)) return { code: 0, msg: '导出任务已存在', data: publicJob(found) }
 		}
 		console.error('[inspection-export] create failed', error)
 		return { code: 500, msg: '导出任务创建失败' }
@@ -345,8 +354,16 @@ async function listMineV1(user, data) {
 	const where = isSuperAdmin(user) && normalizeString(data.owner_id)
 		? { created_by: normalizeString(data.owner_id) }
 		: { created_by: normalizeString(user?._id) }
-	const res = await jobs.where(where).orderBy('created_at', 'desc').limit(limit).get()
-	return { code: 0, data: (res.data || []).map(publicJob) }
+	const rows = []
+	let offset = 0
+	while (rows.length < limit) {
+		const page = await jobs.where(where).orderBy('created_at', 'desc').orderBy('_id', 'desc')
+			.skip(offset).limit(limit).get()
+		rows.push(...page.data.filter(visibleJob))
+		if (page.data.length < limit) break
+		offset += page.data.length
+	}
+	return { code: 0, data: rows.slice(0, limit).map(publicJob) }
 }
 
 async function resumeV1(user, data) {
@@ -632,6 +649,7 @@ exports.main = async (event, context) => {
 		cloudFunction: CLOUD_FUNCTION
 	})
 	if (!acl.ok) return { code: acl.code, msg: acl.msg }
+	await directory.initialize(rawDb, user, event, 'crm-home-safety-export')
 	if (!PUBLIC_ACTIONS.has(action)) return { code: 400, msg: '未知 action' }
 	if (action === 'createV1' || action === 'listMineV1') await cleanupExpiredJobs()
 	try {
@@ -647,3 +665,5 @@ exports.main = async (event, context) => {
 		return { code: 500, msg: error?.message || '巡检记录导出服务异常' }
 	}
 }
+
+exports.main = directory.withDirectoryRequest(exports.main)

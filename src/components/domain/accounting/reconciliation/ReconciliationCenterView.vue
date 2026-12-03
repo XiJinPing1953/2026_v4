@@ -22,7 +22,7 @@
 				</AppSection>
 				<view class="work-column">
 					<AppSection v-if="batch" :title="batch.company">
-						<template #actions><AppButton size="sm" kind="ghost" :disabled="blocked || !batch.source?.source_id && !batch.source?._id && !batch.source_id" @click="download(batch.source?.source_id || batch.source?._id || batch.source_id)">下载原始报表</AppButton></template>
+						<template #actions><AppButton size="sm" kind="ghost" :disabled="blocked || !batch.source?.source_id && !batch.source?._id && !batch.source_id" @click="download(batch.source?.source_id || batch.source?._id || batch.source_id)">{{ batch.directory_scoped ? '导出可见客户报表' : '下载原始报表' }}</AppButton></template>
 						<view class="scope-line"><text class="scope-date">好会计资料截至 {{ batch.cutoff }}</text><text class="hint">核对 {{ batch.cutoff?.slice(0, 4) }}-01-01 至 {{ batch.cutoff }}</text></view>
 						<view class="counts"><view><text class="count-value">{{ customers.length }}</text><text>结算客户</text></view><view><text class="count-value">{{ pending.length }}</text><text>尚待核查</text></view><view><text class="count-value">{{ differenceCount }}</text><text>差异或待核</text></view><view><text class="count-value">{{ matchedCount }}</text><text>汇总一致</text></view></view>
 						<text class="hint">先在“查看与处理”中确认客户对应，再发起核查。包含隐藏及停用客户，别名归并到结算客户。</text>

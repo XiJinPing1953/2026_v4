@@ -1,0 +1,15 @@
+{
+  "bsonType": "object",
+  "description": "客户名单可见范围开关",
+  "permission": { "read": false, "create": false, "update": false, "delete": false },
+  "additionalProperties": false,
+  "required": ["enabled", "version", "allowed_ids", "updated_by", "updated_at"],
+  "properties": {
+    "_id": { "bsonType": "string" },
+    "enabled": { "bsonType": "bool" },
+    "version": { "bsonType": "int" },
+    "allowed_ids": { "bsonType": "array", "items": { "bsonType": "string" } },
+    "updated_by": { "bsonType": "string" },
+    "updated_at": { "bsonType": "number" }
+  }
+}

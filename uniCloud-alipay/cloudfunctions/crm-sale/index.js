@@ -14,7 +14,9 @@ const { inventoryTon, kgToTon } = require('./gasInventoryPrecisionLocal')
 const saleAccounting = require('./saleAccountingLocal')
 const { readComplete, withFinancialEvidence, FinancialReadError } = require('./financialReadLocal')
 
-const db = uniCloud.database()
+const directory = require('./customerDirectoryScopeLocal')
+const rawDb = uniCloud.database()
+const db = directory.customerScopedDb(rawDb)
 const dbCmd = db.command
 const { createService: createMobileSaleService } = require('./mobileSaleCreate')
 const { createMobileSaleContext } = require('./mobileSaleContext')
@@ -5786,6 +5788,7 @@ const main = async (event, context) => {
 		cloudFunction: 'crm-sale'
 	})
 	if (!acl.ok) return { code: acl.code || 403, msg: acl.msg || '无权限执行该操作' }
+	await directory.initialize(rawDb, user, event, 'crm-sale')
 
 	if (action === 'advanceSaleBottleIndexV1') return { code: 0, data: await advanceSaleBottleIndex(db, data.batchSize, data.reverify === true) }
 	if (action === 'saveWebV1') return webSaleService.submit(user, data, requestId, token)
@@ -5831,3 +5834,5 @@ const main = async (event, context) => {
 exports.main = withFinancialEvidence(main, saleAccounting.RULE_VERSION)
 
 // Explicit diagnostic requests only; ordinary requests keep the original response.
+
+exports.main = directory.withDirectoryRequest(exports.main)

@@ -8,7 +8,9 @@ try {
 	;({ ensureActionAcl } = require('./pageAclLocal'))
 }
 const { updateSaleRefs } = require('./saleBottleIndexLocal')
-const db = uniCloud.database()
+const directory = require('./customerDirectoryScopeLocal')
+const rawDb = uniCloud.database()
+const db = directory.customerScopedDb(rawDb)
 const dbCmd = db.command
 const {
 	fetchHiddenCustomerIds,
@@ -3176,6 +3178,7 @@ exports.main = async (event, context) => {
 		cloudFunction: 'crm-bottle'
 	})
 	if (!acl.ok) return { code: acl.code, msg: acl.msg }
+	await directory.initialize(rawDb, user, event, 'crm-bottle')
 
 	if (action === 'suspendPrefixesV1') {
 		try { return await require('./suspendPrefixes').run({ db, data, user }) }
@@ -3207,3 +3210,5 @@ exports.main = async (event, context) => {
 }
 
 // Explicit diagnostic requests only; ordinary requests keep the original response.
+
+exports.main = directory.withDirectoryRequest(exports.main)

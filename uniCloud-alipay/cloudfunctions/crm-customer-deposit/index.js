@@ -3,7 +3,9 @@ const M = require('./depositModel')
 const R = require('./report')
 const T = require('./transaction')
 const { ensureActionAcl, isSuperAdmin } = require('./pageAclLocal')
-const db = uniCloud.database()
+const directory = require('./customerDirectoryScopeLocal')
+const rawDb = uniCloud.database()
+const db = directory.customerScopedDb(rawDb)
 const RULES = Object.fromEntries(['getDepositStatementV1', 'previewDepositEntryV1', 'createDepositEntryV1', 'voidDepositEntryV1', 'getDepositOperationV1']
   .map(action => [action, [{ pagePath: '/pages/customer/statement', action: ['createDepositEntryV1', 'voidDepositEntryV1'].includes(action) ? 'update' : 'view' }]]))
 
@@ -51,6 +53,7 @@ exports.main = async (event = {}) => {
     }
     const acl = await ensureActionAcl(user, action, RULES, [], { cloudFunction: 'crm-customer-deposit' })
     if (!acl.ok) M.fail(acl.msg, acl.code || 403)
+    await directory.initialize(rawDb, user, event, 'crm-customer-deposit')
     if (data.rehearse !== undefined && typeof data.rehearse !== 'boolean') M.fail('事务演练参数无效', 400)
     if (data.rehearse && !isSuperAdmin(user)) M.fail('仅超级管理员可执行回滚演练', 403)
     if (data.rehearsal_seed_amount !== undefined && (!data.rehearse || !isSuperAdmin(user) || action !== 'createDepositEntryV1')) M.fail('临时演练期初仅限超级管理员创建事务回滚演练', 403)
@@ -87,3 +90,5 @@ exports.main = async (event = {}) => {
       data: { read_complete: false, ...(error.details || {}) } }
   }
 }
+
+exports.main = directory.withDirectoryRequest(exports.main)

@@ -1,6 +1,8 @@
 'use strict'
 
-const db = uniCloud.database()
+const directory = require('./customerDirectoryScopeLocal')
+const rawDb = uniCloud.database()
+const db = directory.customerScopedDb(rawDb)
 const dbCmd = db.command
 
 const users = db.collection('crm_users')
@@ -355,6 +357,7 @@ exports.main = async (event, context) => {
 		cloudFunction: 'crm-voucher'
 	})
 	if (!acl.ok) return { code: acl.code || 403, msg: acl.msg || '无权限执行该操作' }
+	await directory.initialize(rawDb, user, event, 'crm-voucher')
 
 	if (action === 'listV1') return listV1(user, data)
 	if (action === 'getV1') return getV1(user, data)
@@ -365,3 +368,5 @@ exports.main = async (event, context) => {
 
 	return { code: 400, msg: '未知 action' }
 }
+
+exports.main = directory.withDirectoryRequest(exports.main)

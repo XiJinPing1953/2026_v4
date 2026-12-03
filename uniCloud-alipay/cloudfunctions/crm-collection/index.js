@@ -3,7 +3,9 @@
 const saleAccounting = require('./saleAccountingLocal')
 const { readComplete, withFinancialEvidence } = require('./financialReadLocal')
 
-const db = uniCloud.database()
+const directory = require('./customerDirectoryScopeLocal')
+const rawDb = uniCloud.database()
+const db = directory.customerScopedDb(rawDb)
 const dbCmd = db.command
 const {
 	fetchHiddenCustomerIds,
@@ -626,6 +628,7 @@ const main = async (event, context) => {
 		cloudFunction: 'crm-collection'
 	})
 	if (!acl.ok) return { code: acl.code || 403, msg: acl.msg || '无权限执行该操作' }
+	await directory.initialize(rawDb, user, event, 'crm-collection')
 
 	if (action === 'listTasksV1') return listTasksV1(user, data)
 	if (action === 'getTaskV1') return getTaskV1(user, data)
@@ -639,3 +642,5 @@ const main = async (event, context) => {
 }
 
 exports.main = withFinancialEvidence(main, saleAccounting.RULE_VERSION)
+
+exports.main = directory.withDirectoryRequest(exports.main)

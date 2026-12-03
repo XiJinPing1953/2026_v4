@@ -1,6 +1,7 @@
 'use strict'
 
 const { readComplete, FinancialReadError } = require('./financialReadLocal')
+const directory = require('./customerDirectoryScopeLocal')
 const { buildFillingClosure } = require('./fillingClosure')
 const { analyzeTankBeforeFilling } = require('./tankBeforeFilling')
 const { buildTruckQuantityClosure } = require('./truckQuantityClosure')
@@ -57,7 +58,10 @@ function buildSourceEvents({ fillings = [], sales = [], manual = [], hiddenIds =
 	const selected = new Set(bottleNos)
 	const hidden = new Set(hiddenIds)
 	const names = new Set(hiddenNames.map(text).filter(Boolean))
-	const hiddenSource = row => hidden.has(text(row.customer_id)) || hidden.has(text(row.delivery_customer_id)) ||
+	const scope = directory.scope()
+	const hiddenSource = row => (scope && (directory.hasForeignOwner(row, scope) ||
+		(!row.customer_id && row.customer_name && !scope.names.has(row.customer_name)) ||
+		(!row.delivery_customer_id && row.delivery_customer_name && !scope.names.has(row.delivery_customer_name)))) || hidden.has(text(row.customer_id)) || hidden.has(text(row.delivery_customer_id)) ||
 		names.has(text(row.customer_name)) || names.has(text(row.delivery_customer_name))
 	const events = []
 	let restricted = false
@@ -113,6 +117,10 @@ function buildSourceEvents({ fillings = [], sales = [], manual = [], hiddenIds =
 		}
 	}
 	return { events, restricted }
+}
+
+async function readHiddenCustomers(read) {
+	return await directory.hiddenRows() || read('crm_customers', { is_hidden: true }, { _id: true, name: true, short_name: true })
 }
 
 function dailyFillings(rows) {
@@ -204,7 +212,7 @@ function createClosureReader(db) {
 		const bottleNo = text(data.bottle_no)
 		const selected = periodFillings.filter(row => fillingKind(row) === 'ordinary' && (!bottleNo || text(row.bottle_no) === bottleNo))
 		const bottleNos = [...new Set(selected.map(row => text(row.bottle_no)).filter(Boolean))]
-		const hiddenRows = await read('crm_customers', { is_hidden: true }, { _id: true, name: true, short_name: true })
+		const hiddenRows = await readHiddenCustomers(read)
 		const targets = new Set(bottleNos)
 		// Alipay's database does not reliably match nested array bottle_no with dot-path in.
 		// Read the complete dated sale source once; matching to the target bottles is in buildSourceEvents.
@@ -270,7 +278,7 @@ function createClosureReader(db) {
 				created_at: true, updated_at: true }),
 			read('crm_fillings', {}, { date: true, filling_time: true, bottle_no: true, record_type: true,
 				fill_weight: true, weight_start: true, weight_end: true, tare: true, created_at: true, updated_at: true }),
-			read('crm_customers', { is_hidden: true }, { _id: true, name: true, short_name: true })
+			readHiddenCustomers(read)
 		])
 		const observedFillings = fillRows.filter(row => !validDay(dayOf(row.date)) || dayOf(row.date) <= cutoffDay)
 		const bottleNos = [...new Set(observedFillings.filter(row => fillingKind(row) === 'ordinary').map(row => text(row.bottle_no)).filter(Boolean))]

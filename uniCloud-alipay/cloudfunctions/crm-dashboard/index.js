@@ -21,7 +21,9 @@ try {
 	}
 	;({ ensureActionAcl, hasPagePermission } = localAcl)
 }
-const db = uniCloud.database()
+const directory = require('./customerDirectoryScopeLocal')
+const rawDb = uniCloud.database()
+const db = directory.customerScopedDb(rawDb)
 const dbCmd = db.command
 const tankTelemetryCore = require('./tankTelemetry')
 const {
@@ -478,6 +480,10 @@ async function ensureRequiredPages(user, action, pagePaths, requestId) {
 	return { ok: true }
 }
 
+function initializeDashboardDirectory(user, data) {
+	return directory.initialize(rawDb, user, { action: 'summaryV1', data }, 'crm-dashboard')
+}
+
 async function quickStatusV1(user, perms, requestId) {
 	if (!perms.anomaly && !perms.inspection && !perms.bottle_assets && !perms.tank) {
 		const acl = await ensureActionAcl(user, 'quickStatusV1', {
@@ -490,6 +496,7 @@ async function quickStatusV1(user, perms, requestId) {
 		}, [], { recordLog, requestId, cloudFunction: 'crm-dashboard' })
 		if (!acl.ok) return { code: acl.code, msg: acl.msg }
 	}
+	if (perms.bottle_assets || perms.inspection || perms.anomaly) await initializeDashboardDirectory(user, {})
 	const needsVisibility = perms.bottle_assets || perms.inspection
 	const hidden = needsVisibility ? await fetchHiddenCustomerIds(customers) : []
 	const bottleHiddenWhere = needsVisibility ? buildNotHiddenCustomerFieldsWhere(dbCmd, hidden, ['current_customer_id']) : null
@@ -592,6 +599,7 @@ async function summaryV1(user, data, requestId) {
 		const customerAnalysisAcl = await ensureActionAcl(user, 'analysisCustomers', {
 			analysisCustomers: [{ pagePath: '/pages/customer/list', action: 'view' }]
 		})
+		await initializeDashboardDirectory(user, data)
 		return require('./operatingBrief').readOperatingBrief(db, data, {
 			computeSaleAmount, computeSaleWeight, computeSaleBottleCount, detectGasFlowMode, buildCustomerKey,
 			canReadCustomerAnalysis: customerAnalysisAcl.ok,
@@ -603,6 +611,7 @@ async function summaryV1(user, data, requestId) {
 			currentBrief: [{ pagePath: '/pages/customer/list', action: 'view' }]
 		}, [], { recordLog, requestId, cloudFunction: 'crm-dashboard' })
 		if (!acl.ok) return { code: acl.code, msg: acl.msg }
+		await initializeDashboardDirectory(user, data)
 		const current = await require('./currentBrief').readCurrentBrief(db)
 		return { code: 0, data: { ...current, accounting: { status: current.complete ? 'resolved' : 'unresolved' } } }
 	}
@@ -626,6 +635,7 @@ async function summaryV1(user, data, requestId) {
 	const weekStart = recentDates[0]
 	const weekEnd = recentDates[recentDates.length - 1]
 	const needsHiddenCustomers = perms.bottle_assets || perms.inspection || perms.sales || perms.business || perms.cash
+	if (needsHiddenCustomers || perms.anomaly) await initializeDashboardDirectory(user, data)
 	const hiddenCustomerIds = needsHiddenCustomers ? await fetchHiddenCustomerIds(customers) : []
 	const saleHiddenWhere = buildNotHiddenCustomerFieldsWhere(dbCmd, hiddenCustomerIds, ['customer_id', 'delivery_customer_id'])
 	const customerHiddenWhere = buildNotHiddenCustomerFieldsWhere(dbCmd, hiddenCustomerIds, ['customer_id'])
@@ -1075,3 +1085,5 @@ exports.main = async (event, context) => {
 }
 
 // Explicit diagnostic requests only; ordinary requests keep the original response.
+
+exports.main = directory.withDirectoryRequest(exports.main)

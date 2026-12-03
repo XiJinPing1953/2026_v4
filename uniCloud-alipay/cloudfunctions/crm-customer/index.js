@@ -9,7 +9,9 @@ try {
 	console.warn('[crm-customer] fallback to local pageAcl helpers', err && err.message)
 	;({ ensureActionAcl, isSuperAdmin } = require('./pageAclLocal'))
 }
-const db = uniCloud.database()
+const directory = require('./customerDirectoryScopeLocal')
+const rawDb = uniCloud.database()
+const db = directory.customerScopedDb(rawDb)
 const dbCmd = db.command
 const {
 	normalizeVisibility,
@@ -44,7 +46,7 @@ const PAGE_ACTION_RULES = {
 	hideCustomerV1: [{ pagePath: '/pages/customer/edit', action: 'update' }],
 	unhideCustomerV1: [{ pagePath: '/pages/customer/edit', action: 'update' }]
 }
-const SUPERADMIN_ONLY_ACTIONS = ['hideCustomerV1', 'unhideCustomerV1']
+const SUPERADMIN_ONLY_ACTIONS = ['hideCustomerV1', 'unhideCustomerV1', 'getDirectorySettingV1', 'setDirectorySettingV1']
 
 async function getUserByToken(token) {
 	if (!token) return null
@@ -934,7 +936,11 @@ exports.main = async (event, context) => {
 		cloudFunction: 'crm-customer'
 	})
 	if (!acl.ok) return { code: acl.code, msg: acl.msg }
+	await directory.initialize(rawDb, user, event, 'crm-customer')
 
+	if (action === 'getDirectorySettingV1' || action === 'setDirectorySettingV1') {
+		return require('./directorySettings').manageDirectorySetting(rawDb, user, action, data)
+	}
 	if (action === 'listV1') return listV1(user, data)
 	if (action === 'getV1') return getV1(user, data)
 	if (action === 'resolveQrCodeV1') return resolveQrCodeV1(user, data)
@@ -947,3 +953,5 @@ exports.main = async (event, context) => {
 }
 
 // Explicit diagnostic requests only; ordinary requests keep the original response.
+
+exports.main = directory.withDirectoryRequest(exports.main)

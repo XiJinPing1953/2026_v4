@@ -14,7 +14,9 @@ const { createStartLossJobs } = require('./startLossJobs')
 
 const crypto = require('crypto')
 const { createFillingOperations, operationKey, VERSION } = require('./fillingOperations')
-const db = uniCloud.database()
+const directory = require('./customerDirectoryScopeLocal')
+const rawDb = uniCloud.database()
+const db = directory.customerScopedDb(rawDb)
 const dbCmd = db.command
 const { readComplete } = require('./financialReadLocal')
 const {
@@ -4738,6 +4740,7 @@ async function dispatch(event, context) {
 		cloudFunction: 'crm-filling'
 	})
 	if (!acl.ok) return { code: acl.code || 403, msg: acl.msg || '无权限执行该操作' }
+	await directory.initialize(rawDb, user, event, 'crm-filling')
 
 	if (action === 'issueFillingLabelV1') return fillingLabels.issue(user, data)
  if (action === 'resolveFillingLabelV1') return fillingLabels.read(data, true)
@@ -4803,3 +4806,5 @@ exports.main = async (event, context) => {
 }
 
 // Explicit diagnostic requests only; ordinary requests keep the original response.
+
+exports.main = directory.withDirectoryRequest(exports.main)

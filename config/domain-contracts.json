@@ -2,6 +2,42 @@
   "version": 1,
   "copies": [
     {
+      "source": "uniCloud-alipay/cloudfunctions/common/customerDirectoryScope.js",
+      "targets": [
+        "uniCloud-alipay/cloudfunctions/crm-customer/customerDirectoryScopeLocal.js",
+        "uniCloud-alipay/cloudfunctions/crm-home-safety-inspection/customerDirectoryScopeLocal.js",
+        "uniCloud-alipay/cloudfunctions/crm-home-safety-export/customerDirectoryScopeLocal.js",
+        "uniCloud-alipay/cloudfunctions/crm-sale/customerDirectoryScopeLocal.js",
+        "uniCloud-alipay/cloudfunctions/crm-collection/customerDirectoryScopeLocal.js",
+        "uniCloud-alipay/cloudfunctions/crm-bottle/customerDirectoryScopeLocal.js",
+        "uniCloud-alipay/cloudfunctions/crm-bottle-movement/customerDirectoryScopeLocal.js",
+        "uniCloud-alipay/cloudfunctions/crm-dashboard/customerDirectoryScopeLocal.js",
+        "uniCloud-alipay/cloudfunctions/crm-customer-settlement/customerDirectoryScopeLocal.js",
+        "uniCloud-alipay/cloudfunctions/crm-customer-deposit/customerDirectoryScopeLocal.js",
+        "uniCloud-alipay/cloudfunctions/crm-reconciliation/customerDirectoryScopeLocal.js",
+        "uniCloud-alipay/cloudfunctions/crm-report/customerDirectoryScopeLocal.js",
+        "uniCloud-alipay/cloudfunctions/crm-ledger/customerDirectoryScopeLocal.js",
+        "uniCloud-alipay/cloudfunctions/crm-voucher/customerDirectoryScopeLocal.js",
+        "uniCloud-alipay/cloudfunctions/crm-log/customerDirectoryScopeLocal.js",
+        "uniCloud-alipay/cloudfunctions/crm-bottle-anomaly/customerDirectoryScopeLocal.js",
+        "uniCloud-alipay/cloudfunctions/crm-filling/customerDirectoryScopeLocal.js",
+        "uniCloud-alipay/cloudfunctions/crm-vehicle/customerDirectoryScopeLocal.js",
+        "uniCloud-alipay/cloudfunctions/crm-pda-scale/customerDirectoryScopeLocal.js"
+      ]
+    },
+    {
+      "source": "uniCloud-alipay/cloudfunctions/crm-customer/customerVisibilityLocal.js",
+      "targets": [
+        "uniCloud-alipay/cloudfunctions/crm-bottle/customerVisibilityLocal.js",
+        "uniCloud-alipay/cloudfunctions/crm-bottle-movement/customerVisibilityLocal.js",
+        "uniCloud-alipay/cloudfunctions/crm-collection/customerVisibilityLocal.js",
+        "uniCloud-alipay/cloudfunctions/crm-customer-settlement/customerVisibilityLocal.js",
+        "uniCloud-alipay/cloudfunctions/crm-dashboard/customerVisibilityLocal.js",
+        "uniCloud-alipay/cloudfunctions/crm-log/customerVisibilityLocal.js",
+        "uniCloud-alipay/cloudfunctions/crm-sale/customerVisibilityLocal.js"
+      ]
+    },
+    {
       "source": "uniCloud-alipay/cloudfunctions/common/pilotReturnStock.js",
       "targets": ["uniCloud-alipay/cloudfunctions/crm-sale/pilotReturnStockLocal.js", "uniCloud-alipay/cloudfunctions/crm-customer-settlement/pilotReturnStockLocal.js"]
     },

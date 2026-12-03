@@ -27,7 +27,9 @@ const {
 	parseInspectionNumber
 } = require('./inspectionNumber')
 
-const db = uniCloud.database()
+const directory = require('./customerDirectoryScopeLocal')
+const rawDb = uniCloud.database()
+const db = directory.customerScopedDb(rawDb)
 const dbCmd = db.command
 const users = db.collection('crm_users')
 const logs = db.collection('crm_operation_logs')
@@ -738,6 +740,7 @@ exports.main = async (event, context) => {
 		cloudFunction: 'crm-home-safety-inspection'
 	})
 	if (!acl.ok) return { code: acl.code, msg: acl.msg }
+	await directory.initialize(rawDb, user, event, 'crm-home-safety-inspection')
 
 	try {
 		if (action === 'getTemplateV1') return getTemplateV1(data)
@@ -755,3 +758,5 @@ exports.main = async (event, context) => {
 		return { code: 500, msg: err?.message || '入户随瓶安全巡检服务异常' }
 	}
 }
+
+exports.main = directory.withDirectoryRequest(exports.main)

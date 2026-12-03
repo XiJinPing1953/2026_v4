@@ -1,4 +1,5 @@
 'use strict'
+const directory = require('./customerDirectoryScopeLocal')
 const { readComplete } = require('./financialReadLocal')
 const { hasPagePermission } = require('./pageAclLocal')
 const { createService } = require('./service')
@@ -22,11 +23,13 @@ function createInvoker(event, callFunction, startedAt, now = Date.now) {
 exports.main = async (event = {}) => {
   const startedAt = Date.now()
   try {
-    const db = uniCloud.database()
+    const rawDb = uniCloud.database()
+    const db = directory.customerScopedDb(rawDb)
     if (typeof event.token !== 'string' || !event.token.trim()) return { code: 401, msg: '请先登录' }
     const user = first(await db.collection('crm_users').where({ token: event.token }).limit(1).get())
     if (!user) return { code: 401, msg: '登录已过期' }
     if (!['finance', 'admin', 'superadmin'].includes(user.role) || !hasPagePermission(user, '/pages/accounting/reconciliation-center', READS.has(event.action) ? 'view' : 'update')) return { code: 403, msg: '需要对账中心财务权限' }
+    await directory.initialize(rawDb, user, event, 'crm-reconciliation')
     // Alipay's server wrapper drops callFunction.timeout. Its SDK reads timeout
     // from init options instead. A fresh current-space instance avoids changing
     // the shared database client or another invocation's deadline.
@@ -35,3 +38,5 @@ exports.main = async (event = {}) => {
   } catch (error) { return { code: [400, 401, 403, 404, 409].includes(error.code) ? error.code : 409, msg: error.message || '对账未完成', data: error.details || {} } }
 }
 exports.createInvoker = createInvoker
+
+exports.main = directory.withDirectoryRequest(exports.main)

@@ -690,7 +690,13 @@ async function onSearch(resetPage = false, options = {}) {
 	if (data) applyResult(data)
 }
 
+async function verifyExportRevision(revision) {
+	const latest = await listCustomersV1({ pageSize: 1, summary_only: true, include_summary: false, include_deposit: false })
+	if (latest?.code !== 0 || latest.directory_revision !== revision) throw new Error('客户可见范围已切换，请重新导出')
+}
+
 async function fetchAllRowsForExport() {
+	let revision
 	const rows = []
 	const params = buildListParams(1, 50, { forceVisible: true })
 	let page = 1
@@ -700,6 +706,8 @@ async function fetchAllRowsForExport() {
 		if (guard > 500) throw new Error('导出分页异常，请缩小筛选后重试')
 		const res = await listCustomersV1({ ...params, page })
 		if (res?.code !== 0) throw new Error(res?.msg || '导出查询失败')
+		if (page === 1) revision = res.directory_revision
+		if (res.directory_revision !== revision) throw new Error('客户可见范围已切换，请重新导出')
 		const pageRows = Array.isArray(res.data) ? res.data : []
 		rows.push(...pageRows)
 		hasMore = Boolean(res?.paging?.hasMore)
@@ -707,7 +715,7 @@ async function fetchAllRowsForExport() {
 		page += 1
 		guard += 1
 	}
-	return rows
+	return { rows, revision }
 }
 
 async function onExport() {
@@ -716,7 +724,7 @@ async function onExport() {
 	exporting.value = true
 	uni.showLoading({ title: '正在导出...', mask: true })
 	try {
-		const rows = await fetchAllRowsForExport()
+		const { rows, revision } = await fetchAllRowsForExport()
 		if (!rows.length) {
 			uni.showToast({ title: '没有可导出的数据', icon: 'none' })
 			return
@@ -760,6 +768,7 @@ async function onExport() {
 				statementDateEnd: statementPeriod.dateTo
 			}
 		})
+		await verifyExportRevision(revision)
 		const downloaded = await downloadWorkbookFile(workbookText, fileName)
 		if (!downloaded) {
 			uni.showToast({ title: '当前端暂不支持导出，请联系管理员', icon: 'none', duration: 2800 })
@@ -805,6 +814,7 @@ async function onExportDebtSnapshot() {
 		}
 		const workbookText = buildCustomerDebtSnapshotWorkbookXml(payload)
 		const fileName = buildCustomerDebtSnapshotExportFileName(payload)
+		await verifyExportRevision(res.directory_revision)
 		const downloaded = await downloadWorkbookFile(workbookText, fileName)
 		if (!downloaded) {
 			uni.showToast({ title: '当前端暂不支持导出，请联系管理员', icon: 'none', duration: 2800 })
@@ -828,7 +838,7 @@ async function onExportAccountingLedger() {
 	exportingAccounting.value = true
 	uni.showLoading({ title: '正在导出会计明细...', mask: true })
 	try {
-		const rows = await fetchAllRowsForExport()
+		const { rows, revision } = await fetchAllRowsForExport()
 		if (!rows.length) {
 			uni.showToast({ title: '没有可导出的数据', icon: 'none' })
 			return
@@ -847,6 +857,7 @@ async function onExportAccountingLedger() {
 		}
 		const workbookText = buildCustomerAccountingLedgerBatchWorkbookXml(workbookPayload)
 		const fileName = buildCustomerAccountingLedgerBatchExportFileName(workbookPayload)
+		await verifyExportRevision(revision)
 		const downloaded = await downloadWorkbookFile(workbookText, fileName)
 		if (!downloaded) {
 			uni.showToast({ title: '当前端暂不支持导出，请联系管理员', icon: 'none', duration: 2800 })

@@ -1,5 +1,6 @@
 'use strict'
 const crypto = require('crypto')
+const directory = require('./customerDirectoryScopeLocal')
 const { decodeSource, MAX_BYTES } = require('./source')
 const core = require('./customerReconciliationLocal')
 const { createIssueResolution } = require('./issueResolution')
@@ -304,10 +305,16 @@ function createService({ db, readComplete, invoke, parseSource = decodeSource, n
       throw error
     }
   }
+  function visibleMapping(mapping) {
+    const scope = directory.scope()
+    if (!scope) return mapping
+    return { ...mapping, items: mapping.items.filter(row => scope.allowed.has(row.crm_customer_id)) }
+  }
   async function run(action, data, user) {
+    const scope = directory.scope()
     if (action === 'contextV1') {
       const batches = await all('batches', {}, { maxRows: 5000 })
-      return { customers: await inventory(), mappings: await mapping(text(data.company)), batches: batches.sort((a, b) => b.created_at - a.created_at).map(({ accounting, customer_inventory, ...row }) => row), max_file_bytes: MAX_BYTES }
+      return { customers: await inventory(), mappings: visibleMapping(await mapping(text(data.company))), batches: batches.sort((a, b) => b.created_at - a.created_at).map(({ accounting, customer_inventory, ...row }) => row), max_file_bytes: MAX_BYTES }
     }
     if (action === 'importBatchV1') {
       operation(data.operation_id)
@@ -352,17 +359,35 @@ function createService({ db, readComplete, invoke, parseSource = decodeSource, n
       return { batch: { ...batch, accounting: undefined, customer_inventory: undefined }, reused: false }
     }
     if (action === 'getBatchV1') {
-      const batch = await loadBatch(data.batch_id), mappings = await mapping(batch.company), sources = latestDetails(await loadDetails(batch))
+      const batch = await loadBatch(data.batch_id), mappings = visibleMapping(await mapping(batch.company)), sources = latestDetails(await loadDetails(batch))
       const results = (await all('results', { batch_id: batch._id })).map(row => issueResolution.present({ ...row,
         // Saved evidence is a historical observation. A reopened screen must
         // recheck raw sources before presenting a current approval.
         stale: true, review: row.review ? { ...row.review, valid: false } : null }))
       const used = new Set(mappings.items.flatMap(row => row.accountant_codes))
-      return { batch: { ...batch, accounting: undefined, customer_inventory: undefined }, accounts: batch.accounting.rows, customers: await inventory(), mappings, results,
-        detail_sources: sources.map(sourceMeta), unmatched_accounts: batch.accounting.rows.filter(row => !used.has(row.code)) }
+      return { batch: { ...batch, accounting: undefined, customer_inventory: undefined, ...(scope ? { directory_scoped: true } : {}) }, accounts: batch.accounting.rows.filter(row => !scope || used.has(row.code)), customers: await inventory(), mappings, results,
+        detail_sources: sources.filter(row => !scope || used.has(row.accountant_code)).map(sourceMeta), unmatched_accounts: scope ? [] : batch.accounting.rows.filter(row => !used.has(row.code)) }
     }
     if (action === 'downloadSourceV1') {
       const source = await get('sources', id(data.source_id)); fail(source, '原始文件不存在', 404)
+      if (scope) {
+        const mapped = visibleMapping(await mapping(source.company))
+        const codes = new Set(mapped.items.flatMap(row => row.accountant_codes))
+        const summary = source.kind === 'summary'
+        fail(summary || (source.kind === 'detail' && codes.has(source.accountant_code)), '文件不在可见范围内', 404)
+        const rows = summary ? source.parsed.rows.filter(row => codes.has(row.code)) : source.parsed.rows
+        fail(rows.length, '没有可导出的客户记录', 404)
+        const matchesHidden = await directory.hiddenTextMatcher(scope)
+        const cells = summary ? [['编码', '客户', '期初余额', '累计发生', '累计收回', '余额'],
+          ...rows.map(r => [r.code, r.name, r.opening_milli / 1000, r.debit_milli / 1000, r.credit_milli / 1000, r.closing_milli / 1000])] :
+          [['日期', '凭证', '摘要', '借方', '贷方'], ...rows.map(r => [r.date, r.voucher, r.summary, r.debit_milli / 1000, r.credit_milli / 1000])]
+        fail(!matchesHidden(cells), '文件含其他客户资料，请使用客户对账单导出', 403)
+        // Never forward the original bytes. Other sheets, comments and metadata
+        // are outside the verified per-account rows above.
+        const XLSX = require('./vendor/xlsx'), book = XLSX.utils.book_new()
+        XLSX.utils.book_append_sheet(book, XLSX.utils.aoa_to_sheet(cells), '可见客户')
+        return { name: '对账资料_可见客户.xlsx', base64: XLSX.write(book, { type: 'base64', bookType: 'xlsx' }) }
+      }
       return { ...sourceMeta(source), base64: source.base64 }
     }
     if (action === 'saveMappingV1') {

@@ -40,7 +40,9 @@ const cashierIntake = require('./cashierIntake')
 const cashierIntakeConfig = require('./cashierIntakeConfig.json')
 const depositModel = require('./depositModel')
 const depositTransactionLocal = require('./depositTransactionLocal')
-const db = uniCloud.database()
+const directory = require('./customerDirectoryScopeLocal')
+const rawDb = uniCloud.database()
+const db = directory.customerScopedDb(rawDb)
 const dbCmd = db.command
 const {
 	visibleCustomerWhere,
@@ -10000,6 +10002,7 @@ const main = async (event, context) => {
 		cloudFunction: 'crm-customer-settlement'
 	})
 	if (!acl.ok) return { code: acl.code || 403, msg: acl.msg || '无权限执行该操作' }
+	await directory.initialize(rawDb, user, event, 'crm-customer-settlement')
 	if (action === 'repairOffsetCreditsV1' && data.execute) return { code: 409, msg: '旧批量冲抵重建已停用；新单按本单同步，历史差异须逐笔预览确认' }
 	if (action === 'repairReceiptAllocationV1' && data.execute) {
 		const receiptIds = normalizeRepairItems(data.items || []).map(row => normalizeId(row.receipt_id)).filter(Boolean)
@@ -10226,3 +10229,5 @@ exports.main = async (event, context) => {
 }
 
 // Explicit diagnostic requests only; ordinary requests keep the original response.
+
+exports.main = directory.withDirectoryRequest(exports.main)

@@ -4,9 +4,11 @@ const { readComplete, withFinancialEvidence } = require('./financialReadLocal')
 const flowRules = require('./bottleFlowRulesLocal')
 const { createClosureReader } = require('./closureRead')
 
-const db = uniCloud.database()
+const directory = require('./customerDirectoryScopeLocal')
+const rawDb = uniCloud.database()
+const db = directory.customerScopedDb(rawDb)
 const dbCmd = db.command
-const closureReader = createClosureReader(db)
+const closureReader = createClosureReader(rawDb)
 const {
 	fetchHiddenCustomerRows,
 	fetchHiddenCustomerIds,
@@ -2265,6 +2267,7 @@ const main = async (event, context) => {
 		cloudFunction: 'crm-bottle-movement'
 	})
 	if (!acl.ok) return { code: acl.code || 403, msg: acl.msg || '无权限执行该操作' }
+	await directory.initialize(rawDb, user, event, 'crm-bottle-movement')
 	if (['fillingClosureV1', 'tankBeforeFillingV1', 'truckQuantityClosureV1'].includes(action)) {
 		const required = action === 'truckQuantityClosureV1'
 			? ['/pages/filling/list', '/pages/sale/list', '/pages/gas-in/list']
@@ -2293,3 +2296,5 @@ const main = async (event, context) => {
 exports.main = withFinancialEvidence(main, 'customer-loss/2026-09-19.1')
 
 // Explicit diagnostic requests only; ordinary requests keep the original response.
+
+exports.main = directory.withDirectoryRequest(exports.main)

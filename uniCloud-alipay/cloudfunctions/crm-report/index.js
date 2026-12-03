@@ -1,6 +1,8 @@
 'use strict'
 
-const db = uniCloud.database()
+const directory = require('./customerDirectoryScopeLocal')
+const rawDb = uniCloud.database()
+const db = directory.customerScopedDb(rawDb)
 const users = db.collection('crm_users')
 const logs = db.collection('crm_operation_logs')
 const accounts = db.collection('crm_accounts')
@@ -152,9 +154,12 @@ exports.main = withFinancialEvidence(async (event, context) => {
 		cloudFunction: 'crm-report'
 	})
 	if (!acl.ok) return { code: acl.code || 403, msg: acl.msg || '无权限执行该操作' }
+	await directory.initialize(rawDb, user, event, 'crm-report')
 
 	if (action === 'summaryV1') return summaryV1(user, data, requestId)
 	if (isSettlementIncome) return settlementIncomeV1(db, data)
 
 	return { code: 400, msg: '未知 action' }
 }, 'settlement-income/2026-10-12.1')
+
+exports.main = directory.withDirectoryRequest(exports.main)
