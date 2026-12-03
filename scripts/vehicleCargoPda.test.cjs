@@ -62,35 +62,47 @@ function fixture() {
   Object.assign(env, load('src/composables/pda/usePdaSalePrinter.js', ['usePdaReceiptPrinter'], env))
   const { useVehicleCargo } = load('src/composables/pda/useVehicleCargo.js', ['useVehicleCargo'], env)
   const scan = rawText => controls.scan({ rawText })
-  return { useVehicleCargo, scan, native, storage, requests, controls, user }
+  return { useVehicleCargo, scan, native, storage, requests, controls, user, table }
 }
 
 test('queued QR aliases, distinct bottles and double submit use one batch; auto print and manual reprint use server snapshots', async () => {
   const h = fixture(), page = h.useVehicleCargo('load')
   await page.activate()
+  await Promise.all(['registration', 'filling-label'].map(h.scan))
+  assert.equal(page.draft.value.bottles.length, 1)
+  await page.submit()
   await page.printer.connect()
-  await Promise.all(['registration', 'filling-label', 'other'].map(h.scan))
-  assert.equal(page.draft.value.bottles.length, 2)
+  await Promise.all(['other', 'other'].map(h.scan))
+  assert.deepEqual(Array.from(page.draft.value.bottles, row => row.no), ['102'])
   await Promise.all([page.submit(), page.submit()])
-  assert.equal(h.requests.filter(r => r.action === 'cargoSubmit').length, 1)
-  assert.equal(h.native.sends.length, 1)
-  assert.equal(page.board.value.bottles.length, 2)
+  assert.equal(h.requests.filter(r => r.action === 'cargoSubmit').length, 2)
+  assert.equal(h.native.sends.length, 2)
   const receipt = page.board.value.history[0]
-  assert.deepEqual(h.requests.find(r => r.action === 'cargoReceipt').data, { id: receipt.id, vehicleId: 'v1' })
+  assert.deepEqual(h.requests.find(r => r.action === 'cargoReceipt').data, { id: receipt.id, vehicleId: 'v1', includeInventory: true })
+  const lines = h.native.operations.filter(([method]) => method === 'addText').map(([, text]) => text)
+  const second = lines.indexOf('新拓能源 车上清单')
+  assert.equal(lines[0], '新拓能源 装车单')
+  assert.ok(lines.slice(0, second).includes('本次装车 1 瓶'))
+  assert.deepEqual(lines.slice(0, second).filter(n => /^\d+$/.test(n)), ['102'])
+  assert.ok(lines.slice(second).includes('装车后车上共 2 瓶'))
+  assert.deepEqual(lines.slice(second).filter(n => /^\d+$/.test(n)), ['101', '102'])
   await page.deactivate()
   const unload = h.useVehicleCargo('unload')
   await unload.activate()
   await h.scan('other')
   await unload.submit()
   assert.equal(unload.board.value.bottles.length, 1)
-  assert.equal(h.native.sends.length, 1)
+  assert.equal(h.native.sends.length, 2)
   await unload.deactivate()
   await page.activate()
   await page.printer.connect()
   await page.printer.print(receipt.id)
-  assert.deepEqual(h.native.sends[0], h.native.sends[1])
-  const lines = h.native.operations.filter(([method]) => method === 'addText').map(([, text]) => text)
-  assert.ok(['新拓能源 装车单', '本次装车 2 瓶', '101', '102'].every(value => lines.includes(value)))
+  assert.deepEqual(h.native.sends.slice(2), h.native.sends.slice(0, 2))
+  // A damaged second slip must not send the first slip on its own.
+  h.table('crm_vehicle_cargo_batches').find(row => row._id === receipt.id).onboardBottles = []
+  await page.printer.print(receipt.id)
+  assert.equal(h.native.sends.length, 4)
+  assert.match(page.printer.status.value, /无法打印两联/)
 })
 
 test('lost save response survives page restart, recovers the original batch and only reprints on request', async () => {
@@ -110,7 +122,7 @@ test('lost save response survives page restart, recovers the original batch and 
   assert.equal(h.native.sends.length, 0)
   await reopened.printer.connect()
   await reopened.printer.print(reopened.board.value.history[0].id)
-  assert.equal(h.native.sends.length, 1)
+  assert.equal(h.native.sends.length, 2)
 })
 
 test('failed local freeze, late scan after leaving and account changes cannot submit or print', async () => {
@@ -150,6 +162,14 @@ test('long load slips carry original vehicle, sequence and every bottle through 
   assert.ok(rows.includes('装车时间 2026-11-30 02:20:00'))
   assert.deepEqual(rows.filter(no => /^C\d+$/.test(no)), receipt.bottles.map(b => b.no))
   assert.throws(() => layout.cargoPrintPages({ ...receipt, direction: 'unload' }), /无法打印/)
+  const stock = [{ id: 'old', no: '900', kind: 'full' }, ...receipt.bottles]
+  const inventoryPages = layout.cargoPrintPages({ ...receipt, onboardBottles: stock }, '车上清单')
+  assert.deepEqual(Array.from(inventoryPages, p => [p.page, p.total, p.commands[0].text]), [
+    [1, 3, '新拓能源 车上清单'], [2, 3, '新拓能源 车上清单'], [3, 3, '新拓能源 车上清单']
+  ])
+  const inventoryLines = Array.from(inventoryPages).flatMap(p => Array.from(p.commands, row => row.text))
+  assert.ok(inventoryLines.includes('900（重瓶）'))
+  assert.deepEqual(inventoryLines.filter(no => /^C\d+$/.test(no)), receipt.bottles.map(b => b.no))
 })
 
 test('manual number and QR share an archive on load and unload; unresolved numbers are never silently submitted', async () => {

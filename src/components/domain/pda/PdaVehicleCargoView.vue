@@ -19,7 +19,7 @@
           {{ direction === 'load' ? '完成装车并打印' : '完成卸车' }}
         </AppButton>
       </AppSection>
-      <AppSection v-if="direction === 'load'" title="装车单打印">
+      <AppSection v-if="direction === 'load'" title="装车打印（两联）">
         <text class="line" role="status">{{ printer.status.value }}</text>
         <AppButton kind="outline" :disabled="printer.connecting.value || printer.busy.value || busy" @click="printer.connect">选择打印机</AppButton>
       </AppSection>
@@ -27,7 +27,7 @@
         <VehicleCargoDetails :board="board" :reading="reading" :error="readError" @refresh="read()" @older="read(true)">
           <template #action="{ batch }">
             <AppButton v-if="direction === 'load' && batch.direction === 'load'" size="sm" kind="outline"
-              :disabled="busy || printer.busy.value || !printer.connected.value" @click="printer.print(batch.id)">补打装车单</AppButton>
+              :disabled="busy || printer.busy.value || !printer.connected.value" @click="printer.print(batch.id)">补打装车两联</AppButton>
           </template>
         </VehicleCargoDetails>
       </AppSection>

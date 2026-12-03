@@ -46,6 +46,26 @@ test('same archive scans count once, original receipt survives unload, cross-car
   assert.equal(h.table(claims).length, 2)
 })
 
+test('historical load receipts reconstruct both station and sale movements across pages', async () => {
+  const h = fixture(), records = h.table(batches)
+  function add(revision, direction, bottleRow) {
+    const id = revision.toString(16).padStart(32, '0')
+    records.push({ _id: id, vehicleId: 'A', revision, direction, bottles: [bottleRow] })
+    return id
+  }
+  add(1, 'load', bottle(1))
+  for (let i = 2; i <= 101; i++) add(i, i % 2 === 0 ? 'load' : 'unload', bottle(2))
+  add(102, 'sale_out', bottle(1))
+  const returned = { ...bottle(3), kind: 'empty' }
+  add(103, 'sale_back', returned)
+  const id = add(104, 'load', bottle(4))
+  add(105, 'unload', returned)
+  const receipt = () => h.run('A', 'cargoReceipt', { vehicleId: 'A', id, includeInventory: true })
+  assert.deepEqual((await receipt()).data.onboardBottles, [returned, bottle(4)])
+  records.splice(50, 1)
+  assert.equal((await receipt()).code, 409)
+})
+
 test('overlapping cars and repeated identical submits yield a single owner and movement', async () => {
   const h = fixture()
   const a = h.packet('A', 'load', 0, 1, 2), b = h.packet('B', 'load', 0, 1, 3)

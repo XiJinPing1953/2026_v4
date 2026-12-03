@@ -70,6 +70,19 @@
         }
       }
     },
+    "onboardBottles": {
+      "description": "本批装车完成时的车上清单，随原单保存供两联打印。",
+      "bsonType": "array",
+      "items": {
+        "bsonType": "object",
+        "required": ["id", "no"],
+        "properties": {
+          "id": { "bsonType": "string" },
+          "no": { "bsonType": "string" },
+          "kind": { "bsonType": "string", "enum": ["full", "empty"] }
+        }
+      }
+    },
     "rejection": {
       "bsonType": "string"
     },

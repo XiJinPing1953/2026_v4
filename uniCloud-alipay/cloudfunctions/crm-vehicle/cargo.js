@@ -23,6 +23,11 @@ const readDoc = async (tx, table, id) => first(await tx.collection(table).doc(id
 const publicBatch = ({ _id, vehicleId, plate, direction, revision, at, operator, bottles }) =>
   ({ id: _id, vehicleId, plate, direction, revision, at, operator, bottles })
 
+// Only the load-time bottle identity and its recorded state belong on a vehicle slip.
+function inventoryRow({ id, no, kind }) {
+  return kind ? { id, no, kind } : { id, no }
+}
+
 function packet(data) {
   if (!['load', 'unload'].includes(data.direction) || !Number.isSafeInteger(data.revision) || data.revision < 0 ||
       !Array.isArray(data.bottles) || !data.bottles.length) throw problem(400, '请核对本批瓶号与车上清单')
@@ -137,6 +142,7 @@ function createCargoService(db, acl) {
         const snapshot = { revision: batch.revision, bottles: [...aboard.values()] }
         if (head) await updateOne(tx, HEADS, vehicle._id, snapshot)
         else await tx.collection(HEADS).add({ _id: vehicle._id, ...snapshot })
+        if (input.direction === 'load') batch.onboardBottles = snapshot.bottles.map(inventoryRow)
         await tx.collection(BATCHES).add(batch)
         await tx.commit()
         return replay(batch, base.fingerprint)
@@ -149,6 +155,33 @@ function createCargoService(db, acl) {
       }
     }
   }
+  // Batches predating stored inventories have a contiguous immutable movement ledger.
+  async function originalInventory(batch) {
+    if (Array.isArray(batch.onboardBottles)) return batch.onboardBottles
+    const aboard = new Map()
+    let revision = 0
+    const incomplete = () => problem(409, '原单装车时的车上清单无法核实')
+    while (revision < batch.revision) {
+      const count = Math.min(100, batch.revision - revision)
+      const result = await db.collection(BATCHES)
+        .where({ vehicleId: batch.vehicleId, revision: db.command.gt(revision) })
+        .field({ revision: true, direction: true, bottles: true })
+        .orderBy('revision', 'asc').limit(count).get()
+      if (result.data?.length !== count) throw incomplete()
+      for (const entry of result.data) {
+        if (entry.revision !== revision + 1 || !Array.isArray(entry.bottles) || !entry.bottles.length) throw incomplete()
+        const adding = entry.direction === 'load' || entry.direction === 'sale_back'
+        if (!adding && entry.direction !== 'unload' && entry.direction !== 'sale_out') throw incomplete()
+        for (const row of entry.bottles) {
+          if (!row?.id || !row.no || aboard.has(row.id) === adding) throw incomplete()
+          if (adding) aboard.set(row.id, inventoryRow(row))
+          else aboard.delete(row.id)
+        }
+        revision = entry.revision
+      }
+    }
+    return [...aboard.values()]
+  }
   async function board(vehicleId, before, protocol) {
     const head = await one(db, HEADS, vehicleId)
     const control = await pilot.scope(db)
@@ -160,6 +193,7 @@ function createCargoService(db, acl) {
     const filter = { vehicleId, revision: db.command.lt(upper) }
     if (legacy) filter.direction = db.command.in(['load', 'unload'])
     const rows = (await db.collection(BATCHES).where(filter)
+      .field({ _id: true, vehicleId: true, plate: true, direction: true, revision: true, at: true, operator: true, bottles: true })
       .orderBy('revision', 'desc').limit(11).get()).data
     if (!Array.isArray(rows) || (!legacy && (rows.length !== Math.min(11, upper - 1) || rows.some((r, i) => r.revision !== upper - i - 1))))
       throw Error('装卸流水读取不完整')
@@ -175,7 +209,9 @@ function createCargoService(db, acl) {
         if (typeof data.id !== 'string' || !/^[a-f0-9]{32}$/.test(data.id)) throw problem(400, '无效单据号')
         const row = await one(db, BATCHES, data.id)
         if (!row || row.vehicleId !== data.vehicleId || !row.revision) throw problem(404, '未找到本车已提交的单据')
-        return { code: 0, data: publicBatch(row) }
+        const receipt = publicBatch(row)
+        if (data.includeInventory === true && row.direction === 'load') receipt.onboardBottles = await originalInventory(row)
+        return { code: 0, data: receipt }
       }
       return { code: 0, data: await board(data.vehicleId, data.before, data.cargoProtocol) }
     } catch (error) {
