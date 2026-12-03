@@ -1,19 +1,28 @@
 'use strict'
 
-let ensureActionAcl = null
+let aclHelpers
 try {
-	;({ ensureActionAcl } = require('../common/pageAcl'))
+	aclHelpers = require('../common/pageAcl')
 } catch (err) {
 	console.warn('[crm-vehicle] fallback to local pageAcl helpers', err && err.message)
-	;({ ensureActionAcl } = require('./pageAclLocal'))
+	aclHelpers = require('./pageAclLocal')
 }
+const { isInspectionDate, getInspectionReminder } = require('./inspection')
 const db = uniCloud.database()
 const dbCmd = db.command
 
+const pilot = require('./vehicleCargoPilotLocal')
+const cargo = require('./cargo').createCargoService(db, aclHelpers)
+const { ensureActionAcl } = aclHelpers
 const users = db.collection('crm_users')
 const logs = db.collection('crm_operation_logs')
 const vehicles = db.collection('crm_vehicles')
 const PAGE_ACTION_RULES = {
+	inspectionReminderV1: [{ pagePath: '/pages/pda/sale-create', action: 'view' }],
+	cargoResult: [{ pagePath: '/pages/pda/sale-create', action: 'create' }],
+	cargoSubmit: [{ pagePath: '/pages/pda/sale-create', action: 'create' }],
+	cargoBoard: [{ pagePath: '/pages/vehicle/list', action: 'view' }, { pagePath: '/pages/pda/sale-create', action: 'view' }],
+	cargoReceipt: [{ pagePath: '/pages/vehicle/list', action: 'view' }, { pagePath: '/pages/pda/sale-create', action: 'view' }],
 	listV1: [{ pagePath: '/pages/vehicle/list', action: 'view' }, { pagePath: '/pages/pda/sale-create', action: 'view' }],
 	getV1: [{ pagePath: '/pages/vehicle/list', action: 'view' }, { pagePath: '/pages/vehicle/edit', action: 'view' }],
 	resolveQrCodeV1: [{ pagePath: '/pages/pda/sale-create', action: 'view' }],
@@ -172,8 +181,11 @@ async function createV1(user, data, requestId) {
 	const uniqKey = buildUniqKey(plateNo)
 	if (!uniqKey) return { code: 400, msg: '车辆唯一键无效' }
 
+	const inspectionDate = data.inspection_due_date ?? ''
+	if (inspectionDate !== '' && !isInspectionDate(inspectionDate)) return { code: 400, msg: '检车日期无效' }
 	const now = Date.now()
 	const doc = {
+		inspection_due_date: inspectionDate,
 		uniq_key: uniqKey,
 		plate_no: plateNo,
 		qr_code: normalizeQrCode(data.qr_code ?? data.qrCode),
@@ -206,6 +218,10 @@ async function updateV1(user, data, requestId) {
 	if (!existing) return { code: 404, msg: '车辆不存在' }
 
 	const patch = {}
+	if (data.inspection_due_date !== undefined) {
+		if (data.inspection_due_date !== '' && !isInspectionDate(data.inspection_due_date)) return { code: 400, msg: '检车日期无效' }
+		patch.inspection_due_date = data.inspection_due_date
+	}
 	if (data.plate_no != null) patch.plate_no = normalizePlateNo(data.plate_no)
 	if (data.qr_code != null || data.qrCode != null) patch.qr_code = normalizeQrCode(data.qr_code ?? data.qrCode)
 	if (data.remark != null) patch.remark = normalizeString(data.remark)
@@ -228,7 +244,15 @@ async function updateV1(user, data, requestId) {
 	if (uniqueMsg) return { code: 409, msg: uniqueMsg }
 
 	try {
-		await vehicles.doc(id).update(patch)
+		if (patch.inspection_due_date !== undefined && data.expected_inspection_date !== undefined) {
+			const expected = data.expected_inspection_date
+			const condition = expected ? { _id: id, inspection_due_date: expected }
+				: dbCmd.and([{ _id: id }, dbCmd.or([{ inspection_due_date: '' }, { inspection_due_date: dbCmd.exists(false) }])])
+			const result = await vehicles.where(condition).update(patch)
+			if (!result.updated) return { code: 409, msg: '检车日期已变化，请重新打开车辆档案' }
+		} else {
+			await vehicles.doc(id).update(patch)
+		}
 		await recordLog(user, 'vehicle_update_v1', { id }, requestId)
 		return { code: 0, msg: '更新成功' }
 	} catch (err) {
@@ -271,16 +295,23 @@ exports.main = async (event, context) => {
 
 	const user = await getUserByToken(token)
 	if (!user) return { code: 401, msg: '未登录或登录已过期' }
-	const acl = await ensureActionAcl(user, action, PAGE_ACTION_RULES, [], {
+	const acl = await ensureActionAcl(user, action, PAGE_ACTION_RULES, ['cargoPilotScope', 'cargoPilotSelect'], {
 		recordLog,
 		requestId,
 		cloudFunction: 'crm-vehicle'
 	})
 	if (!acl.ok) return { code: acl.code, msg: acl.msg }
 
+	if (action === 'cargoPilotScope') return { code: 0, data: await pilot.scope(db) }
+	if (action === 'cargoPilotSelect') return pilot.select(db, user, data)
+	if (['cargoSubmit', 'cargoResult', 'cargoBoard', 'cargoReceipt'].includes(action)) return cargo(user, action, data)
+	if (action === 'inspectionReminderV1') return getInspectionReminder(db, user, data)
 	if (action === 'listV1') return listV1(user, data)
 	if (action === 'getV1') return getV1(user, data)
 	if (action === 'resolveQrCodeV1') return resolveQrCodeV1(user, data)
+	if ((action === 'createV1' || action === 'updateV1') && /(?:^|[\n；;])\s*检车日期\s*[:：]\s*\d{4}[-年]/.test(data.remark || '')) {
+		return { code: 400, msg: '请在检车日期字段填写日期，备注只填其他事项' }
+	}
 	if (action === 'createV1') return createV1(user, data, requestId)
 	if (action === 'updateV1') return updateV1(user, data, requestId)
 

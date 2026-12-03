@@ -111,6 +111,7 @@
 							<view class="meta-tags">
 								<AppTag kind="soft" class="tag-item">{{ item.qr_code ? `码 ${item.qr_code}` : '无码' }}</AppTag>
 								<text class="mode-label">自营配送</text>
+								<text>检车日期 {{ item.inspection_due_date || '未填写' }}</text>
 							</view>
 						</template>
 						
