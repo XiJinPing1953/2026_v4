@@ -273,3 +273,44 @@ test('a different vehicle already returned this bottle on a formal source while 
   assert.equal(h.tables.crm_sale_records.length,1)
   assert.equal(h.tables.crm_vehicle_cargo_bottles?.length || 0,0)
 })
+
+test('saving or editing an ordinary sale cannot transfer a bottle that only appears in its printed stock list', async () => {
+  const h = make()
+  const held = { _id: 'other-348', bottle_no: '348', status: 'at_customer', current_customer_id: 'other',
+    current_customer_name: 'Other delivery site', updated_at: 123, is_active: true }
+  h.tables.crm_bottles.push({ ...held })
+  h.tables.crm_sale_records.push({ _id: 'old-sale', date: '2026-08-17', customer_id: 'customer-1',
+    delivery_customer_id: 'customer-1', out_items: [{ bottle_no: '348' }], back_items: [] })
+  h.tables.crm_bottle_movements = [{ _id: 'latest-out', type: 'out', bottle_no: '348', date: '2026-10-10',
+    event_at: 1791586800000, customer_id: 'other', customer_name: 'Other delivery site' }]
+  const sale = input(h)
+  sale.payload.depositRows = [{ bottle_no: '348' }, { bottle_no: 'UNREGISTERED-SNAPSHOT' }]
+  const created = await submit(h, sale)
+  assert.equal(created.data.processing_state, 'complete', JSON.stringify(ops(h)))
+  const edit = input(h, 'web-stock-edit-0002')
+  edit.save_action = 'updateV2'
+  edit.payload = { recordId: created.data.sale_id, payload: { ...sale.payload, depositRows: [] } }
+  assert.equal((await submit(h, edit)).data.processing_state, 'complete', JSON.stringify(ops(h)))
+  assert.deepEqual(h.tables.crm_bottles.find(row => row._id === held._id), held)
+  assert.ok(!h.tables.crm_bottles.some(row => row.bottle_no === 'UNREGISTERED-SNAPSHOT'))
+})
+
+test('backdated physical sale and a standalone deposit respect later physical movements, including numeric bottle numbers', async () => {
+  const h = make()
+  const row = h.tables.crm_bottles[0]
+  row.bottle_no = '348'
+  const event = { _id: 'later', type: 'out', date: '2026-11-15', event_at: 1794700800000,
+    bottle_no: 348, customer_id: 'other', customer_name: 'Other delivery site' }
+  h.tables.crm_bottle_movements = [event]
+  const data = input(h)
+  data.payload.outRows[0].bottle_no = '348'
+  data.payload.depositRows = [{ bottle_no: '348' }]
+  assert.equal((await submit(h, data)).data.processing_state, 'complete', JSON.stringify(ops(h)))
+  assert.equal(h.tables.crm_bottles[0].current_customer_id, 'other')
+  const opening = input(h, 'web-stock-opening-0003')
+  opening.payload.outRows = []
+  opening.payload.depositRows = [{ bottle_no: '348' }, { bottle_no: 'OPENING' }]
+  assert.equal((await submit(h, opening)).data.processing_state, 'complete', JSON.stringify(ops(h)))
+  assert.equal(h.tables.crm_bottles[0].current_customer_id, 'other')
+  assert.equal(h.tables.crm_bottles.find(row => row.bottle_no === 'OPENING').current_customer_id, 'customer-1')
+})

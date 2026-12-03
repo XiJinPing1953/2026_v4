@@ -1056,3 +1056,19 @@ test('opening load refuses a later indexed sale on the final short page and refu
     assert.equal(h.tables.crm_vehicle_cargo_batches?.filter(row=>row.revision>0).length||0,0)
   }
 })
+
+test('PDA create preserves the archive of a bottle carried forward only in the delivery site stock list', async () => {
+  const h = harness()
+  const held = { _id: 'other-348', bottle_no: '348', current_customer_id: 'other', current_customer_name: 'Other site',
+    status: 'at_customer', updated_at: 151, tare_weight: 2, is_active: true }
+  h.tables.crm_bottles.push({ ...held })
+  h.tables.crm_sale_records.push({ _id: 'historic-source', date: '2026-08-17', customer_id: 'customer-1',
+    delivery_customer_id: 'customer-1', out_items: [{ bottle_no: '348' }], back_items: [] })
+  const input = h.input('mobile-owner-history-0001')
+  input.payload.depositRows.push({ bottle_id: held._id, bottle_no: held.bottle_no })
+  const result = await h.invoke('createMobileV1', input)
+  assert.equal(result.data.processing_state, 'completed', JSON.stringify(result))
+  const source = h.tables.crm_sale_records.find(row => row._id === result.data.sale_id)
+  assert.ok(source.deposit_rows.some(row => row.bottle_no === '348'))
+  assert.deepEqual(h.tables.crm_bottles.find(row => row._id === held._id), held)
+})

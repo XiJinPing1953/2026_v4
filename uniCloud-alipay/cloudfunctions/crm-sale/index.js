@@ -2,6 +2,7 @@
 const pickupReturns = require('./pilotBillingReturns')
 const pickupStock = require('./pilotReturnStockLocal')
 const { assertCustomerAdjustmentSourceMutable } = require('./customerAdjustmentGuardLocal')
+const { bottleNumbers, indexedSales } = require('./saleBottleIndexLocal')
 const { advanceSaleBottleIndex } = require('./buildSaleBottleIndex')
 const { writeSaleSource } = require('./saleSourceWrite')
 const webSave = require('./webSaleSave')
@@ -698,20 +699,15 @@ async function ensureBottlesExist({ customerId, customerName, outRows = [], back
 	const backNos = backRows
 		.map((row) => normalizeBottleNoForCreate(row?.bottle_no))
 		.filter(Boolean)
-	const depositNos = depositRows
+	const depositNos = (outRows.length || backRows.length ? [] : depositRows)
 		.map((row) => normalizeBottleNoForCreate(row?.bottle_no))
 		.filter(Boolean)
 
 	const allNos = Array.from(new Set([...outNos, ...backNos, ...depositNos]))
 	if (!allNos.length) return { ok: true }
 
-	const existingRes = await bottles
-		.where({ bottle_no: dbCmd.in(allNos) })
-		.field({ bottle_no: true })
-		.get()
-	const existingSet = new Set(
-		(existingRes.data || []).map((item) => normalizeBottleNoForCreate(item.bottle_no))
-	)
+	const existingSet = new Set((await fetchBottleDocsByBottleNos(allNos, false))
+		.map(row => normalizeBottleNoForCreate(row.bottle_no)))
 	const missing = allNos.filter((no) => !existingSet.has(no))
 	if (!missing.length) return { ok: true }
 
@@ -728,7 +724,7 @@ async function ensureBottlesExist({ customerId, customerName, outRows = [], back
 	collectTare(backRows)
 
 	const backSet = new Set(backNos)
-	const atCustomerSet = new Set([...outNos, ...depositNos])
+	const atCustomerSet = new Set(outNos)
 	const now = Date.now()
 
 	try {
@@ -1691,30 +1687,28 @@ function buildBottleFlowStateFromMovementRows(rows = []) {
 async function fetchBottleMovementRowsByBottleNos(bottleNos = [], { dateEnd = '', excludeSaleId = '' } = {}) {
 	const normalizedNos = Array.from(new Set((bottleNos || []).map((item) => normalizeBottleNoForCreate(item)).filter(Boolean)))
 	if (!normalizedNos.length) return []
-	const where = { bottle_no: dbCmd.in(normalizedNos) }
-	if (dateEnd) where.date = dbCmd.lte(dateEnd)
-	const res = await movements
-		.where(where)
-		.field({
-			bottle_no: true,
-			type: true,
-			date: true,
-			event_day: true,
-			event_at: true,
-			type_order: true,
-			source_type: true,
-			source_id: true,
-			customer_id: true,
-			customer_name: true,
-			created_at: true
-		})
-		.orderBy('event_at', 'asc')
-		.orderBy('type_order', 'asc')
-		.orderBy('created_at', 'asc')
-		.limit(5000)
-		.get()
+	const rows = []
+	for (const chunk of sliceIntoChunks(normalizedNos, 50)) {
+		const where = { bottle_no: dbCmd.in(bottleQueryValues(chunk)) }
+		if (dateEnd) where.date = dbCmd.lte(dateEnd)
+		let cursor = ''
+		for (;;) {
+			const filter = cursor ? dbCmd.and([where, { _id: dbCmd.gt(cursor) }]) : where
+			const { data } = await movements.where(filter).field({
+				_id: true, bottle_no: true, type: true, date: true, event_day: true, event_at: true,
+				type_order: true, source_type: true, source_id: true, customer_id: true, customer_name: true, created_at: true
+			}).orderBy('_id', 'asc').limit(200).get()
+			if (!Array.isArray(data)) throw Error('钢瓶流转读取不完整')
+			if (!data.length) break
+			for (const row of data) {
+				if (!row._id || row._id <= cursor) throw Error('钢瓶流转游标异常')
+				cursor = row._id
+				rows.push(row)
+			}
+		}
+	}
 	const excludedId = normalizeString(excludeSaleId)
-	return (res.data || []).filter((row) => {
+	return rows.filter((row) => {
 		if (!excludedId) return true
 		return !(normalizeString(row && row.source_type) === 'sale' && normalizeString(row && row.source_id) === excludedId)
 	})
@@ -1750,25 +1744,30 @@ function shouldSyncBottleCurrentStatus(value) {
 	return Boolean(bottleNo && bottleNo !== '000' && !/^TRUCK-/.test(bottleNo))
 }
 
-async function fetchBottleDocsByBottleNos(bottleNos = []) {
+function bottleQueryValues(numbers) {
+	return numbers.flatMap(no => String(Number(no)) === no && Number.isSafeInteger(Number(no)) ? [no, Number(no)] : [no])
+}
+
+async function fetchBottleDocsByBottleNos(bottleNos = [], syncOnly = true) {
 	const normalizedNos = Array.from(
-		new Set((bottleNos || []).map((item) => normalizeBottleNoForCreate(item)).filter((item) => shouldSyncBottleCurrentStatus(item)))
+		new Set((bottleNos || []).map((item) => normalizeBottleNoForCreate(item)).filter(item => item && (!syncOnly || shouldSyncBottleCurrentStatus(item))))
 	)
 	if (!normalizedNos.length) return []
 	const out = []
-	for (const chunk of sliceIntoChunks(normalizedNos, 200)) {
+	for (const chunk of sliceIntoChunks(normalizedNos, 50)) {
 		const res = await bottles
-			.where({ bottle_no: dbCmd.in(chunk) })
+			.where({ bottle_no: dbCmd.in(bottleQueryValues(chunk)) })
 			.field({
-				_id: true,
+				_id: true, updated_at: true,
 				bottle_no: true,
 				status: true,
 				current_customer_id: true,
 				current_customer_name: true
 			})
-			.limit(chunk.length)
+			.limit(chunk.length * 2)
 			.get()
-		out.push(...(res.data || []))
+		if (!Array.isArray(res.data)) throw Error('钢瓶档案读取不完整')
+		out.push(...res.data)
 	}
 	return out
 }
@@ -1807,165 +1806,113 @@ function buildExpectedBottleCurrentState(state = null) {
 	}
 }
 
-async function syncBottleCurrentStatusByBottleNos(bottleNos = []) {
-	const targetDocs = await fetchBottleDocsByBottleNos(bottleNos)
-	if (!targetDocs.length) {
-		return { target_total: 0, updated_total: 0, skipped_pending_total: 0 }
-	}
-	const targetBottleNos = targetDocs.map((item) => normalizeBottleNoForCreate(item && item.bottle_no)).filter(Boolean)
-	const movementRows = await fetchBottleMovementRowsByBottleNos(targetBottleNos)
-	const stateMap = buildBottleFlowStateMap(movementRows, targetBottleNos)
-	let updatedTotal = 0
-	let skippedPendingTotal = 0
-	for (const doc of targetDocs) {
-		const bottleNo = normalizeBottleNoForCreate(doc && doc.bottle_no)
-		if (!bottleNo) continue
-		const expected = buildExpectedBottleCurrentState(stateMap.get(bottleNo) || null)
-		if (expected.skip_reason === 'pending_same_day_back_out') {
-			skippedPendingTotal += 1
-			continue
-		}
-		const nextStatus = normalizeBottleCurrentStatus(expected && expected.status) || 'unknown'
-		const nextCustomerId = normalizeString(expected && expected.current_customer_id) || null
-		const nextCustomerName = normalizeString(expected && expected.current_customer_name)
-		const currentStatus = normalizeBottleCurrentStatus(doc && doc.status) || 'unknown'
-		const currentCustomerId = normalizeString(doc && doc.current_customer_id) || null
-		const currentCustomerName = normalizeString(doc && doc.current_customer_name)
-		if (
-			currentStatus === nextStatus &&
-			currentCustomerId === nextCustomerId &&
-			currentCustomerName === nextCustomerName
-		) {
-			continue
-		}
-		await bottles.doc(doc._id).update({
-			status: nextStatus,
-			current_customer_id: nextCustomerId,
-			current_customer_name: nextCustomerName,
-			updated_at: Date.now()
-		})
-		updatedTotal += 1
-	}
-	return {
-		target_total: targetDocs.length,
-		updated_total: updatedTotal,
-		skipped_pending_total: skippedPendingTotal
-	}
-}
-
-async function fetchCustomerNameMapByIds(customerIds = []) {
-	const ids = uniqStrings((customerIds || []).map((item) => normalizeString(item))).filter(Boolean)
-	const out = new Map()
-	if (!ids.length) return out
-	for (const chunk of sliceIntoChunks(ids, 200)) {
-		const res = await customers
-			.where({ _id: dbCmd.in(chunk) })
-			.field({ _id: true, name: true })
-			.limit(chunk.length)
-			.get()
-		;(res.data || []).forEach((row) => {
-			const id = normalizeString(row && row._id)
-			if (!id) return
-			out.set(id, normalizeString(row && row.name))
-		})
-	}
-	return out
-}
-
-async function reconcileBottleCurrentCustomerByDepositSnapshot({ customerIds = [], bottleNos = [], excludeSaleId = '' } = {}) {
-	const normalizedCustomerIds = uniqStrings((customerIds || []).map((item) => normalizeString(item))).filter(Boolean)
-	const normalizedCustomerIdSet = new Set(normalizedCustomerIds)
-	const normalizedBottleNos = uniqStrings((bottleNos || []).map((item) => normalizeBottleNoForCreate(item))).filter((item) =>
-		shouldSyncBottleCurrentStatus(item)
-	)
-	if (!normalizedCustomerIds.length || !normalizedBottleNos.length) {
-		return {
-			target_customer_total: normalizedCustomerIds.length,
-			target_bottle_total: normalizedBottleNos.length,
-			updated_total: 0,
-			forced_customer_total: 0,
-			cleared_customer_total: 0,
-			conflict_total: 0
+// Only an explicit stock-only entry can establish opening ownership in the absence of physical movements.
+async function syncSaleBottleOwnership(before, after, excludeSaleId = '') {
+	const docs = [before, after].filter(Boolean)
+	const numbers = new Set()
+	const openingNos = new Set()
+	for (const doc of docs) {
+		const moved = bottleNumbers(doc)
+		for (const no of moved) numbers.add(no)
+		if (!moved.size) {
+			for (const no of collectBottleNosFromRows(doc.deposit_rows || [])) {
+				numbers.add(no)
+				openingNos.add(no)
+			}
 		}
 	}
-
-	const [customerNameMap, bottleDocs] = await Promise.all([
-		fetchCustomerNameMapByIds(normalizedCustomerIds),
-		fetchBottleDocsByBottleNos(normalizedBottleNos)
-	])
-	const bottleDocMap = new Map()
-	bottleDocs.forEach((doc) => {
-		const no = normalizeBottleNoForCreate(doc && doc.bottle_no)
-		if (!no) return
-		bottleDocMap.set(no, { ...doc })
+	return syncBottleCurrentStatusByBottleNos([...numbers], {
+		openingNos, customerIds: [...new Set(docs.flatMap(collectSaleCustomerIdsFromDoc))], excludeSaleId
 	})
+}
 
-	const expectedOwnerMap = new Map()
-	for (const customerId of normalizedCustomerIds) {
-		const saleRows = await fetchCustomerDepositSaleRows(customerId, '', excludeSaleId)
-		const depositSet = buildCustomerDepositBottleSet(saleRows)
-		normalizedBottleNos.forEach((bottleNo) => {
-			if (!depositSet.has(bottleNo)) return
-			if (!expectedOwnerMap.has(bottleNo)) expectedOwnerMap.set(bottleNo, new Set())
-			expectedOwnerMap.get(bottleNo).add(customerId)
-		})
+// Older source sales can predate the movement projection. Recover their actual out/back rows
+// when the last projected movement disappears after an edit or deletion.
+async function recoverSaleFlowStates(numbers, states, excludeSaleId) {
+	const missing = numbers.filter(no => !states.get(no)?.last_effective_event && !states.get(no)?.has_pending_same_day_back_out)
+	if (!missing.length) return
+	const sources = new Map()
+	for (const no of missing) {
+		const indexed = await indexedSales(db, dbCmd, no, Infinity)
+		if (!indexed) {
+			const rows = await readComplete(sales, {}, { command: dbCmd, source: 'sale_bottle_ownership',
+				field: { date: true, created_at: true, customer_id: true, customer_name: true, delivery_customer_id: true,
+					delivery_customer_name: true, out_items: true, back_items: true } })
+			const wanted = new Set(missing)
+			for (const row of rows) {
+				if ([...bottleNumbers(row)].some(no => wanted.has(no))) sources.set(row._id, row)
+			}
+			break
+		}
+		for (const row of indexed) {
+			if (row._id === excludeSaleId || sources.has(row._id)) continue
+			const source = (await sales.where({ _id: row._id }).limit(1).get()).data?.[0]
+			if (!source) throw Error('钢瓶销售原单已变化，请重试')
+			sources.set(row._id, source)
+		}
 	}
+	const events = []
+	for (const row of sources.values()) {
+		if (row._id === excludeSaleId) continue
+		await appendMovementRecords({}, row, row.out_items || [], row.back_items || [],
+			{ add: async batch => events.push(...batch) }, row.created_at || 0)
+	}
+	const recovered = buildBottleFlowStateMap(events, missing)
+	for (const no of missing) states.set(no, recovered.get(no))
+}
 
-	let updatedTotal = 0
-	let forcedCustomerTotal = 0
-	let clearedCustomerTotal = 0
-	let conflictTotal = 0
-	for (const bottleNo of normalizedBottleNos) {
-		const doc = bottleDocMap.get(bottleNo)
-		if (!doc || !doc._id) continue
-		const owners = Array.from(expectedOwnerMap.get(bottleNo) || [])
-		const currentCustomerId = normalizeString(doc && doc.current_customer_id) || null
-		const currentCustomerName = normalizeString(doc && doc.current_customer_name)
-		const currentStatus = normalizeBottleCurrentStatus(doc && doc.status) || 'unknown'
-
-		if (owners.length > 1) {
-			conflictTotal += 1
+async function syncBottleCurrentStatusByBottleNos(bottleNos = [], { openingNos = new Set(), customerIds = [], excludeSaleId = '' } = {}) {
+	const docs = await fetchBottleDocsByBottleNos(bottleNos)
+	const numbers = docs.map(doc => normalizeBottleNoForCreate(doc.bottle_no))
+	const states = buildBottleFlowStateMap(await fetchBottleMovementRowsByBottleNos(numbers), numbers)
+	if (customerIds.length) await recoverSaleFlowStates(numbers, states, excludeSaleId)
+	const opening = numbers.filter(no => openingNos.has(no) && !states.get(no)?.last_effective_event && !states.get(no)?.has_pending_same_day_back_out)
+	const owners = new Map()
+	if (opening.length) {
+		for (const id of customerIds) {
+			const rows = await fetchCustomerDepositSaleRows(id, '', excludeSaleId)
+			const declared = buildCustomerDepositBottleSet(rows.filter(row => !bottleNumbers(row).size))
+			for (const no of opening) {
+				if (declared.has(no)) owners.set(no, [...(owners.get(no) || []), id])
+			}
+		}
+	}
+	const deposit = { updated_total: 0, forced_customer_total: 0, cleared_customer_total: 0, conflict_total: 0 }
+	const summary = { target_total: docs.length, updated_total: 0, skipped_pending_total: 0, deposit }
+	const openingSet = new Set(opening)
+	for (const doc of docs) {
+		const no = normalizeBottleNoForCreate(doc.bottle_no)
+		let expected = buildExpectedBottleCurrentState(states.get(no))
+		if (expected.skip_reason) {
+			summary.skipped_pending_total++
 			continue
 		}
-
-		if (owners.length === 1) {
-			const ownerId = owners[0]
-			const ownerName = normalizeString(customerNameMap.get(ownerId))
-			if (currentCustomerId === ownerId && currentStatus === 'at_customer' && currentCustomerName === ownerName) {
+		if (openingSet.has(no)) {
+			const ids = owners.get(no) || []
+			if (ids.length > 1 || (doc.current_customer_id && !customerIds.includes(doc.current_customer_id))) {
+				deposit.conflict_total++
 				continue
 			}
-			await bottles.doc(doc._id).update({
-				status: 'at_customer',
-				current_customer_id: ownerId,
-				current_customer_name: ownerName,
-				updated_at: Date.now()
-			})
-			updatedTotal += 1
-			forcedCustomerTotal += 1
-			continue
+			if (ids.length) {
+				const customer = (await customers.where({ _id: ids[0] }).field({ name: true }).limit(1).get()).data?.[0]
+				if (!customer?.name) throw Error('存瓶补录客户不存在')
+				expected = { status: 'at_customer', current_customer_id: ids[0], current_customer_name: customer.name }
+			}
 		}
-
-		if (currentCustomerId && normalizedCustomerIdSet.has(currentCustomerId)) {
-			const nextStatus = currentStatus === 'at_customer' ? 'unknown' : currentStatus || 'unknown'
-			await bottles.doc(doc._id).update({
-				status: nextStatus,
-				current_customer_id: null,
-				current_customer_name: '',
-				updated_at: Date.now()
-			})
-			updatedTotal += 1
-			clearedCustomerTotal += 1
+		if ((normalizeBottleCurrentStatus(doc.status) || 'unknown') === expected.status &&
+			(normalizeString(doc.current_customer_id) || null) === expected.current_customer_id &&
+			normalizeString(doc.current_customer_name) === expected.current_customer_name) continue
+		const write = await bottles.where({ _id: doc._id, updated_at: doc.updated_at === undefined ? dbCmd.exists(false) : doc.updated_at })
+			.update({ ...expected, updated_at: Math.max(Date.now(), Number(doc.updated_at || 0) + 1) })
+		if (write.updated !== 1) throw Error('钢瓶 ' + no + ' 档案已变化，请重新核对')
+		summary.updated_total++
+		if (openingSet.has(no)) {
+			deposit.updated_total++
+			if (expected.current_customer_id) deposit.forced_customer_total++
+			else deposit.cleared_customer_total++
 		}
 	}
-
-	return {
-		target_customer_total: normalizedCustomerIds.length,
-		target_bottle_total: normalizedBottleNos.length,
-		updated_total: updatedTotal,
-		forced_customer_total: forcedCustomerTotal,
-		cleared_customer_total: clearedCustomerTotal,
-		conflict_total: conflictTotal
-	}
+	return summary
 }
 
 function getBottleFlowActualCustomerName(state) {
@@ -3207,11 +3154,8 @@ async function createV2(user, payload, requestId, token, options = {}) {
 		agentRows
 	})
 	const touchedBottleNos = collectSaleBottleNosFromDoc(saleDoc)
-	const bottleStatusSyncRes = await syncBottleCurrentStatusByBottleNos(touchedBottleNos)
-	const bottleDepositReconcileRes = await reconcileBottleCurrentCustomerByDepositSnapshot({
-		customerIds: collectSaleCustomerIdsFromDoc(saleDoc),
-		bottleNos: touchedBottleNos
-	})
+	const bottleStatusSyncRes = await syncSaleBottleOwnership(null, saleDoc)
+	const bottleDepositReconcileRes = bottleStatusSyncRes.deposit
 	const flow = computeFlow(saleDoc, priceUnit)
 	const amounts = computeAmounts({
 		settlementMode,
@@ -5129,17 +5073,8 @@ async function updateV2(user, data, requestId, token) {
 			agent_sale_items: agentRows
 		})
 	]
-	const bottleStatusSyncRes = await syncBottleCurrentStatusByBottleNos(touchedBottleNos)
-	const bottleDepositReconcileRes = await reconcileBottleCurrentCustomerByDepositSnapshot({
-		customerIds: [
-			...collectSaleCustomerIdsFromDoc(existing),
-			...collectSaleCustomerIdsFromDoc({
-				customer_id: customer._id,
-				delivery_customer_id: deliveryCustomer._id
-			})
-		],
-		bottleNos: touchedBottleNos
-	})
+	const bottleStatusSyncRes = await syncSaleBottleOwnership(existing, { ...existing, ...updateDoc })
+	const bottleDepositReconcileRes = bottleStatusSyncRes.deposit
 	const flow = computeFlow(updateDoc, priceUnit)
 	const amounts = computeAmounts({
 		settlementMode,
@@ -5490,12 +5425,8 @@ async function removeV2(user, data, requestId, token) {
 
 	await movements.where({ source_type: 'sale', source_id: recordId }).remove()
 	const touchedBottleNos = collectSaleBottleNosFromDoc(saleDoc)
-	const bottleStatusSyncRes = await syncBottleCurrentStatusByBottleNos(touchedBottleNos)
-	const bottleDepositReconcileRes = await reconcileBottleCurrentCustomerByDepositSnapshot({
-		customerIds: collectSaleCustomerIdsFromDoc(saleDoc),
-		bottleNos: touchedBottleNos,
-		excludeSaleId: recordId
-	})
+	const bottleStatusSyncRes = await syncSaleBottleOwnership(saleDoc, null, recordId)
+	const bottleDepositReconcileRes = bottleStatusSyncRes.deposit
 	try {
 		await removeSaleGasInventoryMovement(recordId)
 	} catch (err) {
@@ -5765,10 +5696,7 @@ function webFollowupSteps(op) {
 				if (rows.length) await collection.add(rows.map((row, index) => ({ ...row, _id: webSave.hash(['sale-movement', source._id, index]).slice(0, 24) })))
 			})
 		})
-		add('bottle_status', '钢瓶状态同步', () => syncBottleCurrentStatusByBottleNos(touched))
-		add('deposit_snapshot', '存瓶归属同步', () => reconcileBottleCurrentCustomerByDepositSnapshot({
-			customerIds: [...new Set([...collectSaleCustomerIdsFromDoc(before), ...collectSaleCustomerIdsFromDoc(after)])], bottleNos: touched
-		}))
+		add('bottle_ownership_v2', '钢瓶归属同步', () => syncSaleBottleOwnership(before, after))
 		add('inventory', '库存流水同步', ({ user }) => webDerivedTransaction(op, async (tx, source) => {
 			const collection = tx.collection('crm_gas_inventory_movements')
 			const payload = buildSaleGasMovementPayload({ sourceId: source._id, saleDoc: source, bizMode: source.biz_mode,

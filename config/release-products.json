@@ -39,33 +39,28 @@
       "integrityScope": "deployment"
     },
     "cloud": {
-      "version": "2026.12.03-customer-region.1",
+      "version": "2026.12.03-sale-bottle-owner.1",
       "output": "release/cloud",
-      "acceptance": "客户档案、客户对账按客户区域筛选；核对列表、统计、未分区及客户区域归属。",
+      "acceptance": "销售保存与历史改单以实际出回瓶和灌装流水核定瓶档归属，核对旧存瓶清单、单独补录和保存重试。",
       "integrityScope": "deployment",
       "deploymentScope": {
-        "baseCommit": "f34b050d6016755b874c15886119fe8d50f6b82a",
+        "baseCommit": "05caa76840ee461790cb2d487a13edfb97a79c4d",
         "sourceFiles": [
-          "src/components/domain/customer/CustomerEditView.vue",
-          "src/components/domain/customer/CustomerListView.vue",
-          "src/components/domain/customer/exportCustomerListWorkbook.js",
-          "src/services/customer.js",
-          "uniCloud-alipay/cloudfunctions/crm-customer/index.js",
-          "uniCloud-alipay/cloudfunctions/crm-customer/regions.json",
-          "uniCloud-alipay/database/crm_customers.schema.json",
-          "uniCloud-alipay/database/schema/crm_customers.schema.json"
+          "uniCloud-alipay/cloudfunctions/crm-sale/index.js"
         ],
         "functions": [
-          "crm-customer"
+          "crm-sale"
         ],
-        "databaseFiles": [
-          "crm_customers.schema.json"
-        ],
+        "databaseFiles": [],
         "aclCanonicalRevisions": {
-          "crm-customer": {
+          "crm-sale": {
+            "helper": {
+              "commit": "e162288e34345b0bf223a46d5c898c303feb16dd",
+              "sha256": "2b7c980403ffb09218bd751f43999e12e82d8e263e060bfa47c4266a70ce0edb"
+            },
             "registry": {
-              "commit": "1d3c9b4335c0afc1df787bff7dd9e74cb3672ad8",
-              "sha256": "2feb03820918c5f08340a690efaed39388c5927007639ca4cbb2a34628b84756"
+              "commit": "e162288e34345b0bf223a46d5c898c303feb16dd",
+              "sha256": "c5414274da0b0eab175341df8e9ecfa3c219e61860df64613aff1599dd7dd641"
             }
           }
         }
