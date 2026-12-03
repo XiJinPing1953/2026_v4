@@ -3,7 +3,7 @@
 const { createHash } = require('crypto')
 const { AsyncLocalStorage } = require('async_hooks')
 const request = new AsyncLocalStorage()
-const COLLECTION = 'crm_customer_directory_settings'
+const COLLECTION = 'crm_directory_settings'
 const KEY = 'customer_directory'
 const ROSTER_SIZE = 24
 const ROSTER_DIGEST = '57e741bac760851b57c2e60d03955771bb09f0e763ddee8044b407bef0127133'

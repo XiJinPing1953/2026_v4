@@ -16,7 +16,7 @@ const localRoster = process.env.CRM_TEST_DIRECTORY_IDS
 const ids = localRoster ? JSON.parse(fs.readFileSync(localRoster, 'utf8')).map(row => row.id) :
   Array.from({length: 24}, (_, n) => hash('fixture-' + n).slice(0, 24))
 const outside = 'ffffffffffffffffffffffff'
-const settings = 'crm_customer_directory_settings'
+const settings = 'crm_directory_settings'
 const roles = ['superadmin', 'admin', 'user', 'finance', 'pda_operator', 'safety_inspector']
 const perms = Object.fromEntries(['/pages/customer/list','/pages/home-safety-inspection/index','/pages/home-safety-inspection/export','/pages/sale/list','/pages/sale/detail','/pages/home-safety-inspection/detail',
   '/pages/accounting/reconciliation-center','/pages/bottle/movement','/pages/accounting/voucher-list'].map(p => [p,{view:true}]))
