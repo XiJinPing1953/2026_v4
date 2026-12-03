@@ -6,18 +6,17 @@
   },
   "products": {
     "web": {
-      "version": "2026.12.03-customer-bottle-stock.1",
+      "version": "2026.12.03-customer-directory.1",
       "output": "dist/build/web",
-      "acceptance": "按送达地点、业务日期和本单时点核对存瓶，展示待核瓶号。",
+      "acceptance": "核对首页开关仅超级管理员可见，正式环境默认关闭，名单和历史导出按账号角色生效。",
       "deploymentScope": {
-        "baseCommit": "cbaeab55a4c226a4931e7bb00e0c29e706a44763",
+        "baseCommit": "ffeb33b9e46124c254f9f96b583e2bde66d6ab51",
         "sourceFiles": [
+          "src/components/domain/accounting/reconciliation/ReconciliationCenterView.vue",
           "src/components/domain/customer/CustomerListView.vue",
-          "src/components/domain/customer/statement/CustomerStatementModule.vue",
-          "src/components/domain/sale/SaleDetailView.vue",
-          "src/components/domain/sale/SaleEditView.vue",
-          "src/components/domain/sale/SaleListView.vue",
-          "src/services/sale.js"
+          "src/components/domain/dashboard/CustomerDirectorySwitch.vue",
+          "src/components/domain/dashboard/DashboardHome.vue",
+          "src/services/customer.js"
         ],
         "functions": [],
         "databaseFiles": []

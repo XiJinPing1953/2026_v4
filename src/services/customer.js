@@ -1,5 +1,10 @@
 import { callCloud } from '@/services/api'
 
+export const getDirectorySetting = () => callCloud('crm-customer', { action: 'getDirectorySettingV1' })
+export const setDirectorySetting = (enabled, version) => callCloud('crm-customer', {
+	action: 'setDirectorySettingV1', data: { enabled, expected_version: version }
+})
+
 export async function listCustomersV1(params = {}) {
 	const rawSummaryIgnoreActive = params.summary_ignore_active ?? params.summaryIgnoreActive
 	const data = {
