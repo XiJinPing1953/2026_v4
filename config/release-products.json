@@ -172,25 +172,16 @@
       "integrityScope": "deployment"
     },
     "pda": {
-      "version": "1.0.96",
+      "version": "1.0.98",
       "output": "release/pda",
-      "acceptance": "绑定车账号扫码装卸，回执出装车单，保留 1.0.95 吊秤读数。",
+      "acceptance": "检车日期独立维护，车辆账号到期前十天至逾期每天首次进入提醒。",
       "deploymentScope": {
-        "baseCommit": "e9b8c1f9c586365f93c13b12c94ec7922cdb46c3",
+        "baseCommit": "3982060d55de66323bad901c1eb401e8e120d79e",
         "sourceFiles": [
-          "src/components/domain/pda/PdaHomeView.vue",
-          "src/components/domain/pda/PdaVehicleCargoView.vue",
-          "src/components/domain/vehicle/VehicleCargoDetails.vue",
-          "src/composables/pda/usePdaSalePrinter.js",
-          "src/composables/pda/useVehicleCargo.js",
-          "src/composables/useVehicleCargoBoard.js",
+          "src/App.vue",
           "src/manifest.json",
-          "src/pages.json",
-          "src/pages/pda/vehicle-cargo.vue",
-          "src/services/api/vehicleCargo.js",
-          "src/services/pageAcl.js",
-          "src/services/pda/entry.js",
-          "src/services/pda/vehicleCargoPrint.js"
+          "src/pages/login/login.vue",
+          "src/services/pda/inspectionReminder.js"
         ],
         "functions": [],
         "databaseFiles": []
