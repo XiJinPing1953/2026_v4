@@ -9,8 +9,7 @@ const saleFields = { date: true, created_at: true, delivery_customer_id: true, c
   delivery_customer_name: true, customer_name: true, out_items: true, back_items: true, agent_sale_items: true, deposit_rows: true }
 const fillFields = { date: true, ended_at: true, created_at: true, filling_time: true, bottle_no: true, bottle_id: true }
 const OBSERVATION = 'customer_bottle_stock_observed'
-const tables = ['crm_sale_records', 'crm_fillings', 'crm_operation_logs']
-const filterFor = name => name === 'crm_operation_logs' ? {action: OBSERVATION} : {}
+const tables = ['crm_sale_records', 'crm_fillings']
 const fields = [saleFields, fillFields, {detail:true}]
 
 function range(date, ...times) {
@@ -112,26 +111,49 @@ function pointForSale(sale, exclude = false) {
 }
 
 // Validate the cut across both source collections, also when reusing a warm instance.
-async function revision(db) {
-  return JSON.stringify(await Promise.all(tables.map(async name => {
-    const col = db.collection(name), where = filterFor(name)
-    const [n, updated, created] = await Promise.all([col.where(where).count(),
-      ...['updated_at','created_at'].map(k => col.where(where).orderBy(k,'desc').field({[k]:true}).limit(1).get())])
-    if (!Number.isSafeInteger(n.total) || !Array.isArray(updated.data) || !Array.isArray(created.data)) throw Error('存瓶原单版本待核')
-    return [n.total, updated.data[0]?.updated_at, created.data[0]?.created_at]
-  })))
+async function scan(db, table, field, command, prefix = '') {
+  let cursor = prefix
+  const rows = []
+  for (;;) {
+    const where = prefix ? command.and([{_id:command.gt(cursor)},{_id:command.lt('stock-observed.')}]) : cursor ? {_id:command.gt(cursor)} : {}
+    const page = (await db.collection(table).where(where).field({...field,_id:true}).orderBy('_id','asc').limit(500).get()).data
+    if (!Array.isArray(page)) throw Error('存瓶来源读取不完整 ' + table)
+    if (!page.length) return rows
+    for (const row of page) {
+      if (!row._id || row._id <= cursor || (prefix && row.action !== OBSERVATION)) throw Error('存瓶来源标识异常')
+      rows.push(row); cursor = row._id
+    }
+  }
 }
 
+async function versionOf(db, command) {
+  const observations = await scan(db,'crm_operation_logs',{action:true,detail:true},command,'stock-observed-')
+  const signatures = await Promise.all(tables.map(async name => {
+    const col = db.collection(name)
+    const [n, updated, created] = await Promise.all([col.where({}).count(),
+      ...['updated_at','created_at'].map(k => col.where({}).orderBy(k,'desc').field({[k]:true}).limit(1).get())])
+    if (!Number.isSafeInteger(n.total) || !Array.isArray(updated.data) || !Array.isArray(created.data)) throw Error('存瓶原单版本待核')
+    return [n.total, updated.data[0]?.updated_at, created.data[0]?.created_at]
+  }))
+  return {observations,signatures,version:JSON.stringify([signatures,observations])}
+}
+
+async function revision(db, command = db.command) { return (await versionOf(db,command)).version }
 let cached = null
-async function historyFor(db, readComplete) {
-  const version = await revision(db)
-  if (cached?.db === db && cached.version === version) return cached.history
-  const rows = await Promise.all(tables.map((name,i) => readComplete(db.collection(name), filterFor(name), {
-    command: db.command, source: name + '_customer_stock', field: fields[i], pageSize: 500 })))
-  if (await revision(db) !== version) throw Error('存瓶原单在查询期间有变动，请刷新')
-  const history = buildHistory(...rows)
-  cached = { db, version, history }
-  return history
+async function historyFor(db) {
+  let cut = await versionOf(db,db.command)
+  if (cached?.db === db && cached.version === cut.version) return cached.history
+  for (let attempt=0;attempt<2;attempt++) {
+    const rows = await Promise.all(tables.map((name,i) => scan(db,name,fields[i],db.command)))
+    const next = await versionOf(db,db.command)
+    if (cut.version === next.version && rows.every((list,i) => list.length === cut.signatures[i][0])) {
+      const history = buildHistory(...rows,cut.observations)
+      cached = {db,version:cut.version,history}
+      return history
+    }
+    cut=next
+  }
+  throw Error('存瓶原单在查询期间有变动，请刷新')
 }
 
 async function snapshotsFor(db, readComplete, sales) {

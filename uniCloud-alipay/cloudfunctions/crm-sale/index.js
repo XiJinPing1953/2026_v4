@@ -4427,7 +4427,7 @@ async function getPdaSaleWithStock(user, data) {
     try {
       saved = await receipt(tx)
       if (!saved) {
-        if (await stock.revision(tx) !== version) throw Error('存瓶原单已变动，请重新查询小票')
+        if (await stock.revision(tx,dbCmd) !== version) throw Error('存瓶原单已变动，请重新查询小票')
         saved = { _id:key, action:'customer_bottle_stock_ticket', created_at:Date.now(),
           detail:{sale_id:sale._id, date:sale.date, site:stock.siteOf(sale), bottles:resolved.bottles, pending:resolved.pending} }
         await tx.collection('crm_operation_logs').add(saved)

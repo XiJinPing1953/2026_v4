@@ -2321,7 +2321,7 @@ async function updateV1(user, data, requestId, token) {
       const live = Array.isArray(res.data) ? res.data[0] : res.data
       if (!live || live.updated_at !== existing.updated_at) throw Error('瓶档已变化，请刷新')
       await tx.collection('crm_bottles').doc(id).update(patch)
-      await tx.collection('crm_operation_logs').add({action:stock.OBSERVATION,request_id:requestId,user_id:user._id,
+      await tx.collection('crm_operation_logs').add({_id:'stock-observed-' + require('crypto').randomBytes(16).toString('hex'),action:stock.OBSERVATION,request_id:requestId,user_id:user._id,
         created_at:patch.updated_at,detail:{date:stock.businessDate(),observed_at:patch.updated_at,bottle_id:id,
           bottle_no:stock.noOf(merged.bottle_no),customer_id:merged.status === 'at_customer' ? merged.current_customer_id : '',
           customer_name:merged.status === 'at_customer' ? merged.current_customer_name || '' : '',basis:'瓶档人工确认'}})
