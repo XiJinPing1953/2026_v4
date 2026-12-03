@@ -68,15 +68,17 @@
 						<AppSection title="存瓶记录" :class="{ 'section-readonly': !canEditBusinessContent }">
 							<view class="deposit-summary">
 							<view class="deposit-summary__main">
-								<text class="deposit-summary__label">当前存瓶</text>
-								<text class="deposit-summary__value">{{ depositMerged.count }} 个</text>
+								<text class="deposit-summary__label">截至本单的客户存瓶</text>
+								<text class="deposit-summary__value">{{ depositLoading ? '查询中' : depositError ? '待核' : depositData ? depositMerged.count + ' 个已确认' : '—' }}</text>
 								<text v-if="depositLoading" class="deposit-summary__loading">更新中…</text>
 							</view>
 							<text class="deposit-summary__hint">{{ depositSummaryHint }}</text>
-							<view v-if="depositMerged.list.length" class="deposit-summary__list">
+							<text v-if="depositError" class="deposit-summary__hint">{{ depositError }}</text>
+              <text v-if="depositData?.pending?.length" class="deposit-summary__hint">待核瓶号 {{ depositData.pending.join('、') }}</text>
+              <view v-if="!depositLoading && !depositError && depositData && depositMerged.list.length" class="deposit-summary__list">
 								<text v-for="item in depositMerged.list" :key="item" class="deposit-summary__tag">{{ item }}</text>
 							</view>
-							<text v-else class="deposit-summary__empty">暂无存瓶明细</text>
+							<text v-else-if="!depositLoading && !depositError && depositData && !depositData.pending?.length" class="deposit-summary__empty">暂无存瓶明细</text>
 						</view>
 						<SaleDepositCard v-model="depositRows" size="sm" />
 					</AppSection>
@@ -285,7 +287,6 @@ const pendingWebSave = ref(false)
 const webSaveReview = ref(null)
 const savedThisPage = ref(false)
 onMounted(refreshPendingWebSave)
-const originBottleSnapshot = ref({ out: [], back: [], deposit: [] })
 const originLocationContext = ref(null)
 const ticketImages = ref([])
 const offsetCreditLoading = ref(false)
@@ -396,7 +397,7 @@ const autoPaymentStatus = computed(() =>
 
 const depositSummaryHint = computed(() => {
 	const dateText = form.value.date ? `截至${form.value.date}` : '截至当前'
-	return `实时合并：历史存瓶 + 本单出/存 - 本单回（${dateText}）`
+	return `按送达地点和实际出回瓶计算（${dateText}）`
 })
 
 const depositMerged = computed(() => {
@@ -404,16 +405,10 @@ const depositMerged = computed(() => {
 	const baseList = Array.isArray(depositData.value?.bottles) ? depositData.value.bottles : []
 	const set = new Set(baseList.map(normalizeBottleNo).filter(Boolean))
 
-	if (recordId.value) {
-		const origin = originBottleSnapshot.value || { out: [], back: [], deposit: [] }
-		origin.out.forEach((no) => set.delete(no))
-		origin.deposit.forEach((no) => set.delete(no))
-		origin.back.forEach((no) => set.add(no))
-	}
-
-	extractBottleNos(outItems.value).forEach((no) => set.add(no))
-	extractBottleNos(depositRows.value).forEach((no) => set.add(no))
-	extractBottleNos(backItems.value).forEach((no) => set.delete(no))
+ const outs = extractBottleNos(outItems.value), backs = extractBottleNos(backItems.value)
+  outs.forEach(no => set.add(no))
+  if (!outs.length && !backs.length) extractBottleNos(depositRows.value).forEach(no => set.add(no))
+  backs.forEach(no => set.delete(no))
 
 	const list = Array.from(set).filter(Boolean).sort()
 	return { count: list.length, list, raw: list.join(' / ') }
@@ -519,20 +514,12 @@ const { run: fetchDetail } = useQuery(
 	}
 )
 
-const { data: depositData, loading: depositLoading, run: fetchDeposit } = useQuery(
-	async (customerId, date) => {
-		const res = await getCustomerDepositV1({ customerId, date })
-		if (res?.code !== 0) {
-			return { count: 0, raw: '' }
-		}
-		return res.data || { count: 0, raw: '' }
-	},
-	{
-		immediate: false,
-		cacheTTL: 10000,
-		throttleMs: 300,
-		cacheKey: (customerId, date) => `sale:deposit:${customerId || ''}:${date || ''}`
-	}
+const { data: depositData, error: depositError, loading: depositLoading, run: fetchDeposit, reset: resetDeposit } = useQuery(
+  async (customerId, date, beforeSaleId) => {
+    const res = await getCustomerDepositV1({ customerId, date, beforeSaleId, includePending: true })
+    if (res?.code !== 0 || !Array.isArray(res.data?.bottles)) throw new Error(res?.msg || '客户存瓶读取未完成')
+    return res.data
+  }, { immediate: false }
 )
 
 watch(
@@ -549,13 +536,13 @@ watch(
 )
 
 watch(
-	() => [form.value.customerId, form.value.date, form.value.bizMode],
-	([customerId, date, bizMode]) => {
+	() => [form.value.customerId, form.value.date, form.value.bizMode, recordId.value],
+	([customerId, date, bizMode, beforeSaleId]) => {
+		resetDeposit()
 		if (bizMode !== 'bottle' || !customerId) {
-			depositData.value = { count: 0, raw: '', bottles: [] }
 			return
 		}
-		fetchDeposit(customerId, date)
+		fetchDeposit(customerId, date, beforeSaleId)
 	},
 	{ immediate: true }
 )
@@ -778,11 +765,6 @@ async function loadDetail(id, options = {}) {
 		}))
 		: []
 
-	originBottleSnapshot.value = {
-		out: extractBottleNos(outItems.value),
-		back: extractBottleNos(backItems.value),
-		deposit: extractBottleNos(depositRows.value)
-	}
 	originLocationContext.value = {
 		recordId: id,
 		deliveryCustomerId: normalizeIdValue(doc.delivery_customer_id || doc.customer_id),

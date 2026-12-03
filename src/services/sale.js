@@ -183,7 +183,7 @@ export async function getSaleV2(params) {
 	return callCloud('crm-sale', {
 		action: 'getV2',
 		data: {
-			_id: params._id || params.id || ''
+			_id: params._id || params.id || '', includeBottleStock: Boolean(params.includeBottleStock)
 		}
 	})
 }
@@ -194,7 +194,7 @@ export async function getCustomerDepositV1(params) {
 		data: {
 			customerId: params.customerId || '',
 			customerName: params.customerName || '',
-			date: params.date || ''
+			date: params.date || '', beforeSaleId: params.beforeSaleId || '', includePending: Boolean(params.includePending)
 		}
 	})
 }
