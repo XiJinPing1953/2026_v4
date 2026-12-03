@@ -191,9 +191,18 @@ function currentBySite(rows) {
   return result
 }
 
+async function currentArchives(db, readComplete) {
+  const read = () => readComplete(db.collection('crm_bottles'), {}, {command:db.command, source:'stock_current',
+    field:{bottle_no:true,status:true,is_active:true,current_customer_id:true},pageSize:500})
+  try { return await read() } catch (error) {
+    if (!['records_changed_during_read','membership_changed'].includes(error.details?.reason)) throw error
+    await new Promise(resolve => setTimeout(resolve, 8))
+    return read()
+  }
+}
+
 async function current(db, readComplete) {
-  const [rows, history] = await Promise.all([readComplete(db.collection('crm_bottles'), {}, { command: db.command, source: 'stock_current',
-    field: { bottle_no: true, status: true, is_active: true, current_customer_id: true }, pageSize: 500 }), historyFor(db, readComplete)])
+  const [rows, history] = await Promise.all([currentArchives(db, readComplete),historyFor(db)])
   const result = currentBySite(rows)
   const today = businessDate()
   const eligible = new Set(rows.filter(row => !['lost','scrapped'].includes(row.status)).map(row => noOf(row.bottle_no)))
@@ -229,14 +238,19 @@ async function clarifyStates(db, states, moves, numbers) {
     if (!docs.has(key)) docs.set(key, db.collection(table).doc(id).get().then(r => Array.isArray(r.data) ? r.data[0] : r.data))
     return docs.get(key)
   }
+  if (!numbers.length) return states
+  const observed = await scan(db,'crm_operation_logs',{action:true,detail:true},db.command,'stock-observed-')
+  const byBottle = new Map()
+  for (const record of observed) {
+    const no = noOf(record.detail.bottle_no)
+    if (!byBottle.has(no) || byBottle.get(no).detail.observed_at < record.detail.observed_at) byBottle.set(no, record)
+  }
   for (const no of new Set(numbers.map(noOf))) {
     const events = moves.filter(e => noOf(e.bottle_no) === no && ['out','fill','back'].includes(e.type))
     const date = events.map(e => e.date).sort().pop() || ''
     const latest = events.filter(e => e.date === date)
-    const manual = await db.collection('crm_operation_logs').where({action:OBSERVATION, 'detail.bottle_no':no})
-      .orderBy('detail.observed_at','desc').limit(1).get()
-    if (!Array.isArray(manual.data)) throw Error('钢瓶盘点记录读取失败')
-    const obs = manual.data.filter(row => row.detail && row.detail.date >= date)
+    const manual = byBottle.get(no)
+    const obs = manual && manual.detail.date >= date ? [manual] : []
     if (!obs.length && new Set(latest.map(e => e.type + '/' + (e.customer_id || ''))).size < 2) continue
     const sales = new Map(), fills = new Map()
     let incomplete = false

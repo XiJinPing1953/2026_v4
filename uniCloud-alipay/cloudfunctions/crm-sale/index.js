@@ -4412,24 +4412,36 @@ async function quickReceiveV1(user, data, requestId, token) {
 	}
 }
 
+function ticketStockKey(sale) {
+  const lines = field => (sale[field] || []).map(item => [stock.noOf(item.bottle_no), item.bottle_id || '',
+    item.weight_sampled_at || item.scan_location?.captured_at || 0, item.filling_record_id || ''])
+  const physical = [lines('out_items'), lines('back_items'), lines('agent_sale_items')]
+  const evidence = [sale._id, sale.date, stock.siteOf(sale), sale.created_at, physical,
+    physical.some(rows => rows.length) ? [] : lines('deposit_rows')]
+  return 'stock-ticket-' + require('crypto').createHash('sha256').update(JSON.stringify(evidence)).digest('hex').slice(0,40)
+}
+
 // A newly issued ticket keeps its first verified as-of-sale stock even if earlier business is later corrected.
 async function getPdaSaleWithStock(user, data) {
   const result = await pdaSaleRecords.get(user, data)
   if (result.code !== 0 || result.data?.stock_receipt_version !== 1 || result.data.biz_mode !== 'bottle') return result
-  const sale = result.data, key = 'stock-ticket-' + sale._id
+  const sale = result.data, key = ticketStockKey(sale)
   const first = res => Array.isArray(res.data) ? res.data[0] : res.data
   const receipt = async database => first(await database.collection('crm_operation_logs').doc(key).get())
   let saved = await receipt(db)
   if (!saved) {
     const version = await stock.revision(db)
     const resolved = (await stock.snapshotsFor(db, readComplete, [sale])).get(sale._id)
+    if (await stock.revision(db) !== version) throw Error('存瓶原单已变动，请重新查询小票')
+    const readAt = Date.now()
     const tx = await db.startTransaction()
     try {
+      const source = first(await tx.collection('crm_sale_records').doc(sale._id).get())
+      if (!source || ticketStockKey(source) !== key) throw Error('销售原单已变化，请刷新')
       saved = await receipt(tx)
       if (!saved) {
-        if (await stock.revision(tx,dbCmd) !== version) throw Error('存瓶原单已变动，请重新查询小票')
         saved = { _id:key, action:'customer_bottle_stock_ticket', created_at:Date.now(),
-          detail:{sale_id:sale._id, date:sale.date, site:stock.siteOf(sale), bottles:resolved.bottles, pending:resolved.pending} }
+          detail:{sale_id:sale._id, basis_read_at:readAt, date:sale.date, site:stock.siteOf(sale), bottles:resolved.bottles, pending:resolved.pending} }
         await tx.collection('crm_operation_logs').add(saved)
       }
       await tx.commit()
