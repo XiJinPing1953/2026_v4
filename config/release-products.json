@@ -6,42 +6,21 @@
   },
   "products": {
     "web": {
-      "version": "2026.12.03-vehicle-inspection.1",
+      "version": "2026.12.03-customer-bottle-stock.1",
       "output": "dist/build/web",
-      "acceptance": "检车日期独立维护，车辆账号到期前十天至逾期每天首次进入提醒。",
+      "acceptance": "按送达地点、业务日期和本单时点核对存瓶，展示待核瓶号。",
       "deploymentScope": {
-        "baseCommit": "418fc166d64b4c96044071bc041b09331dbf9c49",
+        "baseCommit": "cbaeab55a4c226a4931e7bb00e0c29e706a44763",
         "sourceFiles": [
-          "src/components/domain/vehicle/VehicleEditView.vue",
-          "src/components/domain/vehicle/VehicleListView.vue",
-          "uniCloud-alipay/cloudfunctions/crm-vehicle/cargo.js",
-          "uniCloud-alipay/cloudfunctions/crm-vehicle/index.js",
-          "uniCloud-alipay/cloudfunctions/crm-vehicle/inspection.js",
-          "uniCloud-alipay/cloudfunctions/crm-vehicle/pageAclLocal.js",
-          "uniCloud-alipay/cloudfunctions/crm-vehicle/pageAclRegistry.js",
-          "uniCloud-alipay/cloudfunctions/crm-vehicle/pageAclRegistryLocal.js",
-          "uniCloud-alipay/cloudfunctions/crm-vehicle/vehicleCargoPilotLocal.js",
-          "uniCloud-alipay/database/crm_vehicles.schema.json",
-          "uniCloud-alipay/database/schema/crm_vehicles.schema.json"
+          "src/components/domain/customer/CustomerListView.vue",
+          "src/components/domain/customer/statement/CustomerStatementModule.vue",
+          "src/components/domain/sale/SaleDetailView.vue",
+          "src/components/domain/sale/SaleEditView.vue",
+          "src/components/domain/sale/SaleListView.vue",
+          "src/services/sale.js"
         ],
-        "functions": [
-          "crm-vehicle"
-        ],
-        "databaseFiles": [
-          "crm_vehicles.schema.json"
-        ],
-        "aclCanonicalRevisions": {
-          "crm-vehicle": {
-            "helper": {
-              "commit": "e162288e34345b0bf223a46d5c898c303feb16dd",
-              "sha256": "2b7c980403ffb09218bd751f43999e12e82d8e263e060bfa47c4266a70ce0edb"
-            },
-            "registry": {
-              "commit": "e162288e34345b0bf223a46d5c898c303feb16dd",
-              "sha256": "c5414274da0b0eab175341df8e9ecfa3c219e61860df64613aff1599dd7dd641"
-            }
-          }
-        }
+        "functions": [],
+        "databaseFiles": []
       },
       "integrityScope": "deployment"
     },
