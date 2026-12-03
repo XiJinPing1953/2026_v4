@@ -172,16 +172,17 @@
       "integrityScope": "deployment"
     },
     "pda": {
-      "version": "1.0.98",
+      "version": "1.0.99",
       "output": "release/pda",
-      "acceptance": "检车日期独立维护，车辆账号到期前十天至逾期每天首次进入提醒。",
+      "acceptance": "正式手机装卸车可手输完整瓶号，扫码自动加入；完成装车打印本批装车单和装后全车清单，按原批次补打。保留每日本车检车提醒。",
       "deploymentScope": {
-        "baseCommit": "3982060d55de66323bad901c1eb401e8e120d79e",
+        "baseCommit": "c064725ee3bbb9bdf1e26032cdc6cebd6dd15054",
         "sourceFiles": [
-          "src/App.vue",
+          "src/components/domain/pda/PdaVehicleCargoView.vue",
+          "src/composables/pda/usePdaSalePrinter.js",
+          "src/composables/pda/useVehicleCargo.js",
           "src/manifest.json",
-          "src/pages/login/login.vue",
-          "src/services/pda/inspectionReminder.js"
+          "src/services/pda/vehicleCargoPrint.js"
         ],
         "functions": [],
         "databaseFiles": []
