@@ -11,6 +11,10 @@ import {
 } from '@/services/pda/entry'
 import { restoreScannerProfile } from '@/services/pda/capture'
 
+// #ifdef APP-PLUS
+import { checkVehicleInspection, setInspectionForeground } from '@/services/pda/inspectionReminder'
+// #endif
+
 let authBootstrapPromise = null
 
 export default {
@@ -20,11 +24,20 @@ export default {
     await this.bootstrapAuth()
   },
   async onShow() {
+    // #ifdef APP-PLUS
+    setInspectionForeground(true)
+    // #endif
     console.log('App Show')
     await ensureLatestH5Bundle()
     await this.bootstrapAuth()
+    // #ifdef APP-PLUS
+    void checkVehicleInspection()
+    // #endif
   },
   onHide() {
+    // #ifdef APP-PLUS
+    setInspectionForeground(false)
+    // #endif
     console.log('App Hide')
     restoreScannerProfile({ reason: 'app-hide' })
   },
