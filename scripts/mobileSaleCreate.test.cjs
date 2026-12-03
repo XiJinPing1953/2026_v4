@@ -1021,22 +1021,25 @@ function pilotOpeningLoadFixture() {
   return {h,load,sale,finalId}
 }
 
-test('opening delivery keeps both weighed lines after rejection, back-enters prior load once, then saves one original sale', async()=>{
-  const {h,load,sale}=pilotOpeningLoadFixture()
+test('weighed sale can leave without a load scan and still records its customer return once', async()=>{
+  const {h,sale}=pilotOpeningLoadFixture()
   const submit=()=>h.invoke('createMobileV1',sale)
-  const denied=await submit()
-  assert.equal(denied.data.source_saved,false,JSON.stringify(denied))
-  assert.match(denied.msg,/尚未在本站装入本车/)
-  assert.equal(h.tables.crm_sale_records.length,96)
-  const loaded=await load()
-  assert.equal(loaded.code,0,JSON.stringify(loaded))
-  assert.deepEqual((await load()).data,loaded.data)
   const result=await submit()
   assert.equal(result.code,0,JSON.stringify(result))
   assert.equal((await submit()).data.sale_id,result.data.sale_id)
   assert.equal(h.tables.crm_sale_records.length,97)
-  assert.deepEqual(h.tables.crm_vehicle_cargo_batches.map(row=>row.direction),['load','sale_out','sale_back'])
+  assert.deepEqual(h.tables.crm_vehicle_cargo_batches.map(row=>row.direction),['sale_back'])
   assert.deepEqual(h.tables.crm_vehicle_cargo_heads[0].bottles.map(row=>[row.no,row.kind]),[['B8','empty']])
+})
+
+test('a stale truck claim does not prevent a genuine billing-site return or move the existing truck entry', async()=>{
+  const h=billingPickupFixture()
+  h.tables.crm_vehicle_cargo_bottles=[{_id:'test-A1',no:'A1',vehicleId:'other',pilotRevision:1,kind:'empty'}]
+  const result=await h.invoke('createMobileV1',h.input('claim-independent-001',['A1']))
+  assert.equal(result.code,0,JSON.stringify(result))
+  assert.deepEqual(await h.stock('A'),['A2'])
+  assert.equal(h.tables.crm_vehicle_cargo_bottles[0].vehicleId,'other')
+  assert.equal(h.tables.crm_vehicle_cargo_batches?.length || 0,0)
 })
 
 test('opening load refuses a later indexed sale on the final short page and refuses missing source evidence',async()=>{

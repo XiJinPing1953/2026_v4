@@ -116,8 +116,6 @@ async function guardFilling(tx, command, row) {
   const values = /^\d+$/.test(number) ? [number, Number(number)] : [number]
   const archives = (await tx.collection('crm_bottles').where({ bottle_no: command.in(values) }).limit(2).get()).data
   for (const archive of archives) {
-    const claim = await one(tx, CLAIMS, archive._id)
-    if (claim?.pilotRevision) refuse(number + ' 在试点车上，请先完成站内卸车')
     // Station loading and formal sales use the same bottle document for transaction conflicts.
     await tx.collection('crm_bottles').doc(archive._id).update({ updated_at: Math.max(Date.now(), Number(archive.updated_at || 0) + 1) })
   }
@@ -148,17 +146,7 @@ async function applySale(tx, command, before, after, saleId, onForeignReturn) {
       customer(before) !== customer(after) || (before.pilot_return_origins?.length && before.customer_id !== after.customer_id) || before.biz_mode !== after.biz_mode || before.date !== after.date)) refuse('试点销售单不能变更车辆、客户、业务类型或日期')
   if (after.biz_mode !== 'bottle' || !(after.out_items?.length || after.back_items?.length || source)) return
   const pilot = await scope(tx)
-  if (!source && !matches(after, pilot)) {
-    if (pilot.vehicleId) {
-      const prior = new Set(['out_items', 'back_items'].flatMap(field => (before?.[field] || []).map(row => field + identity(row))))
-      const newNos = ['out_items', 'back_items'].flatMap(field => (after[field] || []).filter(row => !prior.has(field + identity(row))).map(row => no(row.bottle_no)))
-      for (let i = 0; i < newNos.length; i += 40) {
-        const conflict = (await tx.collection(CLAIMS).where({ vehicleId: pilot.vehicleId, no: command.in(newNos.slice(i, i + 40)) }).limit(1).get()).data[0]
-        if (conflict) refuse(conflict.no + ' 仍在试点车上，请核对销售车辆')
-      }
-    }
-    return
-  }
+  if (!source && !matches(after, pilot)) return
   if (before && !source) {
     // Previously saved sales are outside the trial. Never manufacture a movement from a historical edit.
     const changed = ['out_items', 'back_items'].some(field =>
@@ -195,7 +183,7 @@ async function applySale(tx, command, before, after, saleId, onForeignReturn) {
       const claim = await one(tx, CLAIMS, bottle._id)
       if (direction === 'sale_out') {
         const row = aboard.get(bottle._id)
-        if (row?.kind !== 'full' || claim?.vehicleId !== vehicle._id || claim.pilotRevision !== pilot.revision) refuse(number + ' 尚未在本站装入本车')
+        if (row?.kind !== 'full' || claim?.vehicleId !== vehicle._id || claim.pilotRevision !== pilot.revision) continue
         if ((await tx.collection(CLAIMS).doc(bottle._id).remove()).deleted !== 1) refuse('钢瓶归属已变化')
         aboard.delete(bottle._id)
         bottles.push(row)
@@ -204,7 +192,6 @@ async function applySale(tx, command, before, after, saleId, onForeignReturn) {
         if (!owner || !customer(after) || (owner !== customer(after) && !await onForeignReturn?.(owner, bottle))) {
           refuse(number + ' 不在本单送达客户名下')
         }
-        if (claim || aboard.has(bottle._id)) refuse(number + ' 已在车上，请核对归属')
         const latest = await recentSaleForBottle(tx, command, number, pilot.changedAt, saleId)
         if (latest && (latest.back || latest.customerId !== owner)) refuse(number + ' 最新正式销售单与本次客户回瓶不符')
         const lastUnload = await one(tx, CONTROL, 'unload-' + bottle._id)
@@ -214,20 +201,25 @@ async function applySale(tx, command, before, after, saleId, onForeignReturn) {
             .orderBy('event_at', 'desc').orderBy('created_at', 'desc').limit(1).get()).data[0]
           if (!latestOut || latestOut.created_at <= lastUnload.at) refuse(number + ' 上轮已卸车，尚无新的客户出瓶记录')
         }
+        // Sales are authoritative. Leave an unmatched truck entry for the station to reconcile.
+        if (claim || aboard.has(bottle._id)) continue
         const row = { id: bottle._id, no: number, kind: 'empty', saleId }
         await tx.collection(CLAIMS).add({ _id: row.id, no: number, vehicleId: vehicle._id, pilotRevision: pilot.revision, kind: 'empty' })
         aboard.set(row.id, row)
         bottles.push(row)
       }
     }
+    if (!bottles.length) continue
     revision++
     await tx.collection(BATCHES).add({ _id: hash(['sale-cargo', saleId, direction, revision]), saleId, vehicleId: vehicle._id,
       direction, revision, at: Date.now(), plate: pilot.plate, operator: after.updated_by_name || after.created_by_name || after.created_by,
       actorId: after.updated_by || after.created_by, fingerprint: hash(bottles), bottles })
   }
-  const snapshot = { revision, pilotHistory: true, bottles: [...aboard.values()] }
-  if (head) await tx.collection(HEADS).doc(vehicle._id).update(snapshot)
-  else await tx.collection(HEADS).add({ _id: vehicle._id, ...snapshot })
+  if (revision !== (head?.revision || 0)) {
+    const snapshot = { revision, pilotHistory: true, bottles: [...aboard.values()] }
+    if (head) await tx.collection(HEADS).doc(vehicle._id).update(snapshot)
+    else await tx.collection(HEADS).add({ _id: vehicle._id, ...snapshot })
+  }
   if (!source) await tx.collection(CONTROL).add({ _id: 'sale-' + saleId, revision: pilot.revision, vehicleId: vehicle._id })
 }
 

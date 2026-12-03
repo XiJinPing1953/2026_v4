@@ -151,3 +151,13 @@ test('all bottles and immutable history pages remain available past a page and a
   h.table(batches).splice(h.table(batches).findIndex(r => r.revision === 12), 1)
   assert.equal((await h.run('office', 'cargoBoard', { vehicleId: 'A' })).code, 503)
 })
+
+test('filling a returned bottle still listed on the pilot truck does not unload it', async () => {
+  const h = fixture()
+  h.table('crm_vehicle_cargo_pilot').push({ _id:'active', vehicleId:'A', revision:1 })
+  h.table(claims).push({ _id:'b10', no:'10', vehicleId:'A', kind:'empty', pilotRevision:1 })
+  const pilot = require('../uniCloud-alipay/cloudfunctions/crm-filling/vehicleCargoPilotLocal')
+  await pilot.guardFilling(h.db, h.db.command, { bottle_no:'10' })
+  assert.equal(h.table(claims)[0].vehicleId, 'A')
+  assert.equal(h.table(batches).length, 0)
+})
