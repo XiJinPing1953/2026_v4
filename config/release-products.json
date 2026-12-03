@@ -6,32 +6,39 @@
   },
   "products": {
     "web": {
-      "version": "2026.12.03-customer-region.1",
+      "version": "2026.12.03-vehicle-inspection.1",
       "output": "dist/build/web",
-      "acceptance": "客户档案、客户对账按客户区域筛选；核对列表、统计、未分区及客户区域归属。",
+      "acceptance": "检车日期独立维护，车辆账号到期前十天至逾期每天首次进入提醒。",
       "deploymentScope": {
-        "baseCommit": "7264a4d619d0ed5559c1347c31a8287441dd7dbb",
+        "baseCommit": "418fc166d64b4c96044071bc041b09331dbf9c49",
         "sourceFiles": [
-          "src/components/domain/customer/CustomerEditView.vue",
-          "src/components/domain/customer/CustomerListView.vue",
-          "src/components/domain/customer/exportCustomerListWorkbook.js",
-          "src/services/customer.js",
-          "uniCloud-alipay/cloudfunctions/crm-customer/index.js",
-          "uniCloud-alipay/cloudfunctions/crm-customer/regions.json",
-          "uniCloud-alipay/database/crm_customers.schema.json",
-          "uniCloud-alipay/database/schema/crm_customers.schema.json"
+          "src/components/domain/vehicle/VehicleEditView.vue",
+          "src/components/domain/vehicle/VehicleListView.vue",
+          "uniCloud-alipay/cloudfunctions/crm-vehicle/cargo.js",
+          "uniCloud-alipay/cloudfunctions/crm-vehicle/index.js",
+          "uniCloud-alipay/cloudfunctions/crm-vehicle/inspection.js",
+          "uniCloud-alipay/cloudfunctions/crm-vehicle/pageAclLocal.js",
+          "uniCloud-alipay/cloudfunctions/crm-vehicle/pageAclRegistry.js",
+          "uniCloud-alipay/cloudfunctions/crm-vehicle/pageAclRegistryLocal.js",
+          "uniCloud-alipay/cloudfunctions/crm-vehicle/vehicleCargoPilotLocal.js",
+          "uniCloud-alipay/database/crm_vehicles.schema.json",
+          "uniCloud-alipay/database/schema/crm_vehicles.schema.json"
         ],
         "functions": [
-          "crm-customer"
+          "crm-vehicle"
         ],
         "databaseFiles": [
-          "crm_customers.schema.json"
+          "crm_vehicles.schema.json"
         ],
         "aclCanonicalRevisions": {
-          "crm-customer": {
+          "crm-vehicle": {
+            "helper": {
+              "commit": "e162288e34345b0bf223a46d5c898c303feb16dd",
+              "sha256": "2b7c980403ffb09218bd751f43999e12e82d8e263e060bfa47c4266a70ce0edb"
+            },
             "registry": {
-              "commit": "1d3c9b4335c0afc1df787bff7dd9e74cb3672ad8",
-              "sha256": "2feb03820918c5f08340a690efaed39388c5927007639ca4cbb2a34628b84756"
+              "commit": "e162288e34345b0bf223a46d5c898c303feb16dd",
+              "sha256": "c5414274da0b0eab175341df8e9ecfa3c219e61860df64613aff1599dd7dd641"
             }
           }
         }
@@ -39,33 +46,40 @@
       "integrityScope": "deployment"
     },
     "cloud": {
-      "version": "2026.12.03-customer-region.1",
+      "version": "2026.12.03-vehicle-inspection.1",
       "output": "release/cloud",
-      "acceptance": "客户档案、客户对账按客户区域筛选；核对列表、统计、未分区及客户区域归属。",
+      "acceptance": "检车日期独立维护，车辆账号到期前十天至逾期每天首次进入提醒。",
       "integrityScope": "deployment",
       "deploymentScope": {
-        "baseCommit": "7264a4d619d0ed5559c1347c31a8287441dd7dbb",
+        "baseCommit": "418fc166d64b4c96044071bc041b09331dbf9c49",
         "sourceFiles": [
-          "src/components/domain/customer/CustomerEditView.vue",
-          "src/components/domain/customer/CustomerListView.vue",
-          "src/components/domain/customer/exportCustomerListWorkbook.js",
-          "src/services/customer.js",
-          "uniCloud-alipay/cloudfunctions/crm-customer/index.js",
-          "uniCloud-alipay/cloudfunctions/crm-customer/regions.json",
-          "uniCloud-alipay/database/crm_customers.schema.json",
-          "uniCloud-alipay/database/schema/crm_customers.schema.json"
+          "src/components/domain/vehicle/VehicleEditView.vue",
+          "src/components/domain/vehicle/VehicleListView.vue",
+          "uniCloud-alipay/cloudfunctions/crm-vehicle/cargo.js",
+          "uniCloud-alipay/cloudfunctions/crm-vehicle/index.js",
+          "uniCloud-alipay/cloudfunctions/crm-vehicle/inspection.js",
+          "uniCloud-alipay/cloudfunctions/crm-vehicle/pageAclLocal.js",
+          "uniCloud-alipay/cloudfunctions/crm-vehicle/pageAclRegistry.js",
+          "uniCloud-alipay/cloudfunctions/crm-vehicle/pageAclRegistryLocal.js",
+          "uniCloud-alipay/cloudfunctions/crm-vehicle/vehicleCargoPilotLocal.js",
+          "uniCloud-alipay/database/crm_vehicles.schema.json",
+          "uniCloud-alipay/database/schema/crm_vehicles.schema.json"
         ],
         "functions": [
-          "crm-customer"
+          "crm-vehicle"
         ],
         "databaseFiles": [
-          "crm_customers.schema.json"
+          "crm_vehicles.schema.json"
         ],
         "aclCanonicalRevisions": {
-          "crm-customer": {
+          "crm-vehicle": {
+            "helper": {
+              "commit": "e162288e34345b0bf223a46d5c898c303feb16dd",
+              "sha256": "2b7c980403ffb09218bd751f43999e12e82d8e263e060bfa47c4266a70ce0edb"
+            },
             "registry": {
-              "commit": "1d3c9b4335c0afc1df787bff7dd9e74cb3672ad8",
-              "sha256": "2feb03820918c5f08340a690efaed39388c5927007639ca4cbb2a34628b84756"
+              "commit": "e162288e34345b0bf223a46d5c898c303feb16dd",
+              "sha256": "c5414274da0b0eab175341df8e9ecfa3c219e61860df64613aff1599dd7dd641"
             }
           }
         }
