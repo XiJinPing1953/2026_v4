@@ -3,7 +3,7 @@ import { getToken, getUser, onAuthIdentityChange } from '@/services/auth'
 import { vehicleCargo } from '@/services/api/vehicleCargo'
 import { useVehicleCargoBoard } from '@/composables/useVehicleCargoBoard'
 import { enterBarcodeSession, leaveBarcodeSession } from '@/services/pda/capture'
-import { resolvePdaBottleByQrCode } from '@/services/pda/bottle'
+import { findPdaBottleByNo, resolvePdaBottleByQrCode } from '@/services/pda/bottle'
 import { cargoPrintPages, writeCargoPage } from '@/services/pda/vehicleCargoPrint'
 import { usePdaReceiptPrinter } from './usePdaSalePrinter'
 
@@ -14,19 +14,20 @@ export function useVehicleCargo(direction) {
   const key = 'crm_vehicle_cargo_v1:' + JSON.stringify([owner, vehicleId, direction])
   const scannerPage = 'vehicle-cargo-' + direction
   const draft = ref({ bottles: [], pending: null }), message = ref(''), scannerMessage = ref('')
+  const manualNo = ref('')
   const busy = ref(false), resolving = ref(0), storageOk = ref(false)
   let rawDraft = '', active = false, epoch = 0, queue = Promise.resolve()
   const current = () => active && !!vehicleId && owner === getUser()?._id && token === getToken() &&
     vehicleId === getUser()?.mobile_sale_defaults?.vehicle_id
   const { board, reading, readError, read, invalidate } = useVehicleCargoBoard(vehicleId, current)
   const printer = usePdaReceiptPrinter(current, {
-    storagePrefix: 'pda_cargo_print_v1', copies: ['装车单'],
+    storagePrefix: 'pda_cargo_print_v1', copies: ['装车单', '车上清单'],
     read: async (id, valid) => {
-      const result = await vehicleCargo('cargoReceipt', { id, vehicleId }, valid)
+      const result = await vehicleCargo('cargoReceipt', { id, vehicleId, includeInventory: true }, valid)
       if (result.code === 0 && (result.data?.id !== id || result.data.vehicleId !== vehicleId)) throw Error('装车单与原回执不符')
       return result
     },
-    pages: cargoPrintPages, write: writeCargoPage, sent: n => '装车单已发送，共 ' + n + ' 页，请查看出纸'
+    pages: cargoPrintPages, write: writeCargoPage, sent: n => '装车单、车上清单两联已发送，共 ' + n + ' 页，请查看出纸'
   })
   const locked = computed(() => !storageOk.value || busy.value || !!draft.value.pending || printer.busy.value)
   function persist(next) {
@@ -50,10 +51,10 @@ export function useVehicleCargo(direction) {
     try { persist({ bottles: draft.value.bottles.filter(row => row.id !== id), pending: null }) }
     catch (error) { message.value = error.message }
   }
-  function scan({ rawText }) {
+  function enqueueBottle(value, manual = false) {
     if (!current()) return
     if (locked.value || !board.value) {
-      message.value = draft.value.pending ? '本批正在核对，请稍后再扫' : '请等本车清单就绪后再扫'
+      message.value = draft.value.pending ? '本批正在核对，请稍后再录' : '请等本车清单就绪后再录'
       return
     }
     const ticket = epoch
@@ -61,23 +62,27 @@ export function useVehicleCargo(direction) {
     resolving.value++
     queue = queue.then(async () => {
       if (!valid()) return
-      const found = await resolvePdaBottleByQrCode(rawText)
+      const found = manual ? await findPdaBottleByNo(value, { fresh: true }) : await resolvePdaBottleByQrCode(value)
       if (!valid()) return
       const bottle = found?.data
       if (found.code !== 0 || !bottle?._id || !bottle.bottle_no) throw Error(found.msg || '未识别钢瓶')
       if (direction === 'load' && bottle.is_active === false) throw Error('该钢瓶已停用')
       const row = { id: bottle._id, no: bottle.bottle_no }
       if (draft.value.bottles.some(b => b.id === row.id)) {
-        message.value = row.no + ' 已扫过，本批只计一次'
-        return
+        message.value = row.no + ' 已在本批，只计一次'
+      } else {
+        const onVehicle = board.value.bottles.some(b => b.id === row.id)
+        if (onVehicle === (direction === 'load')) throw Error(row.no + (onVehicle ? ' 已在本车' : ' 不在本车'))
+        persist({ bottles: [...draft.value.bottles, row], pending: null })
+        message.value = '已加入 ' + row.no
       }
-      const onVehicle = board.value.bottles.some(b => b.id === row.id)
-      if (onVehicle === (direction === 'load')) throw Error(row.no + (onVehicle ? ' 已在本车' : ' 不在本车'))
-      persist({ bottles: [...draft.value.bottles, row], pending: null })
-      message.value = '已扫 ' + row.no
-    }).catch(error => { if (valid()) message.value = error.message || '识别失败，请重扫' })
+      if (manual && manualNo.value === value) manualNo.value = ''
+    }).catch(error => { if (valid()) message.value = error.message || '识别失败，请重新录入' })
       .finally(() => { if (valid()) resolving.value-- })
     return queue
+  }
+  function addManual() {
+    if (manualNo.value.trim()) return enqueueBottle(manualNo.value, true)
   }
   async function transmit(lookup = false) {
     if (!current() || busy.value || resolving.value || printer.busy.value || !storageOk.value) return
@@ -87,7 +92,7 @@ export function useVehicleCargo(direction) {
     try {
       let pending = draft.value.pending
       if (!pending) {
-        if (lookup || !board.value || readError.value || reading.value || !draft.value.bottles.length) return
+        if (lookup || manualNo.value.trim() || !board.value || readError.value || reading.value || !draft.value.bottles.length) return
         pending = { direction, vehicleId, bottles: draft.value.bottles, revision: board.value.revision,
           operationId: 'cargo_' + Date.now().toString(36) + '_' + Math.random().toString(36).slice(2) + Math.random().toString(36).slice(2) }
         persist({ bottles: pending.bottles, pending })
@@ -131,7 +136,7 @@ export function useVehicleCargo(direction) {
     if (!valid()) return
     try {
       const result = await enterBarcodeSession({ page: scannerPage, activeTarget: { page: scannerPage, target: 'cargo.bottle', label: title },
-        onResult: scan })
+        onResult: ({ rawText }) => enqueueBottle(rawText) })
       if (valid()) scannerMessage.value = result.code === 0 ? '可使用扫描键连续扫码' : result.msg || '扫描头启动失败'
     } catch (error) { if (valid()) scannerMessage.value = error.message || '扫描头启动失败' }
   }
@@ -149,6 +154,7 @@ export function useVehicleCargo(direction) {
     if (active && !current()) {
       void deactivate()
       board.value = null
+      manualNo.value = ''
       draft.value = { bottles: [], pending: null }
       storageOk.value = false
       message.value = '账号或车辆绑定已变化，请返回工作台重新进入'
@@ -157,5 +163,5 @@ export function useVehicleCargo(direction) {
   onBeforeUnmount(unwatch)
   onBeforeUnmount(deactivate)
   return { plate, title, draft, board, reading, readError, read, message, scannerMessage, busy, resolving, locked,
-    printer, activate, deactivate, remove, submit: () => transmit(false) }
+    printer, activate, deactivate, remove, manualNo, addManual, submit: () => transmit(false) }
 }

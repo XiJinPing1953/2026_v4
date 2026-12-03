@@ -97,8 +97,9 @@ export function usePdaReceiptPrinter(active, document) {
    const result = await document.read(id, current)
    if (!current()) return
    if (result.code !== 0) throw Error(result.msg)
-   const pages = document.pages(result.data)
-   for (const copy of document.copies) {
+   // Validate every slip before sending the first one.
+   const jobs = document.copies.map(copy => ({ copy, pages: document.pages(result.data, copy) }))
+   for (const { copy, pages } of jobs) {
     for (const page of pages) {
      if (!current()) return
      if (!session?.connected) throw Error('打印已停止，请核对出纸后补打')
