@@ -39,7 +39,12 @@
 							<AppInput v-model="form.qr_code" label="二维码号" placeholder="车辆二维码" size="sm" />
 						</view>
 						<view class="form-item span-2">
-							<AppInput v-model="form.remark" label="备注说明" placeholder="可选填车辆品牌、型号等信息" size="sm" />
+							<picker class="picker-full" mode="date" :value="form.inspection_due_date" @change="form.inspection_due_date = $event.detail.value">
+                                <AppInput label="检车日期" :model-value="form.inspection_due_date" placeholder="选择下次检车日期" readonly size="sm" />
+                            </picker>
+                        </view>
+                        <view class="form-item span-2">
+                            <AppInput v-model="form.remark" label="备注说明" placeholder="可选填车辆品牌、型号等信息" size="sm" />
 						</view>
 					</view>
 				</AppSection>
@@ -75,6 +80,7 @@ const props = defineProps({
 
 const recordId = toRef(props, 'recordId')
 const submitting = ref(false)
+const originalInspectionDate = ref('')
 
 const activeOptions = [
 	{ label: '启用中', value: true },
@@ -84,6 +90,7 @@ const activeOptions = [
 const form = reactive({
 	plate_no: '',
 	qr_code: '',
+	inspection_due_date: '',
 	remark: '',
 	is_active: true
 })
@@ -125,6 +132,8 @@ async function loadRecord(id) {
 	const doc = res.data
 	form.plate_no = doc.plate_no || ''
 	form.qr_code = doc.qr_code || ''
+	originalInspectionDate.value = doc.inspection_due_date || ''
+	form.inspection_due_date = originalInspectionDate.value
 	form.remark = doc.remark || ''
 	form.is_active = Boolean(doc.is_active)
 }
@@ -150,6 +159,10 @@ async function onSubmit() {
 		const payload = {
 			plate_no: String(form.plate_no || '').trim(),
 			qr_code: normalizeQrCode(form.qr_code),
+			...(form.inspection_due_date !== originalInspectionDate.value ? {
+				inspection_due_date: form.inspection_due_date,
+				expected_inspection_date: originalInspectionDate.value
+			} : {}),
 			remark: String(form.remark || '').trim(),
 			is_active: form.is_active
 		}
