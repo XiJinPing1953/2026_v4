@@ -18,7 +18,7 @@ function reply(row) {
 
 async function manageDirectorySetting(db, user, action, data) {
   if (user?.role !== 'superadmin' && user?.role_template !== 'superadmin') return { code: 403, msg: '仅超级管理员可操作' }
-  const current = await readSetting(db)
+  const current = await readSetting(db, { verifyRoster: action === 'setDirectorySettingV1' && data?.enabled === true })
   if (action === 'getDirectorySettingV1') return reply(current)
   if (action !== 'setDirectorySettingV1' || typeof data?.enabled !== 'boolean' || !Number.isSafeInteger(data.expected_version)) {
     return { code: 400, msg: '开关参数无效，请刷新' }

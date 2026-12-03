@@ -18,7 +18,7 @@ function validateRoster(ids) {
   return ids
 }
 
-async function readSetting(db) {
+async function readSetting(db, { verifyRoster = true } = {}) {
   const res = await db.collection(COLLECTION).doc(KEY).get()
   if (!Array.isArray(res?.data)) throw new Error('客户可见范围读取失败')
   if (res.data.length === 0) return { enabled: false, version: 0, allowed_ids: [] }
@@ -26,7 +26,7 @@ async function readSetting(db) {
   if (typeof row.enabled !== 'boolean' || !Number.isSafeInteger(row.version) || row.version < 1) {
     throw new Error('客户可见范围配置无效')
   }
-  if (row.enabled) validateRoster(row.allowed_ids)
+  if (row.enabled && verifyRoster) validateRoster(row.allowed_ids)
   return row
 }
 
@@ -57,16 +57,21 @@ async function initialize(db, user, event, service) {
   ctx.read = isReading(event.action) || service === 'crm-home-safety-export'
   if (!setting.enabled) return
   const rawCustomers = db.collection('crm_customers')
-  const list = await rawCustomers.where({ _id: db.command.in(setting.allowed_ids) }).field({ _id: true, name: true, short_name: true }).limit(ROSTER_SIZE).get()
+  const list = await rawCustomers.where({ _id: db.command.in(setting.allowed_ids) }).field({ _id: true, name: true, short_name: true, is_hidden: true }).limit(ROSTER_SIZE).get()
   if (!Array.isArray(list?.data)) throw new Error('客户可见名单读取失败')
   ctx.rawCustomers = rawCustomers
-  ctx.ids = setting.allowed_ids
+  const visible = list.data.filter(row => row.is_hidden !== true)
+  ctx.ids = visible.map(row => row._id)
   ctx.allowed = new Set(ctx.ids)
-  ctx.names = new Set(list.data.flatMap(row => [row.name, row.short_name]).filter(Boolean))
+  ctx.names = new Set(visible.flatMap(row => [row.name, row.short_name]).filter(Boolean))
   ctx.command = db.command
   ctx.version = setting.version
   ctx.action = event.action
   ctx.service = service
+  // Historical rows can have a name only. An alias shared with an excluded
+  // customer cannot establish ownership without an ID.
+  const excludedNames = new Set((await hiddenRows()).flatMap(row => [row.name, row.short_name]))
+  ctx.legacyNames = [...ctx.names].filter(name => !excludedNames.has(name))
   if (hasForeignOwner(event.data, ctx)) throw new DirectoryDenied()
   if (!ctx.read) await checkMutationOwner(db, ctx, event.data || {})
   if (ctx.read && ['crm-bottle-movement', 'crm-log', 'crm-bottle', 'crm-bottle-anomaly'].includes(service)) {
@@ -123,16 +128,20 @@ function withinIds(c, field, ids) {
 
 function condition(name, ctx) {
   const c = ctx.command
-  const owners = field => ({ [field]: c.in(ctx.ids) })
+  const owners = field => withinIds(c, field, ctx.ids)
   if (name === 'crm_customers') return owners('_id')
   if (customerOwned.has(name)) return owners('customer_id')
   if (name === 'crm_home_safety_revisions') return owners('customer_id_snapshot')
-  if (name === 'crm_sale_records') return c.and([owners('customer_id'), emptyOr(c,'delivery_customer_id',ctx.ids),
-    c.or([owners('delivery_customer_id'), emptyOr(c,'delivery_customer_name',[...ctx.names])])])
+  if (name === 'crm_sale_records') {
+    const billed = c.or([owners('customer_id'), c.and([emptyOr(c, 'customer_id', []),
+      withinIds(c, 'customer_name', ctx.legacyNames)])])
+    return c.and([billed, emptyOr(c, 'delivery_customer_id', ctx.ids),
+      c.or([owners('delivery_customer_id'), emptyOr(c, 'delivery_customer_name', ctx.legacyNames)])])
+  }
   if (name === 'crm_bottles' || name === 'crm_bottle_movements') {
     const prefix = name === 'crm_bottles' ? 'current_customer' : 'customer'
     const id = prefix + '_id', label = prefix + '_name'
-    const byCustomer = c.or([owners(id), c.and([emptyOr(c,id,[]), emptyOr(c,label,[...ctx.names])])])
+    const byCustomer = c.or([owners(id), c.and([emptyOr(c,id,[]), emptyOr(c,label,ctx.legacyNames)])])
     if (name === 'crm_bottle_movements' && ctx.saleIds) {
       return c.and([byCustomer, c.or([{source_type: c.neq('sale')}, withinIds(c, 'source_id', ctx.saleIds)])])
     }
@@ -145,7 +154,7 @@ function condition(name, ctx) {
   }
   if (name === 'crm_bottle_anomalies' || name === 'crm_bottle_anomaly_records') {
     return c.and(['customer','last_back.customer','last_out.customer','next_back.customer','next_out.customer',
-      'prev.customer','next.customer','sale.customer','last_truck_sale.customer','next_truck_sale.customer','truck_sale.customer'].map(key => emptyOr(c,'context.' + key,[...ctx.names])))
+      'prev.customer','next.customer','sale.customer','last_truck_sale.customer','next_truck_sale.customer','truck_sale.customer'].map(key => emptyOr(c,'context.' + key,ctx.legacyNames)))
   }
   return null
 }
@@ -170,7 +179,10 @@ function customerScopedDb(raw) {
             const filter = ctx?.read && condition(name, ctx)
             if (!filter || typeof target[method] !== 'function') return typeof target[method] === 'function' ? target[method].bind(target) : target[method]
             const c = ctx.command
-            if (method === 'where') return where => target.where(Object.keys(where || {}).length ? c.and([where,filter]) : filter)
+            if (method === 'where') return where => {
+              const plainEmpty = !where || (where.constructor?.name === 'Object' && !Reflect.ownKeys(where).length)
+              return target.where(plainEmpty ? filter : c.and([where, filter]))
+            }
             if (method === 'doc') return id => {
               const doc = target.doc(id)
               const select = () => target.where(c.and([{_id:id},filter])).limit(1)
@@ -206,7 +218,7 @@ async function hiddenRows() {
   if (!ctx.hidden) {
     ctx.hidden = (async () => {
       const c = ctx.command
-      const where = c.or([{ is_hidden:true }, { _id:c.nin(ctx.ids) }])
+      const where = ctx.ids.length ? c.or([{ is_hidden:true }, { _id:c.nin(ctx.ids) }]) : {}
       const total = (await ctx.rawCustomers.where(where).count()).total
       if (!Number.isSafeInteger(total) || total < 0) throw new Error('无法核对客户范围')
       const rows = []

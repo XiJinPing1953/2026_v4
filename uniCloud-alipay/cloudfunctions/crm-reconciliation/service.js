@@ -398,6 +398,12 @@ function createService({ db, readComplete, invoke, parseSource = decodeSource, n
       const old = await mapping(company); fail(old.version === data.expected_version, '对应关系已变化，请刷新')
       fail(!old.items.some(row => row.crm_customer_id !== customer._id && row.accountant_codes.some(code => codes.includes(code))), '同一科目不能分配给多个客户')
       const batches = await all('batches', { company }); fail(batches.some(batch => codes.every(code => batch.accounting.rows.some(row => row.code === code))), '科目必须来自该账套的已导入统计表')
+      if (scope) {
+        const existingCodes = old.items.find(item => item.crm_customer_id === customer._id)?.accountant_codes || []
+        fail(codes.every(code => existingCodes.includes(code) || batches.some(batch =>
+          batch.accounting.rows.some(row => row.code === code && row.name === customer.name))),
+          '新增对应关系需与当前可见客户正式名称一致', 403)
+      }
       const stored = await persistedMapping(company)
       fail(stored.version === old.version, '对应关系已变化，请刷新')
       const updated = { ...old, version: old.version + 1, updated_at: now(), updated_by: user._id,
@@ -412,6 +418,10 @@ function createService({ db, readComplete, invoke, parseSource = decodeSource, n
     if (action === 'importDetailV1') {
       const batch = await loadBatch(data.batch_id), code = text(data.accountant_code, 80), source = parseSource(data.source, 'detail')
       fail(batch.accounting.rows.some(row => row.code === code), '科目不属于本批统计表', 400)
+      if (scope) {
+        const mapped = visibleMapping(await mapping(batch.company))
+        fail(mapped.items.some(row => row.accountant_codes.includes(code)), '科目不在可见客户范围内', 403)
+      }
       fail(!source.parsed.account_code || source.parsed.account_code === code, '原文件科目编码与所选科目不一致', 400)
       const parsed = { ...source.parsed, account_code: source.parsed.account_code || code }
       core.validateAccountingDetails({ accounting: batch.accounting, details: [parsed], codes: [code], dateFrom: batch.date_from, cutoff: batch.cutoff })

@@ -735,6 +735,7 @@ async function createV1(user, data, requestId) {
 	try {
 		const res = await customers.add(doc)
 		await recordLog(user, 'customer_create_v1', { id: res.id }, requestId)
+		if (directory.scope()) return { code: 0, msg: '创建成功，客户已保存到完整清单' }
 		return { code: 0, msg: '创建成功', data: { _id: res.id } }
 	} catch (err) {
 		if (isDuplicateKeyError(err)) return { code: 409, msg: '客户已存在' }

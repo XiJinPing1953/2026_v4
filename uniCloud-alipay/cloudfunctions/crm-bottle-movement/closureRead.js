@@ -60,8 +60,8 @@ function buildSourceEvents({ fillings = [], sales = [], manual = [], hiddenIds =
 	const names = new Set(hiddenNames.map(text).filter(Boolean))
 	const scope = directory.scope()
 	const hiddenSource = row => (scope && (directory.hasForeignOwner(row, scope) ||
-		(!row.customer_id && row.customer_name && !scope.names.has(row.customer_name)) ||
-		(!row.delivery_customer_id && row.delivery_customer_name && !scope.names.has(row.delivery_customer_name)))) || hidden.has(text(row.customer_id)) || hidden.has(text(row.delivery_customer_id)) ||
+		(!row.customer_id && row.customer_name && !scope.legacyNames.includes(row.customer_name)) ||
+		(!row.delivery_customer_id && row.delivery_customer_name && !scope.legacyNames.includes(row.delivery_customer_name)))) || hidden.has(text(row.customer_id)) || hidden.has(text(row.delivery_customer_id)) ||
 		names.has(text(row.customer_name)) || names.has(text(row.delivery_customer_name))
 	const events = []
 	let restricted = false

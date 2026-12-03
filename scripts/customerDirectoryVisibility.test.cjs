@@ -18,7 +18,7 @@ const ids = localRoster ? JSON.parse(fs.readFileSync(localRoster, 'utf8')).map(r
 const outside = 'ffffffffffffffffffffffff'
 const settings = 'crm_customer_directory_settings'
 const roles = ['superadmin', 'admin', 'user', 'finance', 'pda_operator', 'safety_inspector']
-const perms = Object.fromEntries(['/pages/customer/list','/pages/home-safety-inspection/index','/pages/home-safety-inspection/export','/pages/sale/list',
+const perms = Object.fromEntries(['/pages/customer/list','/pages/home-safety-inspection/index','/pages/home-safety-inspection/export','/pages/sale/list','/pages/sale/detail','/pages/home-safety-inspection/detail',
   '/pages/accounting/reconciliation-center','/pages/bottle/movement','/pages/accounting/voucher-list'].map(p => [p,{view:true}]))
 
 function fixture(extra = {}) {
@@ -121,4 +121,130 @@ test('incomplete roster cannot activate and corrupt settings never return custom
   assert.equal(f.tables[settings],undefined)
   f.tables[settings]=[{_id:'customer_directory',version:1,enabled:true,allowed_ids:[]}]
   await assert.rejects(f.invoke('crm-customer','user','listV1'),/名单/)
+  assert.equal((await f.flip(false,1)).data.enabled,false)
+})
+
+test('sales and inspections resolve ownership on their real detail endpoints', async () => {
+  const f = fixture({ crm_home_safety_inspections:[
+    {_id:'i1',customer_id:ids[0]}, {_id:'i2',customer_id:outside}] })
+  await f.flip(true,0)
+  for (const [service,action,inside,hidden] of [
+    ['crm-sale','getV2','s1','s2'], ['crm-home-safety-inspection','getV1','i1','i2']
+  ]) {
+    const get = (role,id) => f.invoke(service,role,action,{id})
+    assert.equal((await get('admin',hidden)).code,404)
+    assert.equal((await get('admin',inside)).code,0)
+    assert.equal((await get('finance',hidden)).code,0)
+    assert.equal((await get('pda_operator',hidden)).code,0)
+  }
+  assert.equal((await f.invoke('crm-sale','user','getV2',{id:'s3'})).code,404)
+})
+
+test('both sides of a voucher follow its sale and every posting leg', async () => {
+  const f = fixture({crm_vouchers:[{_id:'v1',source:'sale:s1'},{_id:'v2',source:'sale:s2'},{_id:'v3',source:'manual'}],
+    crm_voucher_entries:[{_id:'leg1',voucher_id:'v3',aux:{customer_id:ids[0]}},{_id:'leg2',voucher_id:'v3',aux:{customer_id:outside}}]})
+  await f.flip(true,0)
+  const page = await f.invoke('crm-voucher','admin','listV1',{})
+  assert.equal(page.code,0)
+  assert.equal(page.total,1)
+  assert.equal(page.data[0]._id,'v1')
+  assert.equal((await f.invoke('crm-voucher','finance','listV1',{})).total,3)
+})
+
+test('reconciliation shows only mapped accounts and its actual XLSX contains only their rows', async () => {
+  const company = '测试账套', key = hash(JSON.stringify(company)).slice(0,24), batchId = 'a'.repeat(24), sourceId = 'b'.repeat(24)
+  const accounts = ['001','002'].map((code,i) => ({code, name:'测试科目'+i, opening_milli:1000,debit_milli:2000,credit_milli:500,closing_milli:2500}))
+  const f = fixture({
+    crm_reconciliation_batches:[{_id:batchId,company,accounting:{rows:accounts},customer_inventory:[...ids,outside]}],
+    crm_reconciliation_mappings:[{_id:key,company,items:[{crm_customer_id:ids[0],accountant_codes:['001']},{crm_customer_id:outside,accountant_codes:['002']}]}],
+    crm_reconciliation_sources:[{_id:sourceId,batch_id:batchId,company,kind:'summary',parsed:{rows:accounts},base64:'original',name:'原始报表.xls'}]
+  })
+  await f.flip(true,0)
+  const batch = await f.invoke('crm-reconciliation','admin','getBatchV1',{batch_id:batchId})
+  assert.equal(batch.code,0,batch.msg)
+  assert.deepEqual(Array.from(batch.data.accounts,row=>row.code),['001'])
+  assert.equal(batch.data.customers.length,24)
+  const data = {source_id:sourceId}
+  const scoped = await f.invoke('crm-reconciliation','admin','downloadSourceV1',data)
+  assert.equal(scoped.code,0,scoped.msg)
+  const XLSX = require('../uniCloud-alipay/cloudfunctions/crm-reconciliation/vendor/xlsx')
+  const wb = XLSX.read(scoped.data.base64,{type:'base64'})
+  assert.deepEqual(wb.SheetNames,['可见客户'])
+  const exported = XLSX.utils.sheet_to_json(wb.Sheets[wb.SheetNames[0]],{header:1})
+  assert.deepEqual(exported.slice(1),[['001','测试科目0',1,2,0.5,2.5]])
+  assert.equal((await f.invoke('crm-reconciliation','finance','downloadSourceV1',data)).data.base64,'original')
+})
+
+test('a visibility change in the middle of an unrestricted read invalidates its result', async () => {
+  const f = fixture()
+  let release, started
+  const entered = new Promise(resolve => {started=resolve})
+  const pause = new Promise(resolve => {release=resolve})
+  const result = f.read('admin', async db => {
+    const rows = await db.collection('crm_customers').get()
+    started()
+    await pause
+    return {code:0,data:rows.data}
+  })
+  await entered
+  await f.flip(true,0)
+  release()
+  assert.equal((await result).code,409)
+})
+
+test('the homepage control reads, toggles, reloads after conflicts and indicates saved state', async () => {
+  const { JSDOM } = require('jsdom')
+  const dom = new JSDOM('<main id="test-home"></main>')
+  const domGlobals = ['window','document','SVGElement','Element']
+  const previous = domGlobals.map(key => global[key])
+  domGlobals.forEach(key => {global[key] = key === 'window' ? dom.window : dom.window[key]})
+  let app
+  try {
+    const { parse, compileScript } = require('@vue/compiler-sfc')
+    const { transformSync } = require('esbuild')
+    const Vue = require('vue')
+    const view = path.resolve(__dirname,'../src/components/domain/dashboard/CustomerDirectorySwitch.vue')
+    const source = fs.readFileSync(view,'utf8')
+    const script = compileScript(parse(source).descriptor,{id:'directory-control',inlineTemplate:true,
+      templateOptions:{compilerOptions:{isCustomElement:tag=>tag==='view'||tag==='text'}}})
+    const js = transformSync(script.content,{format:'cjs'}).code
+    let server = {enabled:false, version:0}, rejectNext = false
+    const requests = []
+    const services = {
+      getDirectorySetting: async () => ({code:0,data:{...server}}),
+      setDirectorySetting: async (enabled,version) => {
+        requests.push([enabled,version])
+        if (rejectNext) return {code:409,msg:'刷新后重试'}
+        server = {enabled,version:version+1}
+        return {code:0,data:{...server}}
+      }
+    }
+    const mod = {exports:{}}
+    vm.runInNewContext(js,{module:mod,exports:mod.exports,require:key=>key==='vue' ? Vue : services,uni:{showToast(){}},console})
+    app = Vue.createApp(mod.exports.default,{activation:1})
+    app.mount(document.querySelector('main'))
+    const button = () => document.querySelector('button[role="switch"]')
+    const flush = () => new Promise(resolve => setImmediate(resolve))
+    await flush()
+    assert.equal(button().getAttribute('aria-checked'),'false')
+    button().click()
+    await flush()
+    assert.equal(button().getAttribute('aria-checked'),'true')
+    rejectNext = true
+    button().click()
+    await flush()
+    assert.equal(button().getAttribute('aria-checked'),'true')
+    rejectNext = false
+    button().click()
+    await flush()
+    assert.equal(button().getAttribute('aria-checked'),'false')
+    assert.deepEqual(requests,[[true,0],[false,1],[false,1]])
+    const home = fs.readFileSync(path.join(path.dirname(view),'DashboardHome.vue'),'utf8')
+    assert.match(home,/<CustomerDirectorySwitch v-if="isDirectoryAdmin"/)
+    assert.match(home,/isDirectoryAdmin = computed\(\(\) => normalizedRole\.value === 'superadmin' \|\| currentUser\.value\?\.role === 'superadmin'\)/)
+  } finally {
+    if (app) app.unmount()
+    dom.window.close()
+    domGlobals.forEach((key,i) => {if (previous[i] === undefined) delete global[key]; else global[key] = previous[i]})
+  }
 })
