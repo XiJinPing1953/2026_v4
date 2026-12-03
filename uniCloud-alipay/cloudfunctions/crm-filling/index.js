@@ -14,6 +14,7 @@ const { createStartLossJobs } = require('./startLossJobs')
 
 const crypto = require('crypto')
 const { createFillingOperations, operationKey, VERSION } = require('./fillingOperations')
+const stock = require('./customerBottleStockLocal')
 const db = uniCloud.database()
 const dbCmd = db.command
 const { readComplete } = require('./financialReadLocal')
@@ -1602,7 +1603,7 @@ async function fetchBottleDocsByBottleNos(bottleNos = []) {
 		const res = await bottles
 			.where({ bottle_no: dbCmd.in(chunk) })
 			.field({
-				_id: true,
+				_id: true, updated_at: true,
 				bottle_no: true,
 				status: true,
 				current_customer_id: true,
@@ -1691,6 +1692,7 @@ async function syncBottleCurrentStatusUnlocked(bottleNos = []) {
 		throw error
 	}
 	const stateMap = buildBottleFlowStateMap(movementRows, targetBottleNos)
+	await stock.clarifyStates(db, stateMap, movementRows, targetBottleNos)
 	let updatedTotal = 0
 	let skippedPendingTotal = 0
 	for (let i = 0; i < targetDocs.length; i += 1) {
@@ -1715,12 +1717,13 @@ async function syncBottleCurrentStatusUnlocked(bottleNos = []) {
 		) {
 			continue
 		}
-		await bottles.doc(doc._id).update({
+		const write = await bottles.where({_id:doc._id, updated_at:doc.updated_at === undefined ? dbCmd.exists(false) : doc.updated_at}).update({
 			status: nextStatus,
 			current_customer_id: nextCustomerId,
 			current_customer_name: nextCustomerName,
-			updated_at: Date.now()
+			updated_at: Math.max(Date.now(),Number(doc.updated_at || 0) + 1)
 		})
+		if (write.updated !== 1) throw Error('钢瓶档案已变化，请刷新后核对')
 		updatedTotal += 1
 	}
 	return {

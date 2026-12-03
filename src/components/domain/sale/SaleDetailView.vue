@@ -172,17 +172,18 @@
 						</view>
 					</view>
 
-					<view class="related-block" v-if="depositRows.length">
+					<view class="related-block" v-if="detail?.customer_bottle_stock">
 						<view class="related-head">
-							<text class="related-title">存瓶明细</text>
-							<text class="related-count">{{ depositRows.length }} 行</text>
+							<text class="related-title">截至本单的客户存瓶</text>
+							<text class="related-count">{{ depositRows.length }} 只已确认</text>
 						</view>
 						<view class="detail-table detail-table--simple">
 							<view class="detail-table__head">
 								<text class="col-index">#</text>
 								<text class="col-bottle">瓶号</text>
 							</view>
-							<view v-for="row in depositRows" :key="`deposit-${row.key}`" class="detail-table__row">
+							<text v-if="detail?.customer_bottle_stock?.pending?.length">待核瓶号 {{ detail.customer_bottle_stock.pending.join('、') }}</text>
+              <view v-for="row in depositRows" :key="`deposit-${row.key}`" class="detail-table__row">
 								<text class="col-index">{{ row.index }}</text>
 								<text class="col-bottle">{{ row.bottle_no }}</text>
 							</view>
@@ -379,7 +380,7 @@ const REMARK_TAG_LABELS = {
 
 const outRows = computed(() => normalizeBottleRows(detail.value?.out_items, detail.value))
 const backRows = computed(() => normalizeBottleRows(detail.value?.back_items, detail.value))
-const depositRows = computed(() => normalizeDepositRows(detail.value?.deposit_rows))
+const depositRows = computed(() => normalizeDepositRows((detail.value?.customer_bottle_stock?.bottles || []).map(bottle_no => ({ bottle_no }))))
 const agentRows = computed(() => normalizeAgentRows(detail.value?.agent_sale_items))
 const deliveryVehicleText = computed(() =>
 	normalizeString(detail.value?.car_no) || normalizeString(detail.value?.truck_no) || '-'
@@ -431,7 +432,7 @@ const remarkTagLabels = computed(() =>
 
 const { run: fetchDetail } = useQuery(
 	async (id) => {
-		const res = await getSaleV2({ _id: id })
+		const res = await getSaleV2({ _id: id, includeBottleStock: true })
 		if (res?.code !== 0) {
 			uni.showToast({ title: res?.msg || '加载失败', icon: 'none' })
 			return null

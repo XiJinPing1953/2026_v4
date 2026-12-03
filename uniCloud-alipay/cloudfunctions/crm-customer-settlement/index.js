@@ -40,6 +40,7 @@ const cashierIntake = require('./cashierIntake')
 const cashierIntakeConfig = require('./cashierIntakeConfig.json')
 const depositModel = require('./depositModel')
 const depositTransactionLocal = require('./depositTransactionLocal')
+const stock = require('./customerBottleStockLocal')
 const db = uniCloud.database()
 const dbCmd = db.command
 const {
@@ -9127,18 +9128,14 @@ async function getCustomerStatementV1(user, data, requestId = '') {
 		flowSettlements: flowDocs.length,
 		openingDebts: openingDebtDocs.length
 	})
-	const saleDepositBalanceSnapshotMap = buildSaleDepositBalanceSnapshotMapByDelivery(salesDocs, 20)
+	const saleDepositBalanceSnapshotMap = await stock.snapshotsFor(db, readComplete, salesDocs)
 	let saleRows = salesDocs
 		.map((doc) => {
 			const snapshot = computeSaleSnapshot(doc)
 			const saleId = normalizeId(doc && doc._id)
 			const outBottleNos = collectBottleNosFromRows(doc && doc.out_items)
 			const backBottleNos = collectBottleNosFromRows(doc && doc.back_items)
-			const depositSnapshot = saleDepositBalanceSnapshotMap.get(saleId) || {
-				count: 0,
-				bottles_preview: [],
-				bottles_truncated: false
-			}
+			const depositSnapshot = saleDepositBalanceSnapshotMap.get(saleId)
 			return {
 				_id: saleId,
 				date: normalizeString(doc.date),
@@ -9161,11 +9158,7 @@ async function getCustomerStatementV1(user, data, requestId = '') {
 				back_bottles_preview: backBottleNos.slice(0, 20),
 				back_bottles_truncated: backBottleNos.length > 20,
 				deposit_bottle_count: countBottleNosFromRows(doc && doc.deposit_rows),
-				deposit_balance_count: toNumber(depositSnapshot.count, 0),
-				deposit_balance_bottles_preview: Array.isArray(depositSnapshot.bottles_preview)
-					? depositSnapshot.bottles_preview
-					: [],
-				deposit_balance_bottles_truncated: Boolean(depositSnapshot.bottles_truncated)
+				...stock.balanceFields(depositSnapshot)
 			}
 		})
 		.sort((a, b) => {

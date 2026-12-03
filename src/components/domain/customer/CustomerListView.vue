@@ -267,7 +267,7 @@
 								<view class="customer-heading__deposit">
 									<text class="customer-heading__deposit-count">存瓶 {{ Number(item.deposit_count || 0) }}</text>
 									<text v-if="item.deposit_bottle_nos?.length" class="customer-heading__deposit-nos">{{ item.deposit_bottle_nos.join('、') }}</text>
-									<text v-else class="customer-heading__deposit-empty">暂无存瓶</text>
+									<text v-else class="customer-heading__deposit-empty">暂无已确认存瓶</text>
 									<text v-if="depositLocationText(item)" class="customer-heading__deposit-locations">{{ depositLocationText(item) }}</text>
 								</view>
 							</view>
@@ -575,9 +575,9 @@ function customerUnitPriceText(item) {
 function depositLocationText(item) {
 	const locations = Array.isArray(item?.deposit_locations) ? item.deposit_locations : []
 	const useful = locations
-		.filter((row) => Number(row?.count || 0) > 0)
-		.map((row) => `${row.customer_name || '未命名'} ${Number(row.count || 0)}`)
-	if (useful.length <= 1) return ''
+		.filter((row) => row?.pending?.length || Number(row?.count || 0) > 0)
+		.map((row) => `${row.customer_name || '未命名'} ${Number(row.count || 0)}${row.pending?.length ? ' 已确认，待核 ' + row.pending.join('、') : ''}`)
+	if (useful.length <= 1 && !locations.some(row => row.pending?.length)) return ''
 	return useful.join(' / ')
 }
 

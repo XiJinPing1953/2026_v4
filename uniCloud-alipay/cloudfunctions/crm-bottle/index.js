@@ -8,6 +8,8 @@ try {
 	;({ ensureActionAcl } = require('./pageAclLocal'))
 }
 const { updateSaleRefs } = require('./saleBottleIndexLocal')
+const stock = require('./customerBottleStockLocal')
+const { readComplete: readStockSources } = require('./stockSourceReadLocal')
 const db = uniCloud.database()
 const dbCmd = db.command
 const {
@@ -874,6 +876,16 @@ function buildBottleMovementRowMap(rows = []) {
 		map.get(no).push(row)
 	})
 	return map
+}
+
+function stockExpectedForArchive(history, doc) {
+  const final = stock.lastEvents(history.byNo.get(stock.noOf(doc.bottle_no)) || [], {date:stock.businessDate()})
+  const owners = new Set(final.map(e => e.owner))
+  if (owners.size !== 1) return {skip_reason:'pending_same_day_back_out'}
+  const e = final[0]
+  return {status:e.owner ? 'at_customer' : 'in_station', current_customer_id:e.owner || null,
+    current_customer_name:e.owner ? e.name : '', last_effective_type:e.owner ? 'out' : e.kind,
+    last_effective_event:{date:e.day,source_id:e.id,type:e.kind}}
 }
 
 function buildExpectedBottleState(doc = {}, movementRows = []) {
@@ -2044,6 +2056,7 @@ async function rebuildCurrentStatusV1(user, data, requestId) {
 
 	const movementRows = await fetchBottleMovementRowsByBottleNos(targetRows.map((row) => row && row.bottle_no))
 	const movementMap = buildBottleMovementRowMap(movementRows)
+	const stockHistory = await stock.historyFor(db, readStockSources)
 	const sampleChanges = []
 	const updates = []
 	const summary = {
@@ -2075,7 +2088,7 @@ async function rebuildCurrentStatusV1(user, data, requestId) {
 		}
 		const rows = movementMap.get(bottleNo) || []
 		if (!rows.length) summary.no_movement_total += 1
-		const expected = buildExpectedBottleState(doc, rows)
+		const expected = stockExpectedForArchive(stockHistory, doc)
 		if (expected.skip_reason === 'pending_same_day_back_out') {
 			summary.pending_same_day_total += 1
 			continue
@@ -2300,7 +2313,21 @@ async function updateV1(user, data, requestId, token) {
 
 	patch.updated_at = Date.now()
 
-	await bottles.doc(id).update(patch)
+	const changedOwner = existing.status !== merged.status || (existing.current_customer_id || '') !== (merged.current_customer_id || '')
+  if (changedOwner && (merged.status === 'in_station' || (merged.status === 'at_customer' && merged.current_customer_id))) {
+    const tx = await db.startTransaction()
+    try {
+      const res = await tx.collection('crm_bottles').doc(id).get()
+      const live = Array.isArray(res.data) ? res.data[0] : res.data
+      if (!live || live.updated_at !== existing.updated_at) throw Error('瓶档已变化，请刷新')
+      await tx.collection('crm_bottles').doc(id).update(patch)
+      await tx.collection('crm_operation_logs').add({action:stock.OBSERVATION,request_id:requestId,user_id:user._id,
+        created_at:patch.updated_at,detail:{date:stock.businessDate(),observed_at:patch.updated_at,bottle_id:id,
+          bottle_no:stock.noOf(merged.bottle_no),customer_id:merged.status === 'at_customer' ? merged.current_customer_id : '',
+          customer_name:merged.status === 'at_customer' ? merged.current_customer_name || '' : '',basis:'瓶档人工确认'}})
+      await tx.commit()
+    } catch (error) { await tx.rollback(); throw error }
+  } else await bottles.doc(id).update(patch)
 	await recordLog(user, 'bottle_update_v1', { id }, requestId)
 	const regWarning = await enqueueRegBridge(
 		'enqueueEventV1',
@@ -2953,6 +2980,7 @@ async function cleanupDuplicateBottleStatusByNos(bottleNos = []) {
 	})
 	const movementRows = await fetchBottleMovementRowsByBottleNos(normalizedNos)
 	const movementMap = buildBottleMovementRowMap(movementRows)
+	const stockHistory = await stock.historyFor(db, readStockSources)
 	const summary = {
 		target_total: targetRows.length,
 		updated_total: 0,
@@ -2966,7 +2994,7 @@ async function cleanupDuplicateBottleStatusByNos(bottleNos = []) {
 		const bottleNo = normalizeBottleNo(doc.bottle_no)
 		const rows = movementMap.get(bottleNo) || []
 		if (!rows.length) summary.no_movement_total += 1
-		const expected = buildExpectedBottleState(doc, rows)
+		const expected = stockExpectedForArchive(stockHistory, doc)
 		if (expected.skip_reason === 'pending_same_day_back_out') {
 			summary.pending_same_day_total += 1
 			continue

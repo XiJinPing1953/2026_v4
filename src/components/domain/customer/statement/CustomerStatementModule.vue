@@ -946,7 +946,7 @@
 									</text>
 									<text>未收 ¥{{ formatRecordMoney(row.outstanding, row) }}</text>
 								<text v-if="isSaleRecordRow(row)" class="mini-amounts__movement">
-									本单出瓶 {{ resolveSaleOutBottleCount(row) }} · 本单回瓶 {{ resolveSaleBackBottleCount(row) }} · 存瓶(截止本单) {{ resolveSaleDepositBalanceCount(row) }}
+									本单出瓶 {{ resolveSaleOutBottleCount(row) }} · 本单回瓶 {{ resolveSaleBackBottleCount(row) }} · 存瓶(截止本单) {{ resolveSaleDepositBalanceCount(row) }}<text v-if="row.deposit_pending_bottles?.length"> 已确认，待核 {{ row.deposit_pending_bottles.join('、') }}</text>
 								</text>
 								<text v-if="resolveSaleDeliveryLocationText(row)" class="mini-amounts__delivery">
 									{{ resolveSaleDeliveryLocationText(row) }}

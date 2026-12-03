@@ -9,6 +9,7 @@ try {
 	console.warn('[crm-customer] fallback to local pageAcl helpers', err && err.message)
 	;({ ensureActionAcl, isSuperAdmin } = require('./pageAclLocal'))
 }
+const stock = require('./customerBottleStockLocal')
 const db = uniCloud.database()
 const dbCmd = db.command
 const {
@@ -290,24 +291,14 @@ async function attachDepositCounts(items = [], { includeDeposit = true } = {}) {
 			children.push(...await readComplete(customers, dbCmd.and([{ settlement_customer_id: dbCmd.in(chunk) }, visibleCustomerWhere(dbCmd)]),
 				{ command: dbCmd, source: 'customer_locations', field: { name: true, settlement_customer_id: true } }))
 		}
-		const locations = [...new Set([...ids, ...children.map(row => row._id)])]
-		const bottleRows = []
-		for (const chunk of chunkStrings(locations, 100)) {
-			bottleRows.push(...await readComplete(bottles, { current_customer_id: dbCmd.in(chunk) },
-				{ command: dbCmd, source: 'customer_bottles', field: { bottle_no: true, current_customer_id: true, current_customer_name: true }, sort: ['bottle_no'] }))
-		}
-		const bottlesByLocation = new Map()
-		for (const bottle of bottleRows) {
-			if (!normalizeString(bottle.bottle_no)) continue
-			const list = bottlesByLocation.get(bottle.current_customer_id) || []
-			list.push(bottle.bottle_no); bottlesByLocation.set(bottle.current_customer_id, list)
-		}
-		for (const item of rows) {
+		const stockByLocation = await stock.current(db, readComplete)
+    const bottlesByLocation = new Map([...stockByLocation].map(([site,result]) => [site,result.bottles]))
+    for (const item of rows) {
 			const locationDocs = [item, ...children.filter(child => child.settlement_customer_id === item._id && child._id !== item._id)]
 			const depositLocations = locationDocs.map(location => {
 				const nos = bottlesByLocation.get(location._id) || []
-				return { customer_id: location._id, customer_name: location.name, count: nos.length, bottle_nos: nos.slice(0, 50) }
-			}).filter(location => location.count > 0 || location.customer_id === item._id)
+				return { customer_id: location._id, customer_name: location.name, count: nos.length, bottle_nos: nos.slice(0, 50), pending:stockByLocation.get(location._id)?.pending || [] }
+			}).filter(location => location.count > 0 || location.pending.length > 0 || location.customer_id === item._id)
 			const bottleNos = locationDocs.flatMap(location => bottlesByLocation.get(location._id) || []).sort()
 			pairs.push([item._id, { count: bottleNos.length, bottleNos, depositLocations }])
 		}
