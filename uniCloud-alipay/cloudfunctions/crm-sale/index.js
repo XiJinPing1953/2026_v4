@@ -4477,14 +4477,13 @@ async function getCustomerDepositV1(user, data) {
     return { code: 400, msg: '请选择已发生的业务日期' }
   }
   const { bottles, pending } = await stockForSite(resolvedId, dateEnd, normalizeString(data.beforeSaleId))
-  if (pending.length && !data.includePending) return { code: 409, msg: '存瓶归属待核：' + pending.join('、'), data: {pending} }
 	return {
 		code: 0,
 		data: {
 			customer_id: resolvedId,
 			customer_name: resolvedName,
-			pending, bottles,
-			raw: bottles.join(' / '),
+			pending, bottles, complete: !pending.length, confirmed_count: bottles.length,
+			raw: [bottles.join(' / '), pending.length ? '待核：' + pending.join('、') : ''].filter(Boolean).join('；'),
 			count: bottles.length
 		}
 	}

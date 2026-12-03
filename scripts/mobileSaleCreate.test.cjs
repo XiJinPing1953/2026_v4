@@ -1072,3 +1072,32 @@ test('PDA create preserves the archive of a bottle carried forward only in the d
   assert.ok(source.deposit_rows.some(row => row.bottle_no === '348'))
   assert.deepEqual(h.tables.crm_bottles.find(row => row._id === held._id), held)
 })
+
+test('new PDA receipt freezes independently derived stock after a cross-site return and keeps the original on reprint', async () => {
+  const h = harness(), input = h.input('stock-ticket-verified-0001')
+  const {customerId}=input.payload.base
+  const no=input.payload.outRows[0].bottle_no
+  h.tables.crm_sale_records.push(
+    {_id:'origin',date:'2026-08-17',customer_id:customerId,out_items:[{bottle_no:'348'}]},
+    {_id:'other-site',date:'2026-08-24',customer_id:'other-delivery',back_items:[{bottle_no:'348'}]})
+  const made=await h.invoke('createMobileV1',input)
+  assert.equal(made.code,0,JSON.stringify(made))
+  const sale=h.tables.crm_sale_records.find(s=>s._id===made.data.sale_id)
+  assert.equal(sale.stock_receipt_version,1)
+  const read=()=>h.invoke('getPdaV1',{id:sale._id},'admin')
+  const first=await read()
+  assert.equal(first.code,0,JSON.stringify(first));assert.deepEqual(Array.from(first.data.deposit_rows,x=>x.bottle_no),[no])
+  h.tables.crm_sale_records.push({_id:'late-source',date:'2026-09-25',customer_id:customerId,out_items:[{bottle_no:'EXTRA'}]})
+  assert.deepEqual(Array.from((await read()).data.deposit_rows,x=>x.bottle_no),[no])
+  assert.equal(h.tables.crm_operation_logs.filter(row=>row.action==='customer_bottle_stock_ticket').length,1)
+})
+
+test('unrelated pending custody is itemized without preventing a PDA from preparing its sale', async () => {
+  const h = harness(), site = 'customer-1'
+  h.tables.crm_sale_records.push({_id:'ambiguous', date:'2026-09-20', customer_id:site,
+    out_items:[{bottle_no:'335'}],back_items:[{bottle_no:'335'}]})
+  const result = await h.invoke('getCustomerDepositV1',{customerId:site,date:'2026-09-21'})
+  assert.equal(result.code,0);assert.equal(result.data.complete,false)
+  assert.deepEqual(Array.from(result.data.pending),['335']);assert.ok(!result.data.bottles.includes('335'))
+  assert.match(result.data.raw,/待核：335/)
+})
