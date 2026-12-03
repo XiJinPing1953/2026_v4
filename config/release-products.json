@@ -6,45 +6,69 @@
   },
   "products": {
     "web": {
-      "version": "2026.11.30-vehicle-cargo.1",
+      "version": "2026.12.03-customer-region.1",
       "output": "dist/build/web",
-      "acceptance": "车辆档案查看本车车载清单和分页装卸历史。",
+      "acceptance": "客户档案、客户对账按客户区域筛选；核对列表、统计、未分区及客户区域归属。",
       "deploymentScope": {
-        "baseCommit": "1b92f89c5443b7bc90d7b6ed90875702e49a0e93",
+        "baseCommit": "7264a4d619d0ed5559c1347c31a8287441dd7dbb",
         "sourceFiles": [
-          "src/components/domain/vehicle/VehicleCargoDetails.vue",
-          "src/components/domain/vehicle/VehicleCargoPanel.vue",
-          "src/components/domain/vehicle/VehicleListView.vue",
-          "src/composables/useVehicleCargoBoard.js",
-          "src/services/api/vehicleCargo.js",
-          "src/services/pda/vehicleCargoPrint.js"
+          "src/components/domain/customer/CustomerEditView.vue",
+          "src/components/domain/customer/CustomerListView.vue",
+          "src/components/domain/customer/exportCustomerListWorkbook.js",
+          "src/services/customer.js",
+          "uniCloud-alipay/cloudfunctions/crm-customer/index.js",
+          "uniCloud-alipay/cloudfunctions/crm-customer/regions.json",
+          "uniCloud-alipay/database/crm_customers.schema.json",
+          "uniCloud-alipay/database/schema/crm_customers.schema.json"
         ],
-        "functions": [],
-        "databaseFiles": []
+        "functions": [
+          "crm-customer"
+        ],
+        "databaseFiles": [
+          "crm_customers.schema.json"
+        ],
+        "aclCanonicalRevisions": {
+          "crm-customer": {
+            "registry": {
+              "commit": "1d3c9b4335c0afc1df787bff7dd9e74cb3672ad8",
+              "sha256": "2feb03820918c5f08340a690efaed39388c5927007639ca4cbb2a34628b84756"
+            }
+          }
+        }
       },
       "integrityScope": "deployment"
     },
     "cloud": {
-      "version": "2026.11.23-boiler-outflow.1",
+      "version": "2026.12.03-customer-region.1",
       "output": "release/cloud",
-      "acceptance": "锅炉晨读按 1.49 m³/kg 计站内自用；核对跨日、缺读、区间出罐合计及同范围估算损耗。",
+      "acceptance": "客户档案、客户对账按客户区域筛选；核对列表、统计、未分区及客户区域归属。",
       "integrityScope": "deployment",
       "deploymentScope": {
-        "baseCommit": "c84ae6b5772fc21e262b941461e7c7f4c50f338c",
+        "baseCommit": "7264a4d619d0ed5559c1347c31a8287441dd7dbb",
         "sourceFiles": [
-          "src/components/domain/dashboard/OperatingBrief.vue",
-          "src/components/domain/dashboard/OperatingOutflowChart.vue",
-          "src/composables/dashboard/useOperatingBrief.js",
-          "src/services/api/dashboard.js",
-          "src/services/mappers/operatingBrief.js",
-          "uniCloud-alipay/cloudfunctions/crm-dashboard/boilerMeterLocal.js",
-          "uniCloud-alipay/cloudfunctions/crm-dashboard/boilerOutflow.js",
-          "uniCloud-alipay/cloudfunctions/crm-dashboard/tankLoss.js"
+          "src/components/domain/customer/CustomerEditView.vue",
+          "src/components/domain/customer/CustomerListView.vue",
+          "src/components/domain/customer/exportCustomerListWorkbook.js",
+          "src/services/customer.js",
+          "uniCloud-alipay/cloudfunctions/crm-customer/index.js",
+          "uniCloud-alipay/cloudfunctions/crm-customer/regions.json",
+          "uniCloud-alipay/database/crm_customers.schema.json",
+          "uniCloud-alipay/database/schema/crm_customers.schema.json"
         ],
         "functions": [
-          "crm-dashboard"
+          "crm-customer"
         ],
-        "databaseFiles": []
+        "databaseFiles": [
+          "crm_customers.schema.json"
+        ],
+        "aclCanonicalRevisions": {
+          "crm-customer": {
+            "registry": {
+              "commit": "1d3c9b4335c0afc1df787bff7dd9e74cb3672ad8",
+              "sha256": "2feb03820918c5f08340a690efaed39388c5927007639ca4cbb2a34628b84756"
+            }
+          }
+        }
       }
     },
     "tank-gateway": {
