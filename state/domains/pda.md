@@ -13,7 +13,7 @@
 
 车辆账号在 PDA 工作台分别进入“装车扫码”和“卸车扫码”。车上清单以实际提交的装卸为准，从首批扫码开始登记。每批关联账号所绑定的车辆档案，按钢瓶档案 ID 去重。换车须先由原车卸下；整批归属、车上清单、不可变流水与回执同事务保存。该记录独立于客户销售、在户存瓶与灌装业务。
 
-正式手机 1.0.101 完成装车打印一份《装车单》，汇总本批和装后全车瓶数，全车逐瓶只列一次，注明本次装车、原有重瓶和原有空瓶。现场确认常规站内装上的瓶均为重瓶。装卸录入、车上清单、流水瓶号和打印均按最近加入优先。新客户端提交时保留扫码和手输的原序，历史批次按原记录倒排。补打读取原批次快照或可复原的历史流水。38U7G 试点 1.0.100 仍按原两联打印。网页从“生产与资产 → 车辆档案 → 车上瓶动态”按车查看清单和历史。云端入口为 [crm-vehicle/cargo.js](../../uniCloud-alipay/cloudfunctions/crm-vehicle/cargo.js)，新增数据库文件为 `crm_vehicle_cargo_heads`、`crm_vehicle_cargo_bottles`、`crm_vehicle_cargo_batches` 三份 schema 及流水索引。见[事务验证](../../scripts/vehicleCargo.test.cjs)与[PDA 扫码和打印验证](../../scripts/vehicleCargoPda.test.cjs)。
+正式手机 1.0.101 完成装车打印一份《装车单》，汇总本批和装后全车瓶数，全车逐瓶只列一次，注明本次装车、原有重瓶和原有空瓶。现场确认常规站内装上的瓶均为重瓶。装卸录入、车上清单、流水瓶号和打印均按最近加入优先。新客户端提交时保留扫码和手输的原序，历史批次按原记录倒排。补打读取原批次快照或可复原的历史流水。38U7G 试点版自 1.0.102 起采用同样的一份装车单和倒序清单，车上原有的销售回瓶标“原有空瓶”。网页从“生产与资产 → 车辆档案 → 车上瓶动态”按车查看清单和历史。云端入口为 [crm-vehicle/cargo.js](../../uniCloud-alipay/cloudfunctions/crm-vehicle/cargo.js)，新增数据库文件为 `crm_vehicle_cargo_heads`、`crm_vehicle_cargo_bottles`、`crm_vehicle_cargo_batches` 三份 schema 及流水索引。见[事务验证](../../scripts/vehicleCargo.test.cjs)与[PDA 扫码和打印验证](../../scripts/vehicleCargoPda.test.cjs)。
 
 ## P-26 五车销售账号与人员调度（2026-11-20）
 
