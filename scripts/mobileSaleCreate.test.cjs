@@ -1101,3 +1101,80 @@ test('unrelated pending custody is itemized without preventing a PDA from prepar
   assert.deepEqual(Array.from(result.data.pending),['335']);assert.ok(!result.data.bottles.includes('335'))
   assert.match(result.data.raw,/待核：335/)
 })
+
+test('five vehicle accounts post sale and return only to their own cargo, including ordinary station loads', async () => {
+  const h = harness()
+  const today = new Date(Date.now() + 8 * 3600000).toISOString().slice(0, 10)
+  const opened = Date.now() - 60000
+  const station = loadDownstream('crm-vehicle', h.db)
+  const plates = ['冀A11MZ2','冀A24036','冀A19E6T','冀A38U7G','冀AB57Y2']
+  h.tables.crm_vehicles = []
+  h.tables.crm_vehicle_cargo_pilot = []
+  h.tables.crm_vehicle_cargo_heads = []
+  h.tables.crm_vehicle_cargo_bottles = []
+  h.tables.crm_vehicle_cargo_batches = []
+  h.tables.crm_periods.push({ _id:'fleet-period', period:today.slice(0,7), status:'open', version:1, revision:1 })
+  const requests = []
+  for (const [i, plate] of plates.entries()) {
+    const truck = 'truck-' + i, token = 'fleet-driver-' + i, owner = 'customer-' + truck
+    const id = 'out-' + i, number = 'FULL' + i, empty = 'BACK' + i
+    h.tables.crm_users.push({ _id:token, token, role:'pda_operator', mobile_sale_defaults:{ vehicle_id:truck, vehicle_no:plate } })
+    h.tables.crm_customers.push({ ...h.tables.crm_customers[0], _id:owner, name:owner })
+    h.tables.crm_vehicles.push({ _id:truck, plate_no:plate, is_active:true })
+    h.tables.crm_vehicle_cargo_pilot.push({ _id:'fleet-' + truck, vehicleId:truck, plate, changedAt:opened, revision:opened })
+    h.tables.crm_bottles.push({ _id:id, bottle_no:number, is_active:true, tare_weight:2, status:'in_station' },
+      { _id:'back-' + i, bottle_no:empty, is_active:true, tare_weight:2, status:'at_customer', current_customer_id:owner })
+    if (i === 3) {
+      h.tables.crm_vehicle_cargo_pilot.push({ _id:'active', vehicleId:truck, plate, changedAt:opened, revision:1 })
+      h.tables.crm_vehicle_cargo_heads.push({ _id:truck, revision:1, bottles:[{ id, no:number, kind:'full' }] })
+      h.tables.crm_vehicle_cargo_bottles.push({ _id:id, vehicleId:truck, no:number, kind:'full', pilotRevision:1 })
+    } else if (i !== 4) {
+      const load = await station({ token, action:'cargoSubmit', data:{ vehicleId:truck, direction:'load', revision:0,
+        operationId:'station-fleet-load-' + i, bottles:[{ id, no:number }] } })
+      assert.equal(load.code,0,JSON.stringify(load))
+    }
+    const request = h.input('fleet-mobile-sale-' + i), input = request.payload
+    Object.assign(input.base,{ date:today, customerId:owner, settlementCustomerId:owner, customerName:owner, vehicleId:truck, carNo:plate })
+    const weighed = input.outRows[0]
+    input.outRows = i === 4 ? [] : [{ ...weighed, bottle_no:number, bottle_id:id }]
+    input.backRows = [{ ...weighed, bottle_no:empty, bottle_id:'back-' + i, gross:2, net:0 }]
+    input.depositRows = input.outRows.map(row=>({ bottle_no:row.bottle_no }))
+    input.ignore_bottle_flow_warning = true
+    requests.push({ token, request, truck, empty })
+  }
+  const results = await Promise.all(requests.map(({request,token})=>h.invoke('createMobileV1',request,token)))
+  for (const [i,{token,request,truck,empty}] of requests.entries()) {
+    const result = results[i]
+    assert.equal(result.code,0,JSON.stringify(result))
+    assert.equal((await h.invoke('createMobileV1',request,token)).data.sale_id,result.data.sale_id)
+    assert.deepEqual(h.tables.crm_vehicle_cargo_heads.find(row=>row._id===truck).bottles.map(r=>[r.no,r.kind]),[[empty,'empty']])
+    assert.deepEqual(h.tables.crm_vehicle_cargo_bottles.filter(r=>r.vehicleId===truck).map(r=>r.no),[empty])
+    assert.deepEqual(h.tables.crm_vehicle_cargo_batches.filter(b=>b.saleId===result.data.sale_id).map(b=>[b.vehicleId,b.direction]),
+      (i===4?['sale_back']:['sale_out','sale_back']).map(d=>[truck,d]))
+    if(i!==3){
+      const result=await station({token,action:'cargoBoard',data:{vehicleId:truck}})
+      assert.equal(result.code,0,JSON.stringify(result))
+      assert.deepEqual(Array.from(result.data.bottles,r=>r.no),[empty])
+      const unload=await station({token,action:'cargoSubmit',data:{vehicleId:truck,direction:'unload',revision:result.data.revision,
+        operationId:'station-fleet-unload-'+i,bottles:[{id:'back-'+i,no:empty}]}})
+      assert.equal(unload.code,0,JSON.stringify(unload))
+    }
+  }
+  assert.equal(h.tables.crm_sale_records.length,5)
+})
+
+test('a missing load on one fleet vehicle preserves its sale and the full bottle on the other truck',async()=>{
+  const h=harness(), truck='vehicle-test', other='other-truck', time=Date.now()-10000
+  const request=h.input('fleet-no-cross-001')
+  request.payload.base.date=new Date(time+8*3600000).toISOString().slice(0,10)
+  request.payload.ignore_bottle_flow_warning=true
+  h.tables.crm_vehicles=[{_id:truck,plate_no:'TEST'},{_id:other,plate_no:'OTHER'}]
+  h.tables.crm_vehicle_cargo_pilot=[{_id:'fleet-'+truck,vehicleId:truck,plate:'TEST',revision:time,changedAt:time}]
+  h.tables.crm_vehicle_cargo_heads=[{_id:other,revision:1,bottles:[{id:'bottle-1',no:'B1'}]}]
+  h.tables.crm_vehicle_cargo_bottles=[{_id:'bottle-1',vehicleId:other}]
+  const result=await h.invoke('createMobileV1',request)
+  assert.equal(result.code,0,JSON.stringify(result))
+  assert.equal(h.tables.crm_sale_records.length,1)
+  assert.deepEqual(h.tables.crm_vehicle_cargo_heads,[{_id:other,revision:1,bottles:[{id:'bottle-1',no:'B1'}]}])
+  assert.deepEqual(h.tables.crm_vehicle_cargo_bottles,[{_id:'bottle-1',vehicleId:other}])
+})

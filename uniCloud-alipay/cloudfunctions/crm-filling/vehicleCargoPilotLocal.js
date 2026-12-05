@@ -128,14 +128,26 @@ function added(before, after, field) {
   const rows = after[field] || []
   const latest = new Set(rows.map(identity))
   if (latest.size !== rows.length) refuse('本单瓶号重复，请核对')
-  if ([...old].some(key => !latest.has(key))) refuse('试点单已产生车辆流水，不能移除或替换原瓶')
+  if ([...old].some(key => !latest.has(key))) refuse('原单已产生车辆流水，不能移除或替换原瓶')
   return rows.filter(row => !old.has(identity(row)))
 }
 async function guardRemove(db, saleId) {
-  if (await one(db, CONTROL, 'sale-' + saleId)) refuse('试点销售单已有车辆流水，不能直接删除')
+  if (await one(db, CONTROL, 'sale-' + saleId)) refuse('销售单已有车辆流水，不能直接删除')
 }
 function matches(sale, pilot) {
   return !!pilot.vehicleId && (sale?.vehicle_id === pilot.vehicleId || (!!sale?.car_no && no(sale.car_no) === no(pilot.plate)))
+}
+
+// Ordinary phones keep the station protocol. Only sale movements use fleet membership.
+async function saleScope(tx, sale) {
+  const active = await scope(tx)
+  if (matches(sale, active)) return { ...active, stationPilot: true }
+  let fleet = sale.vehicle_id && await one(tx, CONTROL, 'fleet-' + sale.vehicle_id)
+  if (!fleet && sale.car_no) {
+    const vehicles = (await tx.collection('crm_vehicles').where({ plate_no: no(sale.car_no) }).limit(2).get()).data
+    if (vehicles.length === 1) fleet = await one(tx, CONTROL, 'fleet-' + vehicles[0]._id)
+  }
+  return fleet || null
 }
 
 // Called in the existing sale source transaction, including the PDA's separate create transaction.
@@ -143,25 +155,30 @@ async function applySale(tx, command, before, after, saleId, onForeignReturn) {
   if (!after) return guardRemove(tx, saleId)
   const source = before && await one(tx, CONTROL, 'sale-' + saleId)
   if (source && (before.vehicle_id !== after.vehicle_id || no(before.car_no) !== no(after.car_no) ||
-      customer(before) !== customer(after) || (before.pilot_return_origins?.length && before.customer_id !== after.customer_id) || before.biz_mode !== after.biz_mode || before.date !== after.date)) refuse('试点销售单不能变更车辆、客户、业务类型或日期')
+      customer(before) !== customer(after) || (before.pilot_return_origins?.length && before.customer_id !== after.customer_id) || before.biz_mode !== after.biz_mode || before.date !== after.date)) refuse('已有车辆流水的销售单不能变更车辆、客户、业务类型或日期')
   if (after.biz_mode !== 'bottle' || !(after.out_items?.length || after.back_items?.length || source)) return
-  const pilot = await scope(tx)
-  if (!source && !matches(after, pilot)) return
-  if (before && !source) {
+  const tracking = await saleScope(tx, after)
+  if (!source && !tracking) return
+  if (before && !source && tracking.stationPilot) {
     // Previously saved sales are outside the trial. Never manufacture a movement from a historical edit.
     const changed = ['out_items', 'back_items'].some(field =>
       JSON.stringify((before[field] || []).map(identity).sort()) !== JSON.stringify((after[field] || []).map(identity).sort()))
     if (changed || (after.pda_append_revision || 0) > (before.pda_append_revision || 0)) refuse('试点开始前的销售单不能补入本趟瓶号，请新建销售单')
     return
   }
+  // On an older ordinary sale only an explicit mobile append contributes new bottles.
+  if (before && !source && !((after.pda_append_revision || 0) > (before.pda_append_revision || 0))) return
   const out = added(before, after, 'out_items'), back = added(before, after, 'back_items')
   if (!out.length && !back.length) return
-  if (source && (source.revision !== pilot.revision || !matches(after, pilot))) refuse('原单所属试点已结束，不能追加车辆流水')
-  if ((after.vehicle_id && after.vehicle_id !== pilot.vehicleId) || (after.car_no && no(after.car_no) !== no(pilot.plate))) refuse('车辆档案与车牌不一致')
-  const startDay = new Date(pilot.changedAt + 8 * 3600000).toISOString().slice(0, 10)
-  if (!after.date || after.date < startDay) refuse('销售日期早于本次试点开始日，请核对本趟单据')
-  const vehicle = await one(tx, 'crm_vehicles', pilot.vehicleId)
-  if (!vehicle || vehicle.is_active === false || vehicle.plate_no !== pilot.plate) refuse('请核对试点车档案')
+  if (!tracking || (source && (source.vehicleId !== tracking.vehicleId || source.revision !== tracking.revision))) refuse('原单所属的车辆联动已结束，不能追加车辆流水')
+  if ((after.vehicle_id && after.vehicle_id !== tracking.vehicleId) || (after.car_no && no(after.car_no) !== no(tracking.plate))) refuse('车辆档案与车牌不一致')
+  const startDay = new Date(tracking.changedAt + 8 * 3600000).toISOString().slice(0, 10)
+  if (!after.date || after.date < startDay) {
+    if (tracking.stationPilot) refuse('销售日期早于本次试点开始日，请核对本趟单据')
+    return
+  }
+  const vehicle = await one(tx, 'crm_vehicles', tracking.vehicleId)
+  if (!vehicle || vehicle.is_active === false || vehicle.plate_no !== tracking.plate) refuse('请核对销售单的车辆档案')
   await tx.collection('crm_vehicles').doc(vehicle._id).update({ updated_at: Math.max(Date.now(), Number(vehicle.updated_at || 0) + 1) })
   const head = await one(tx, HEADS, vehicle._id)
   const aboard = new Map((head?.bottles || []).map(row => [row.id, row]))
@@ -183,16 +200,18 @@ async function applySale(tx, command, before, after, saleId, onForeignReturn) {
       const claim = await one(tx, CLAIMS, bottle._id)
       if (direction === 'sale_out') {
         const row = aboard.get(bottle._id)
-        if (row?.kind !== 'full' || claim?.vehicleId !== vehicle._id || claim.pilotRevision !== pilot.revision) continue
+        if (!row || claim?.vehicleId !== vehicle._id) continue
+        if ((row.kind ?? 'full') !== 'full' || (claim.kind ?? 'full') !== 'full') continue
+        if (tracking.stationPilot && (row.kind !== 'full' || claim.pilotRevision !== tracking.revision)) continue
         if ((await tx.collection(CLAIMS).doc(bottle._id).remove()).deleted !== 1) refuse('钢瓶归属已变化')
         aboard.delete(bottle._id)
-        bottles.push(row)
+        bottles.push({ ...row, kind: 'full' })
       } else {
         const owner = bottle.current_customer_id
         if (!owner || !customer(after) || (owner !== customer(after) && !await onForeignReturn?.(owner, bottle))) {
           refuse(number + ' 不在本单送达客户名下')
         }
-        const latest = await recentSaleForBottle(tx, command, number, pilot.changedAt, saleId)
+        const latest = await recentSaleForBottle(tx, command, number, tracking.changedAt, saleId)
         if (latest && (latest.back || latest.customerId !== owner)) refuse(number + ' 最新正式销售单与本次客户回瓶不符')
         const lastUnload = await one(tx, CONTROL, 'unload-' + bottle._id)
         if (lastUnload) {
@@ -204,7 +223,8 @@ async function applySale(tx, command, before, after, saleId, onForeignReturn) {
         // Sales are authoritative. Leave an unmatched truck entry for the station to reconcile.
         if (claim || aboard.has(bottle._id)) continue
         const row = { id: bottle._id, no: number, kind: 'empty', saleId }
-        await tx.collection(CLAIMS).add({ _id: row.id, no: number, vehicleId: vehicle._id, pilotRevision: pilot.revision, kind: 'empty' })
+        await tx.collection(CLAIMS).add({ _id: row.id, no: number, vehicleId: vehicle._id, kind: 'empty',
+          ...(tracking.stationPilot ? { pilotRevision: tracking.revision } : {}) })
         aboard.set(row.id, row)
         bottles.push(row)
       }
@@ -212,7 +232,7 @@ async function applySale(tx, command, before, after, saleId, onForeignReturn) {
     if (!bottles.length) continue
     revision++
     await tx.collection(BATCHES).add({ _id: hash(['sale-cargo', saleId, direction, revision]), saleId, vehicleId: vehicle._id,
-      direction, revision, at: Date.now(), plate: pilot.plate, operator: after.updated_by_name || after.created_by_name || after.created_by,
+      direction, revision, at: Date.now(), plate: tracking.plate, operator: after.updated_by_name || after.created_by_name || after.created_by,
       actorId: after.updated_by || after.created_by, fingerprint: hash(bottles), bottles })
   }
   if (revision !== (head?.revision || 0)) {
@@ -220,7 +240,9 @@ async function applySale(tx, command, before, after, saleId, onForeignReturn) {
     if (head) await tx.collection(HEADS).doc(vehicle._id).update(snapshot)
     else await tx.collection(HEADS).add({ _id: vehicle._id, ...snapshot })
   }
-  if (!source) await tx.collection(CONTROL).add({ _id: 'sale-' + saleId, revision: pilot.revision, vehicleId: vehicle._id })
+  if (!source && (tracking.stationPilot || revision !== (head?.revision || 0))) {
+    await tx.collection(CONTROL).add({ _id: 'sale-' + saleId, revision: tracking.revision, vehicleId: vehicle._id })
+  }
 }
 
 module.exports = { matches, scope, select, stationRow, guardFilling, guardRemove, applySale }
