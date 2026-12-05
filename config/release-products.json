@@ -172,14 +172,14 @@
       "integrityScope": "deployment"
     },
     "pda": {
-      "version": "1.0.99",
+      "version": "1.0.101",
       "output": "release/pda",
-      "acceptance": "正式手机装卸车可手输完整瓶号，扫码自动加入；完成装车打印本批装车单和装后全车清单，按原批次补打。保留每日本车检车提醒。",
+      "acceptance": "正式手机装车单与装后车上清单合并，注明原有重瓶。清单按最后录入优先，原批次补打保持一致。",
       "deploymentScope": {
-        "baseCommit": "c064725ee3bbb9bdf1e26032cdc6cebd6dd15054",
+        "baseCommit": "024d062dd568105592d8b0a0a5e2676ef3cc1082",
         "sourceFiles": [
           "src/components/domain/pda/PdaVehicleCargoView.vue",
-          "src/composables/pda/usePdaSalePrinter.js",
+          "src/components/domain/vehicle/VehicleCargoDetails.vue",
           "src/composables/pda/useVehicleCargo.js",
           "src/manifest.json",
           "src/services/pda/vehicleCargoPrint.js"

@@ -9,7 +9,7 @@
             <AppButton kind="outline" :disabled="locked || !board || !manualNo.trim()" @click="addManual">加入本批</AppButton>
           </template>
         </PdaBottleInput>
-        <view v-for="b in draft.bottles" :key="b.id" class="row">
+        <view v-for="b in orderedCargoBottles(draft.bottles)" :key="b.id" class="row">
           <text>{{ b.no }}</text><AppButton size="sm" kind="ghost" :disabled="locked" @click="remove(b.id)">移除</AppButton>
         </view>
         <text v-if="message" class="notice" role="status">{{ message }}</text>
@@ -18,7 +18,7 @@
           {{ direction === 'load' ? '完成装车并打印' : '完成卸车' }}
         </AppButton>
       </AppSection>
-      <AppSection v-if="direction === 'load'" title="装车打印（两联）">
+      <AppSection v-if="direction === 'load'" title="装车单打印">
         <text class="line" role="status">{{ printer.status.value }}</text>
         <AppButton kind="outline" :disabled="printer.connecting.value || printer.busy.value || busy" @click="printer.connect">选择打印机</AppButton>
       </AppSection>
@@ -26,7 +26,7 @@
         <VehicleCargoDetails :board="board" :reading="reading" :error="readError" @refresh="read()" @older="read(true)">
           <template #action="{ batch }">
             <AppButton v-if="direction === 'load' && batch.direction === 'load'" size="sm" kind="outline"
-              :disabled="busy || printer.busy.value || !printer.connected.value" @click="printer.print(batch.id)">补打装车两联</AppButton>
+              :disabled="busy || printer.busy.value || !printer.connected.value" @click="printer.print(batch.id)">补打装车单</AppButton>
           </template>
         </VehicleCargoDetails>
       </AppSection>
@@ -37,6 +37,7 @@
 import AppButton from '@/components/base/AppButton.vue'
 import AppPage from '@/components/base/AppPage.vue'
 import AppSection from '@/components/base/AppSection.vue'
+import { orderedCargoBottles } from '@/services/pda/vehicleCargoPrint'
 import PdaBottleInput from './PdaBottleInput.vue'
 import VehicleCargoDetails from '@/components/domain/vehicle/VehicleCargoDetails.vue'
 import { useVehicleCargo } from '@/composables/pda/useVehicleCargo'
