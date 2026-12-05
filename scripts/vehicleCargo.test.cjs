@@ -46,6 +46,22 @@ test('same archive scans count once, original receipt survives unload, cross-car
   assert.equal(h.table(claims).length, 2)
 })
 
+test('batch and inventory retain entry order; reordered retries still match legacy fingerprints', async () => {
+  const h = fixture()
+  const input = { ...h.packet('A', 'load', 0, 25, 8, 13, 25), bottleOrder: 'scan' }
+  const result = await h.save(input)
+  assert.equal(result.code, 0)
+  const order = [bottle(25), bottle(8), bottle(13)]
+  assert.deepEqual(result.data.bottles, order)
+  assert.deepEqual((await h.board('A')).bottles, order)
+  const retry = { ...input, bottles: [bottle(8), bottle(13), bottle(25)] }
+  assert.deepEqual((await h.run('A', 'cargoResult', retry)).data, result.data)
+  const oldClient = h.packet('A', 'unload', 1, 8, 13)
+  assert.deepEqual((await h.save(oldClient)).data.bottles, [bottle(13), bottle(8)])
+  const canonical = { vehicleId: 'A', direction: 'load', revision: 0, bottles: [bottle(13), bottle(25), bottle(8)] }
+  assert.equal(h.table(batches)[0].fingerprint, require('node:crypto').createHash('sha256').update(JSON.stringify(canonical)).digest('hex'))
+})
+
 test('historical load receipts reconstruct both station and sale movements across pages', async () => {
   const h = fixture(), records = h.table(batches)
   function add(revision, direction, bottleRow) {

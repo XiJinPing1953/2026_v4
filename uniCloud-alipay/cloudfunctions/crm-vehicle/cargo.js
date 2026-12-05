@@ -40,7 +40,7 @@ function packet(data) {
   }
   return { vehicleId: data.vehicleId, direction: data.direction, revision: data.revision,
     ...(data.pilotRevision != null ? { pilotRevision: data.pilotRevision } : {}),
-    bottles: [...byId].sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0).map(([id, no]) => ({ id, no })) }
+    bottles: [...byId].map(([id, no]) => ({ id, no })) }
 }
 
 function createCargoService(db, acl) {
@@ -102,8 +102,12 @@ function createCargoService(db, acl) {
     bound(user, data.vehicleId)
     if (typeof data.operationId !== 'string' || !/^[a-zA-Z0-9_-]{12,96}$/.test(data.operationId)) throw problem(400, '无效操作号')
     const input = packet(data)
+    // Old receipts fingerprinted the bottle set in ID order. Keep that key for retries,
+    // while the batch and vehicle inventory retain the operator's entry order.
+    const byId = input.bottles.slice().sort((a, b) => a.id < b.id ? -1 : a.id > b.id ? 1 : 0)
+    if (data.bottleOrder !== 'scan') input.bottles = byId
     const base = { _id: digest([user._id, data.operationId]).slice(0, 32), vehicleId: input.vehicleId,
-      fingerprint: digest(input), actorId: user._id, at: Date.now() }
+      fingerprint: digest({ ...input, bottles: byId }), actorId: user._id, at: Date.now() }
     for (let attempt = 0; attempt < 3; attempt++) {
       const prior = await one(db, BATCHES, base._id)
       if (prior) return replay(prior, base.fingerprint)
