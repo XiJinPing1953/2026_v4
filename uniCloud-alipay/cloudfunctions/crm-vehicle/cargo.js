@@ -81,7 +81,9 @@ async function phoneInventory(db, vehicleId, revision, asOf, fleet) {
         continue
       }
       if (!['load','unload'].includes(row.direction) || !Array.isArray(row.bottles) || !row.bottles.length) throw incomplete()
-      if (!row.phoneStation) {
+      // Explicitly attested station backfills have their own operator and source on the slip.
+      const confirmedBackfill = row.actorId === 'approved-station-backfill' && row.receiptCorrection === 'confirmed_station_backfill'
+      if (!row.phoneStation && !confirmedBackfill) {
         if (row.direction === 'unload' && row.actorId === fleet.changedBy && row.at === fleet.changedAt) {
           station.push({ at:row.at, direction:'reset', bottles:[] })
           continue

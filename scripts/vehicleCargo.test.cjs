@@ -251,3 +251,23 @@ test('approved sold-bottle release affects only later phone balances and does no
     assert.deepEqual(result.data.onboardBottles.map(b => b.no),expected)
   }
 })
+
+test('confirmed station backfill unloads the old empty and reloads the same number as full without rewriting earlier receipts', async () => {
+  const h = fixture(), vehicleId = 'A', rows = h.table(batches)
+  h.table('crm_vehicle_cargo_pilot').push({ _id:'fleet-A', vehicleId, changedAt:1 })
+  function add(revision, direction, bottles, source) {
+    const id = String(revision).padStart(32,'0')
+    rows.push({ _id:id, vehicleId, revision, at:revision*10, direction, bottles, ...source })
+    return id
+  }
+  const source = { actorId:'approved-station-backfill', receiptCorrection:'confirmed_station_backfill' }
+  const empty = { ...bottle(2),kind:'empty' }, full = { ...bottle(2),kind:'full' }
+  const first = add(1,'load',[bottle(1),empty],{ phoneStation:true })
+  add(2,'unload',[empty],source)
+  const last = add(3,'load',[full,bottle(3)],source)
+  const read = id => h.run('A','cargoReceipt',{ vehicleId,id,includeInventory:true })
+  assert.deepEqual((await read(first)).data.onboardBottles,[bottle(1),empty])
+  assert.deepEqual((await read(last)).data.onboardBottles,[bottle(1),full,bottle(3)])
+  delete rows[2].receiptCorrection
+  assert.equal((await read(last)).code,409)
+})
