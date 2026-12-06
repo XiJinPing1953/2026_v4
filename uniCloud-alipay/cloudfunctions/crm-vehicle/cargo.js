@@ -28,6 +28,139 @@ function inventoryRow({ id, no, kind }) {
   return kind ? { id, no, kind } : { id, no }
 }
 
+// Rebuild the phone list at the requested station revision. Old onboardBottles
+// snapshots also contain office sales. They cannot serve as phone checkpoints.
+async function phoneInventory(db, vehicleId, revision, asOf, fleet) {
+  const cmd = db.command
+  const incomplete = () => problem(409, '该时点的手机原单未核实，无法生成清单')
+  async function pages(table, filter, fields) {
+    const rows = []
+    let cursor = ''
+    for (;;) {
+      const where = cursor ? cmd.and([filter, { _id: cmd.gt(cursor) }]) : filter
+      const page = (await db.collection(table).where(where).field(fields).orderBy('_id', 'asc').limit(50).get()).data
+      if (!Array.isArray(page)) throw incomplete()
+      for (const row of page) {
+        if (!row._id || row._id <= cursor) throw incomplete()
+        cursor = row._id
+        rows.push(row)
+      }
+      if (page.length < 50) return rows
+    }
+  }
+  const station = [], drivers = new Map(), posted = new Map(), linkedSales = new Set()
+  const postingKey = (saleId, direction, bottleId) => JSON.stringify([saleId, direction, bottleId])
+  function rememberPosting(row) {
+    if (!row.saleId || !Array.isArray(row.bottles)) throw incomplete()
+    for (const bottle of row.bottles) {
+      const key = postingKey(row.saleId, row.direction, bottle.id)
+      if (posted.has(key)) throw incomplete()
+      posted.set(key, { revision:row.revision, at:row.at })
+    }
+  }
+  let readRevision = 0
+  while (readRevision < revision) {
+    const count = Math.min(100, revision - readRevision)
+    const rows = (await db.collection(BATCHES).where({ vehicleId, revision: cmd.gt(readRevision) })
+      .field({ revision:true, direction:true, at:true, bottles:true, actorId:true, phoneStation:true, saleId:true })
+      .orderBy('revision','asc').limit(count).get()).data
+    if (rows?.length !== count) throw incomplete()
+    for (const row of rows) {
+      if (row.revision !== ++readRevision || !Number.isFinite(row.at)) throw incomplete()
+      if (row.direction === 'sale_out' || row.direction === 'sale_back') {
+        rememberPosting(row)
+        linkedSales.add(row.saleId)
+        continue
+      }
+      if (row.direction === 'claim_release') continue
+      if (!['load','unload'].includes(row.direction) || !Array.isArray(row.bottles) || !row.bottles.length) throw incomplete()
+      if (!row.phoneStation) {
+        if (row.direction === 'unload' && row.actorId === fleet.changedBy && row.at === fleet.changedAt) {
+          station.push({ at:row.at, direction:'reset', bottles:[] })
+          continue
+        }
+        if (row.actorId === 'codex-cargo-maintenance') continue // authorised office opening load
+        if (!drivers.has(row.actorId)) drivers.set(row.actorId, await one(db, 'crm_users', row.actorId))
+        if (drivers.get(row.actorId)?.role !== 'pda_operator') throw incomplete()
+      }
+      station.push(row)
+    }
+  }
+  const switches = await pages('crm_vehicle_cargo_pilot', { vehicleId, changedAt:cmd.lt(fleet.changedAt) }, { changedAt:true })
+  const start = Math.min(fleet.changedAt, ...switches.filter(r => r._id.startsWith('switch-')).map(r => r.changedAt))
+  const events = [...station]
+  const fields = { created_at:true, created_by:true, vehicle_id:true, source:true, mobile_create_operation_key:true,
+    web_save_operation_key:true, pda_append_revision:true, out_items:true, back_items:true }
+  const range = { vehicle_id:vehicleId, source:'mobile-sale-v1', created_at:cmd.gte(start) }
+  const sales = start <= asOf ? await pages('crm_sale_records', cmd.and([range, { created_at:cmd.lte(asOf) }]), fields) : []
+  // An authorised reassignment may attach an earlier posting to a later original sale.
+  const seen = new Set(sales.map(r => r._id))
+  const missing = [...linkedSales].filter(id => !seen.has(id))
+  for (let i = 0; i < missing.length; i += 8) {
+    const records = await Promise.all(missing.slice(i,i+8).map(async id =>
+      first(await db.collection('crm_sale_records').where({ _id:id }).field(fields).limit(1).get())))
+    if (records.some(r => !r)) throw incomplete()
+    sales.push(...records.filter(r => r.source === 'mobile-sale-v1' && r.vehicle_id === vehicleId))
+  }
+  // A sale request can start before a load and commit after it. For posted bottles
+  // the truck's committed revision determines which side of the load they belong on.
+  for (let i = 0; i < sales.length; i += 25) {
+    const later = await pages(BATCHES, { vehicleId, revision:cmd.gt(revision), saleId:cmd.in(sales.slice(i,i+25).map(r => r._id)) },
+      { saleId:true, direction:true, revision:true, at:true, bottles:true })
+    for (const row of later) rememberPosting(row)
+  }
+  function saleEvent(id, after, before, at) {
+    for (const [field, direction] of [['out_items','sale_out'], ['back_items','sale_back']]) {
+      const old = new Set((before?.[field] || []).map(b => b.bottle_id))
+      const added = (after[field] || []).filter(b => !old.has(b.bottle_id))
+      if (!added.length) continue
+      if (added.some(b => !b.bottle_id || !b.bottle_no || !['ble_scale','filling_reweigh'].includes(b.weight_source))) throw incomplete()
+      for (const b of added) {
+        const post = posted.get(postingKey(id, direction, b.bottle_id))
+        if (post ? post.revision > revision : at < start || at > asOf) continue
+        events.push({ at:post?.at ?? at, revision:post?.revision ?? 0, direction, bottles:[{ id:b.bottle_id, no:number(b.bottle_no) }] })
+      }
+    }
+  }
+  // Limit concurrent point reads, including the sale receipt and any edits to the original.
+  for (let offset = 0; offset < sales.length; offset += 8) {
+    const groups = await Promise.all(sales.slice(offset, offset + 8).map(async sale => {
+      if (!sale.mobile_create_operation_key) return []
+      const op = await one(db, 'crm_mobile_sale_operations', sale.mobile_create_operation_key)
+      if (!op || op.sale_id !== sale._id || op.created_by !== sale.created_by || !Number.isFinite(op.created_at)) throw incomplete()
+      const changes = sale.web_save_operation_key || sale.pda_append_revision
+        ? await pages('crm_web_sale_operations', { sale_id:sale._id }, { save_action:true, created_at:true, before:true, after:true }) : []
+      if (sale.web_save_operation_key && !changes.some(r => r._id === sale.web_save_operation_key)) throw incomplete()
+      changes.sort((a,b) => a.created_at - b.created_at || a._id.localeCompare(b._id))
+      const original = changes.length ? changes[0].before : sale
+      if (!original || original.mobile_create_operation_key !== op._id || original.vehicle_id !== vehicleId) throw incomplete()
+      const originalRows = [...(original.out_items || []), ...(original.back_items || [])]
+      if (originalRows.some(b => b.weight_source === 'web_ble')) return []
+      const appends = changes.filter(r => r.save_action === 'appendMobileV1')
+      if (appends.length !== (sale.pda_append_revision || 0)) throw incomplete()
+      return [{ id:sale._id, after:original, at:op.created_at }, ...appends.map(r => ({ id:sale._id, before:r.before, after:r.after, at:r.created_at }))]
+    }))
+    for (const group of groups) for (const change of group) {
+      saleEvent(change.id, change.after, change.before, change.at)
+    }
+  }
+  const aboard = new Map()
+  for (const event of events.sort((a,b) => a.at - b.at || (a.revision || 0) - (b.revision || 0))) {
+    if (event.direction === 'reset') aboard.clear()
+    for (const row of event.bottles) {
+      if (!row.id || !row.no) throw incomplete()
+      if (event.direction === 'load') {
+        aboard.delete(row.id)
+        aboard.set(row.id, inventoryRow(row))
+      } else if (event.direction === 'unload') aboard.delete(row.id)
+      else if (event.direction === 'sale_out') {
+        if ((aboard.get(row.id)?.kind || 'full') === 'full') aboard.delete(row.id)
+      } else if (!aboard.has(row.id)) aboard.set(row.id, { id:row.id, no:row.no, kind:'empty' })
+    }
+  }
+  return [...aboard.values()]
+}
+
 function packet(data) {
   if (!['load', 'unload'].includes(data.direction) || !Number.isSafeInteger(data.revision) || data.revision < 0 ||
       !Array.isArray(data.bottles) || !data.bottles.length) throw problem(400, '请核对本批瓶号与车上清单')
@@ -130,7 +263,7 @@ function createCargoService(db, acl) {
         // Rebinding and a submission must contend on the same authenticated account.
         await updateOne(tx, 'crm_users', actor._id, { updated_at: Math.max(Date.now(), Number(actor.updated_at || 0) + 1) })
         await updateOne(tx, 'crm_vehicles', vehicle._id, { updated_at: Math.max(Date.now(), Number(vehicle.updated_at || 0) + 1) })
-        const batch = { ...base, at: Date.now(), direction: input.direction, plate: vehicle.plate_no,
+        const batch = { ...base, phoneStation: true, at: Date.now(), direction: input.direction, plate: vehicle.plate_no,
           operator: actor.nickname || actor.username || actor._id, revision: input.revision + 1, bottles: rows }
         for (const row of rows) {
           if (input.direction === 'load') {
@@ -161,6 +294,11 @@ function createCargoService(db, acl) {
   }
   // Batches predating stored inventories have a contiguous immutable movement ledger.
   async function originalInventory(batch) {
+    const fleet = await one(db, 'crm_vehicle_cargo_pilot', 'fleet-' + batch.vehicleId)
+    if (fleet) {
+      if (batch.actorId === 'codex-cargo-maintenance') throw problem(409, '该批为办公室补登，没有手机装车单')
+      return phoneInventory(db, batch.vehicleId, batch.revision, batch.at, fleet)
+    }
     if (Array.isArray(batch.onboardBottles)) return batch.onboardBottles
     const aboard = new Map()
     let revision = 0
@@ -225,4 +363,4 @@ function createCargoService(db, acl) {
     }
   }
 }
-module.exports = { createCargoService }
+module.exports = { createCargoService, phoneInventory }

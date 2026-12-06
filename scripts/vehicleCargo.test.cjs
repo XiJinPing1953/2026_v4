@@ -197,3 +197,36 @@ test('filling a returned bottle still listed on the pilot truck does not unload 
   assert.equal(h.table(claims)[0].vehicleId, 'A')
   assert.equal(h.table(batches).length, 0)
 })
+
+test('fleet load receipt uses phone originals and as-of append deltas even with a mixed stored snapshot', async () => {
+  const h = fixture(), vehicleId = 'A', driver = 'A'
+  h.table('crm_vehicle_cargo_pilot').push({ _id:'fleet-A', vehicleId, changedAt:1 })
+  const base = { vehicleId, plate:'车A', actorId:driver }
+  const load = { ...base, _id:'1'.repeat(32), revision:2, at:20, direction:'load', bottles:[bottle(2)],
+    onboardBottles:[bottle(1),bottle(2)] }
+  const laterLoad = { ...base, _id:'2'.repeat(32), revision:3, at:40, direction:'load', bottles:[bottle(4)] }
+  h.table(batches).push({ ...base, _id:'office-batch', revision:1, direction:'sale_back', at:5, saleId:'office-sale', bottles:[bottle(1)] },
+    load, laterLoad, { ...base, _id:'late-batch', revision:4, direction:'sale_out', at:41, saleId:'pending-at-load', bottles:[bottle(4)] })
+  const item = n => ({ bottle_id:'b'+n, bottle_no:String(n), weight_source:'ble_scale' })
+  const phone = { _id:'phone', vehicle_id:vehicleId, source:'mobile-sale-v1', created_by:driver,
+    mobile_create_operation_key:'op', created_at:10, back_items:[item(3)] }
+  const appended = { ...phone, back_items:[item(3),item(5)], pda_append_revision:1 }
+  h.table('crm_sale_records').push({ _id:'office-sale',vehicle_id:vehicleId,source:'manual-v4' },
+    { ...appended, back_items:[...appended.back_items,item(6)], web_save_operation_key:'edit' },
+    { ...phone,_id:'pending-at-load',mobile_create_operation_key:'pending',created_at:39,back_items:[],out_items:[item(4)] },
+    { ...phone,_id:'browser',mobile_create_operation_key:'web',back_items:[{ ...item(7),weight_source:'web_ble' }] })
+  for (const [id,sale,at] of [['op','phone',10],['pending','pending-at-load',39],['web','browser',10]]) {
+    h.table('crm_mobile_sale_operations').push({ _id:id, sale_id:sale, created_by:driver, created_at:at })
+  }
+  h.table('crm_web_sale_operations').push({ _id:'append',sale_id:'phone',save_action:'appendMobileV1',created_at:30,before:phone,after:appended },
+    { _id:'edit',sale_id:'phone',save_action:'updateV2',created_at:35,before:appended,after:h.table('crm_sale_records')[1] })
+  const read = id => h.run('A','cargoReceipt',{ vehicleId,id,includeInventory:true })
+  for (const [batch, expected] of [[load,['3','2']], [laterLoad,['3','2','5','4']]]) {
+    const result = await read(batch._id)
+    assert.equal(result.code,0,result.msg)
+    assert.deepEqual(result.data.onboardBottles.map(r => r.no),expected)
+    assert.equal(result.data.onboardBottles[0].kind,'empty')
+  }
+  h.table('crm_mobile_sale_operations').shift()
+  assert.equal((await read(load._id)).code,409)
+})
