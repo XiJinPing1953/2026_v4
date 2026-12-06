@@ -1135,7 +1135,8 @@ test('five vehicle accounts post sale and return only to their own cargo, includ
     }
     const request = h.input('fleet-mobile-sale-' + i), input = request.payload
     Object.assign(input.base,{ date:today, customerId:owner, settlementCustomerId:owner, customerName:owner, vehicleId:truck, carNo:plate })
-    const weighed = input.outRows[0]
+    const weighed = { ...input.outRows[0], weight_source:'ble_scale', scan_location:{
+      ...input.outRows[0].scan_location, source:i % 2 ? 'pda_bottle_scan' : 'pda_bottle_manual' } }
     input.outRows = i === 4 ? [] : [{ ...weighed, bottle_no:number, bottle_id:id }]
     input.backRows = [{ ...weighed, bottle_no:empty, bottle_id:'back-' + i, gross:2, net:0 }]
     input.depositRows = input.outRows.map(row=>({ bottle_no:row.bottle_no }))
@@ -1168,6 +1169,7 @@ test('a missing load on one fleet vehicle preserves its sale and the full bottle
   const request=h.input('fleet-no-cross-001')
   request.payload.base.date=new Date(time+8*3600000).toISOString().slice(0,10)
   request.payload.ignore_bottle_flow_warning=true
+  request.payload.outRows[0].weight_source='ble_scale'
   h.tables.crm_vehicles=[{_id:truck,plate_no:'TEST'},{_id:other,plate_no:'OTHER'}]
   h.tables.crm_vehicle_cargo_pilot=[{_id:'fleet-'+truck,vehicleId:truck,plate:'TEST',revision:time,changedAt:time}]
   h.tables.crm_vehicle_cargo_heads=[{_id:other,revision:1,bottles:[{id:'bottle-1',no:'B1'}]}]
@@ -1177,4 +1179,59 @@ test('a missing load on one fleet vehicle preserves its sale and the full bottle
   assert.equal(h.tables.crm_sale_records.length,1)
   assert.deepEqual(h.tables.crm_vehicle_cargo_heads,[{_id:other,revision:1,bottles:[{id:'bottle-1',no:'B1'}]}])
   assert.deepEqual(h.tables.crm_vehicle_cargo_bottles,[{_id:'bottle-1',vehicleId:other}])
+})
+
+test('office sales and browser weighing can save without changing fleet cargo, including the station pilot', async () => {
+  for (const pilot of [false, true]) {
+    for (const channel of ['office', 'browser']) {
+      const h = harness()
+      const truck = 'vehicle-test', plate = 'TEST', now = Date.now() - 60000
+      const day = new Date(now + 8 * 3600000).toISOString().slice(0, 10)
+      const cfg = { vehicleId:truck, plate, changedAt:now, revision:now }
+      h.tables.crm_vehicle_cargo_pilot = [{ _id:'fleet-' + truck, ...cfg }]
+      if (pilot) h.tables.crm_vehicle_cargo_pilot.push({ _id:'active', ...cfg })
+      h.tables.crm_vehicles = [{ _id:truck, plate_no:plate }]
+      h.tables.crm_bottles.push({ _id:'return', bottle_no:'B2', tare_weight:2, is_active:true,
+        status:'at_customer', current_customer_id:'customer-1' })
+      h.tables.crm_vehicle_cargo_heads = [{ _id:truck, revision:1, bottles:[{ id:'bottle-1', no:'B1', kind:'full' }] }]
+      h.tables.crm_vehicle_cargo_bottles = [{ _id:'bottle-1', vehicleId:truck, no:'B1', kind:'full', pilotRevision:now }]
+      const cargoBefore = clone(h.tables.crm_vehicle_cargo_heads), claimsBefore = clone(h.tables.crm_vehicle_cargo_bottles)
+      h.tables.crm_periods.push({ _id:'open-month', period:day.slice(0,7), status:'open', version:1, revision:1 })
+      const request = h.input(), input = request.payload
+      Object.assign(input.base, { date:day, vehicleId:truck, carNo:plate })
+      input.backRows = [{ ...input.outRows[0], bottle_no:'B2', bottle_id:'return', gross:2, net:0 }]
+      input.ignore_bottle_flow_warning = true
+      // Even copying native row metadata into an office form must not grant vehicle writes.
+      if (channel === 'office') {
+        input.source = 'mobile-sale-v1'
+        for (const row of [...input.outRows, ...input.backRows]) row.weight_source = 'ble_scale'
+      }
+      const result = channel === 'office' ? await h.invoke('createV2', input, 'admin') : await h.invoke('createMobileV1', request)
+      assert.equal(result.code, 0, JSON.stringify(result))
+      assert.equal(h.tables.crm_sale_records.length, 1)
+      assert.deepEqual(h.tables.crm_vehicle_cargo_heads, cargoBefore)
+      assert.deepEqual(h.tables.crm_vehicle_cargo_bottles, claimsBefore)
+      assert.equal(h.tables.crm_vehicle_cargo_batches?.length || 0, 0)
+      assert.ok(h.tables.crm_vehicle_cargo_pilot.every(r => !r._id.startsWith('sale-')))
+    }
+  }
+})
+
+test('office edits to an existing PDA sale preserve its cargo and cannot remove a linked bottle', async () => {
+  const h = harness(), truck = 'vehicle-test'
+  const write = require(path.join(ROOT, 'uniCloud-alipay/cloudfunctions/crm-sale/saleSourceWrite')).writeSaleSource
+  const id = 'existing-mobile-sale', cfg = { vehicleId:truck, revision:1, plate:'TEST', changedAt:1 }
+  const base = { _id:id, date:'2026-12-06', source:'mobile-sale-v1', mobile_create_operation_key:'server-key',
+    vehicle_id:truck, car_no:'TEST', biz_mode:'bottle', customer_id:'customer-1',
+    out_items:[{ bottle_no:'B1', bottle_id:'bottle-1', weight_source:'ble_scale' }], back_items:[] }
+  h.tables.crm_sale_records.push(base)
+  h.tables.crm_vehicle_cargo_pilot = [{ _id:'fleet-' + truck, ...cfg }, { _id:'sale-' + id, ...cfg }]
+  const next = { ...base, back_items:[{ bottle_no:'EX2', weight_source:'ble_scale' }] }
+  const update = (before, after) => write(h.db, before, after, tx => tx.collection('crm_sale_records').doc(id).update(after))
+  await update(base, next)
+  assert.equal(h.tables.crm_sale_records[0].back_items.length, 1)
+  assert.equal(h.tables.crm_vehicle_cargo_batches?.length || 0, 0)
+  const replacement = { ...next, out_items:[] }
+  await assert.rejects(() => update(next, replacement), /不能移除或替换原瓶/)
+  assert.equal(h.tables.crm_sale_records[0].out_items.length, 1)
 })

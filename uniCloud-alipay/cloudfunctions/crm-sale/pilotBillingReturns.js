@@ -98,6 +98,11 @@ async function applyPickupSale(tx, command, before, sale, saleId, user, rows, re
     }
   }
   const resolve = createPickupResolver(user, rows, resolveCustomerRefs)
+  // Only the dedicated PDA append handler can pass a previous sale here.
+  // For a new sale the browser shares this endpoint but supplies web_ble readings.
+  const items = [...(sale.out_items || []), ...(sale.back_items || [])]
+  const fromPda = Boolean(sale.mobile_create_operation_key && sale.source === 'mobile-sale-v1' &&
+    (before || (items.length && items.every(row => ['ble_scale', 'filling_reweigh'].includes(row.weight_source)))))
   const origins = []
   await pilot.applySale(tx, command, before, sale, saleId, resolve && (async (owner, bottle) => {
     const number = String(bottle.bottle_no).trim().toUpperCase().replace(/\s+/g, '')
@@ -106,7 +111,7 @@ async function applyPickupSale(tx, command, before, sale, saleId, user, rows, re
     if (!site) return false
     origins.push({ bottle_no: number, bottle_id: bottle._id, ...site })
     return true
-  }))
+  }), fromPda)
   if (origins.length !== (preview?.numbers.size || 0)) {
     throw Object.assign(Error('回瓶档案归属已变化，请重新核对'), { cargoCode: 422, code: 422 })
   }

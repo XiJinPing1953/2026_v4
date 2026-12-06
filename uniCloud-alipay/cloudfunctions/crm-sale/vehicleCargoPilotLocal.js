@@ -151,7 +151,7 @@ async function saleScope(tx, sale) {
 }
 
 // Called in the existing sale source transaction, including the PDA's separate create transaction.
-async function applySale(tx, command, before, after, saleId, onForeignReturn) {
+async function applySale(tx, command, before, after, saleId, onForeignReturn, fromPda = false) {
   if (!after) return guardRemove(tx, saleId)
   const source = before && await one(tx, CONTROL, 'sale-' + saleId)
   if (source && (before.vehicle_id !== after.vehicle_id || no(before.car_no) !== no(after.car_no) ||
@@ -159,6 +159,15 @@ async function applySale(tx, command, before, after, saleId, onForeignReturn) {
   if (after.biz_mode !== 'bottle' || !(after.out_items?.length || after.back_items?.length || source)) return
   const tracking = await saleScope(tx, after)
   if (!source && !tracking) return
+  // Fleet cargo accepts sales only from the native create/append transaction.
+  // An office edit still has to preserve bottles already linked to a cargo movement.
+  if (!fromPda && tracking && (!tracking.stationPilot || await one(tx, CONTROL, 'fleet-' + tracking.vehicleId))) {
+    if (source) {
+      added(before, after, 'out_items')
+      added(before, after, 'back_items')
+    }
+    return
+  }
   if (before && !source && tracking.stationPilot) {
     // Previously saved sales are outside the trial. Never manufacture a movement from a historical edit.
     const changed = ['out_items', 'back_items'].some(field =>
