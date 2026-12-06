@@ -230,3 +230,24 @@ test('fleet load receipt uses phone originals and as-of append deltas even with 
   h.table('crm_mobile_sale_operations').shift()
   assert.equal((await read(load._id)).code,409)
 })
+
+
+test('approved sold-bottle release affects only later phone balances and does not replay legacy claim cleanup', async () => {
+  const h = fixture(), vehicleId = 'A'
+  h.table('crm_vehicle_cargo_pilot').push({ _id:'fleet-A', vehicleId, changedAt:1 })
+  const rows = h.table(batches)
+  function add(revision, direction, bottles, extra = {}) {
+    const id = revision.toString().padStart(32,'0')
+    rows.push({ _id:id, revision, at:revision * 10, vehicleId, direction, bottles, phoneStation:true, ...extra })
+    return id
+  }
+  const original = add(1,'load',[bottle(1),bottle(2),bottle(3)])
+  add(2,'claim_release',[bottle(2)])
+  add(3,'claim_release',[{ ...bottle(1),kind:'full' }],{ receiptCorrection:'release_sold_full' })
+  const later = add(4,'load',[bottle(4)])
+  for (const [id, expected] of [[original,['1','2','3']], [later,['2','3','4']]]) {
+    const result = await h.run('A','cargoReceipt',{ vehicleId,id,includeInventory:true })
+    assert.equal(result.code,0,result.msg)
+    assert.deepEqual(result.data.onboardBottles.map(b => b.no),expected)
+  }
+})

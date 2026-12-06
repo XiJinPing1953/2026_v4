@@ -62,7 +62,7 @@ async function phoneInventory(db, vehicleId, revision, asOf, fleet) {
   while (readRevision < revision) {
     const count = Math.min(100, revision - readRevision)
     const rows = (await db.collection(BATCHES).where({ vehicleId, revision: cmd.gt(readRevision) })
-      .field({ revision:true, direction:true, at:true, bottles:true, actorId:true, phoneStation:true, saleId:true })
+      .field({ revision:true, direction:true, at:true, bottles:true, actorId:true, phoneStation:true, saleId:true, receiptCorrection:true })
       .orderBy('revision','asc').limit(count).get()).data
     if (rows?.length !== count) throw incomplete()
     for (const row of rows) {
@@ -72,7 +72,14 @@ async function phoneInventory(db, vehicleId, revision, asOf, fleet) {
         linkedSales.add(row.saleId)
         continue
       }
-      if (row.direction === 'claim_release') continue
+      if (row.direction === 'claim_release') {
+        // A confirmed stock correction applies from its own revision. Legacy claim cleanup has no receipt effect.
+        if (row.receiptCorrection === 'release_sold_full') {
+          if (!Array.isArray(row.bottles) || !row.bottles.length || row.bottles.some(b => b.kind !== 'full')) throw incomplete()
+          station.push(row)
+        }
+        continue
+      }
       if (!['load','unload'].includes(row.direction) || !Array.isArray(row.bottles) || !row.bottles.length) throw incomplete()
       if (!row.phoneStation) {
         if (row.direction === 'unload' && row.actorId === fleet.changedBy && row.at === fleet.changedAt) {
@@ -153,7 +160,7 @@ async function phoneInventory(db, vehicleId, revision, asOf, fleet) {
         aboard.delete(row.id)
         aboard.set(row.id, inventoryRow(row))
       } else if (event.direction === 'unload') aboard.delete(row.id)
-      else if (event.direction === 'sale_out') {
+      else if (event.direction === 'sale_out' || event.direction === 'claim_release') {
         if ((aboard.get(row.id)?.kind || 'full') === 'full') aboard.delete(row.id)
       } else if (!aboard.has(row.id)) aboard.set(row.id, { id:row.id, no:row.no, kind:'empty' })
     }
