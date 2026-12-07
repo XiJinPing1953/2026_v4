@@ -1235,3 +1235,29 @@ test('office edits to an existing PDA sale preserve its cargo and cannot remove 
   await assert.rejects(() => update(next, replacement), /不能移除或替换原瓶/)
   assert.equal(h.tables.crm_sale_records[0].out_items.length, 1)
 })
+
+test('cleaning site can sell at its own price and bill its suspended parent', async () => {
+  const h = harness()
+  const site = h.tables.crm_customers[0]
+  const parentId = '694045c0adf6dbd796e261d2'
+  Object.assign(site, { _id: '694045c0adf6dbd796e261d1', settlement_customer_id: parentId, default_unit_price: 8.5 })
+  h.tables.crm_customers.push({ _id: parentId, name: 'Billing account', is_active: false })
+  const watch = id => h.invoke('watchMobileSaleContextV1', { customerId: id })
+  const context = await watch(site._id)
+  assert.equal(context.data.issue, '')
+  assert.equal(context.data.customer.default_unit_price, 8.5)
+  assert.equal(context.data.customer.effective_settlement_customer_id, parentId)
+  const input = h.input()
+  Object.assign(input.payload.base, { customerId: site._id, settlementCustomerId: parentId, unitPrice: 8.5 })
+  input.payload.outRows[0].weight_source = 'ble_scale'
+  const saved = await h.invoke('createMobileV1', input)
+  assert.equal(saved.code, 0, JSON.stringify(saved))
+  const [sale] = h.tables.crm_sale_records
+  assert.equal(sale.customer_id, parentId)
+  assert.equal(sale.delivery_customer_id, site._id)
+  assert.equal(sale.unit_price, 8.5)
+  assert.equal(sale.out_items.length, 1)
+  assert.ok((await watch(parentId)).data.issue)
+  h.tables.crm_customers.find(customer => customer._id === site._id).is_active = false
+  assert.ok((await watch(site._id)).data.issue)
+})

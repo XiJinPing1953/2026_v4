@@ -1,5 +1,7 @@
 'use strict'
 
+const { activeSaleCustomerChain } = require('./mobileSaleCustomerStatus')
+
 const { createHash } = require('crypto')
 const PAGE = '/pages/pda/sale-create'
 const text = value => String(value || '').trim()
@@ -19,7 +21,7 @@ function createMobileSaleContext({ db, resolveCustomerRefs, resolvePricing, hasP
     }
     if (customerId) {
       const refs = await resolveCustomerRefs(customerId)
-      if (!refs.ok || refs.chain.some(row => row.is_active === false)) data.issue = '客户或结算客户已停用或不可用'
+      if (!refs.ok || !activeSaleCustomerChain(refs.chain)) data.issue = '客户或结算客户已停用或不可用'
       else {
         const price = resolvePricing(refs)
         data.customer = {

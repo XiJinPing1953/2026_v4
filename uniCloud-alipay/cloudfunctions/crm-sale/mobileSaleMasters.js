@@ -1,5 +1,7 @@
 'use strict'
 
+const { activeSaleCustomerChain } = require('./mobileSaleCustomerStatus')
+
 const { vehicleScope } = require('./pdaSaleRecords')
 const text = value => String(value == null ? '' : value).trim()
 const first = result => Array.isArray(result?.data) ? result.data[0] : result?.data
@@ -14,7 +16,7 @@ function createGuard({ db, resolveCustomerRefs, resolvePricing, isAdmin, checkTi
     const refs = await resolveCustomerRefs(payload.base.customerId, database)
     if (!refs.ok) changed(refs.msg)
     // Preserve historical archive semantics: only explicit false disables a customer.
-    if (refs.chain.some(customer => customer.is_active === false)) changed('客户或结算客户已停用，请重新选择客户')
+    if (!activeSaleCustomerChain(refs.chain)) changed('客户或结算客户已停用，请重新选择客户')
     const pricing = resolvePricing(refs)
     if (pricing.priceUnit !== 'kg' || !(pricing.unitPrice > 0) || pricing.unitPrice !== payload.base.unitPrice) {
       changed('客户单价已更新', 'MOBILE_SALE_PRICING_CHANGED')
