@@ -1,5 +1,5 @@
 # 当前状态
-更新时间：2026-12-06。工程契约见[RULES](docs/RULES.md)，按需选择[领域](state/INDEX.md)。本页只维护当前任务、生产版本和继续条件。
+更新时间：2026-12-07。美食美客清洗部 PDA 出瓶已恢复原结算归属，见[发布核验](state/handoffs/2026-12-07-cleaning-sale.md)。工程契约见[RULES](docs/RULES.md)，按需选择[领域](state/INDEX.md)。本页只维护当前任务、生产版本和继续条件。
 ## 当前任务
 - 12 月 3 日，首页指定 24 户开关已正式发布。超级管理员首页实查为关闭，80 户启用且可见。[范围及发布验收](state/handoffs/2026-12-03-customer-directory-switch.md)
 - 12 月 3 日，五辆车的检车日已从备注迁入车辆档案。正式手机 1.0.98 已发布，车辆账号从到期前 10 天起每天首次进入提醒。网页已实查五个日期和编辑控件。[发布与迁移](state/handoffs/2026-12-03-vehicle-inspection.md)
