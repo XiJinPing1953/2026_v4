@@ -62,11 +62,21 @@ async function phoneInventory(db, vehicleId, revision, asOf, fleet) {
   while (readRevision < revision) {
     const count = Math.min(100, revision - readRevision)
     const rows = (await db.collection(BATCHES).where({ vehicleId, revision: cmd.gt(readRevision) })
-      .field({ revision:true, direction:true, at:true, bottles:true, actorId:true, phoneStation:true, saleId:true, receiptCorrection:true })
+      .field({ _id:true, revision:true, direction:true, at:true, bottles:true, actorId:true, phoneStation:true, saleId:true, receiptCorrection:true })
       .orderBy('revision','asc').limit(count).get()).data
     if (rows?.length !== count) throw incomplete()
     for (const row of rows) {
       if (row.revision !== ++readRevision || !Number.isFinite(row.at)) throw incomplete()
+      // A verified office posting may supply a missing departure for the receipt only.
+      // Use the original revision so a later load of the same bottle remains visible.
+      const correction = fleet.confirmedReceiptOuts?.find(item => item.revision === row.revision)
+      if (correction) {
+        if (row._id !== correction.batchId || row.saleId !== correction.saleId || row.direction !== 'sale_out') throw incomplete()
+        const ids = new Set(correction.bottleIds)
+        const bottles = row.bottles.filter(b => ids.has(b.id) && b.kind === 'full')
+        if (!ids.size || bottles.length !== ids.size) throw incomplete()
+        station.push({ ...row, bottles })
+      }
       if (row.direction === 'sale_out' || row.direction === 'sale_back') {
         rememberPosting(row)
         linkedSales.add(row.saleId)

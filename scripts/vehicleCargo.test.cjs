@@ -271,3 +271,28 @@ test('confirmed station backfill unloads the old empty and reloads the same numb
   delete rows[2].receiptCorrection
   assert.equal((await read(last)).code,409)
 })
+
+test('receipt-only office posting applies once at its original revision to the approved full bottles', async () => {
+  const h = fixture(), vehicleId = 'A', full = n => ({ ...bottle(n),kind:'full' })
+  const rows=h.table(batches),saleId='office-sale'
+  function add(revision,direction,bottles,extra={}) {
+    const id=String(revision).padStart(32,'0')
+    rows.push({ _id:id,vehicleId,revision,at:10*revision,direction,bottles,phoneStation:true,...extra })
+    return id
+  }
+  const first=add(1,'load',[full(1),full(2),full(3)])
+  const batchId=add(2,'sale_out',[full(1),full(2)],{saleId})
+  add(3,'sale_back',[{...bottle(8),kind:'empty'}],{saleId})
+  const after=add(4,'load',[full(4)]),reload=add(5,'load',[full(1)])
+  const cfg={_id:'fleet-A',vehicleId,changedAt:1,confirmedReceiptOuts:[{revision:2,batchId,saleId,bottleIds:['b1']}]}
+  h.table('crm_vehicle_cargo_pilot').push(cfg)
+  h.table('crm_sale_records').push({_id:saleId,vehicle_id:vehicleId,source:'manual-v4'})
+  const read=id=>h.run('A','cargoReceipt',{vehicleId,id,includeInventory:true})
+  for(const [id,want] of [[first,['1','2','3']],[after,['2','3','4']],[reload,['2','3','4','1']]]){
+    const r=await read(id)
+    assert.equal(r.code,0,r.msg)
+    assert.deepEqual(r.data.onboardBottles.map(b=>b.no),want)
+  }
+  cfg.confirmedReceiptOuts[0].batchId='wrong'
+  assert.equal((await read(after)).code,409)
+})
