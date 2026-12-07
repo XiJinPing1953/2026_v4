@@ -296,3 +296,25 @@ test('receipt-only office posting applies once at its original revision to the a
   cfg.confirmedReceiptOuts[0].batchId='wrong'
   assert.equal((await read(after)).code,409)
 })
+
+test('confirmed office trip replays the four truck stages without replaying other office returns', async () => {
+  const h = fixture(), vehicleId = 'A', saleId = 'office-trip', rows = h.table(batches)
+  const full = [1,2,3].map(n => ({...bottle(n),kind:'full'}))
+  const empty = [4,5,6,7].map(n => ({...bottle(n),kind:'empty'}))
+  const add = (revision,direction,bottles) => {
+    const _id = String(revision).padStart(32,'0')
+    rows.push({_id,vehicleId,revision,at:10*revision,direction,bottles,saleId,actorId:'approved-station-backfill',receiptCorrection:'confirmed_station_backfill'})
+    return {revision,batchId:_id,saleId,bottleIds:bottles.map(b=>b.id)}
+  }
+  add(1,'load',full)
+  const out = add(2,'sale_out',full), back = add(3,'sale_back',empty)
+  add(4,'unload',empty)
+  h.table('crm_sale_records').push({_id:saleId,source:'manual-v4'})
+  const fleet={changedAt:1,confirmedReceiptOuts:[out],confirmedReceiptBacks:[back]}
+  const {phoneInventory} = require('../uniCloud-alipay/cloudfunctions/crm-vehicle/cargo.js')
+  for(const [i,want] of [[1,full],[2,[]],[3,empty],[4,[]]]){
+    assert.deepEqual(await phoneInventory(h.db,vehicleId,i,10*i,fleet),want)
+  }
+  assert.deepEqual(await phoneInventory(h.db,vehicleId,3,30,{...fleet,confirmedReceiptBacks:[]}),[])
+  await assert.rejects(phoneInventory(h.db,vehicleId,4,40,{...fleet,confirmedReceiptBacks:[out]}))
+})

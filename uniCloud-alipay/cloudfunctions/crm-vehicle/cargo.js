@@ -58,6 +58,14 @@ async function phoneInventory(db, vehicleId, revision, asOf, fleet) {
       posted.set(key, { revision:row.revision, at:row.at })
     }
   }
+  // Replay only explicitly confirmed office lines at their original truck revision.
+  const corrections = new Map()
+  for (const [entries, direction] of [[fleet.confirmedReceiptOuts, 'sale_out'], [fleet.confirmedReceiptBacks, 'sale_back']]) {
+    for (const entry of entries || []) {
+      if (corrections.has(entry.revision)) throw incomplete()
+      corrections.set(entry.revision, { entry, direction })
+    }
+  }
   let readRevision = 0
   while (readRevision < revision) {
     const count = Math.min(100, revision - readRevision)
@@ -67,13 +75,13 @@ async function phoneInventory(db, vehicleId, revision, asOf, fleet) {
     if (rows?.length !== count) throw incomplete()
     for (const row of rows) {
       if (row.revision !== ++readRevision || !Number.isFinite(row.at)) throw incomplete()
-      // A verified office posting may supply a missing departure for the receipt only.
-      // Use the original revision so a later load of the same bottle remains visible.
-      const correction = fleet.confirmedReceiptOuts?.find(item => item.revision === row.revision)
+      const correction = corrections.get(row.revision)
       if (correction) {
-        if (row._id !== correction.batchId || row.saleId !== correction.saleId || row.direction !== 'sale_out') throw incomplete()
-        const ids = new Set(correction.bottleIds)
-        const bottles = row.bottles.filter(b => ids.has(b.id) && b.kind === 'full')
+        const { entry, direction } = correction
+        if (row._id !== entry.batchId || row.saleId !== entry.saleId || row.direction !== direction) throw incomplete()
+        const kind = direction === 'sale_out' ? 'full' : 'empty'
+        const ids = new Set(entry.bottleIds)
+        const bottles = row.bottles.filter(b => ids.has(b.id) && b.kind === kind)
         if (!ids.size || bottles.length !== ids.size) throw incomplete()
         station.push({ ...row, bottles })
       }
