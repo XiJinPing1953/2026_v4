@@ -70,7 +70,7 @@ async function phoneInventory(db, vehicleId, revision, asOf, fleet) {
   while (readRevision < revision) {
     const count = Math.min(100, revision - readRevision)
     const rows = (await db.collection(BATCHES).where({ vehicleId, revision: cmd.gt(readRevision) })
-      .field({ _id:true, revision:true, direction:true, at:true, bottles:true, actorId:true, phoneStation:true, saleId:true, receiptCorrection:true })
+      .field({ _id:true, revision:true, direction:true, at:true, bottles:true, actorId:true, phoneStation:true, saleId:true, receiptCorrection:true, receiptUnloadAdjustment:true })
       .orderBy('revision','asc').limit(count).get()).data
     if (rows?.length !== count) throw incomplete()
     for (const row of rows) {
@@ -174,6 +174,14 @@ async function phoneInventory(db, vehicleId, revision, asOf, fleet) {
   const aboard = new Map()
   for (const event of events.sort((a,b) => a.at - b.at || (a.revision || 0) - (b.revision || 0))) {
     if (event.direction === 'reset') aboard.clear()
+    const adjustment = event.receiptUnloadAdjustment
+    if (adjustment) {
+      if (event.direction !== 'load' || !Array.isArray(adjustment.beforeLoadIds)) throw incomplete()
+      for (const id of adjustment.beforeLoadIds) {
+        if (aboard.get(id)?.kind !== 'empty') throw incomplete()
+        aboard.delete(id)
+      }
+    }
     for (const row of event.bottles) {
       if (!row.id || !row.no) throw incomplete()
       if (event.direction === 'load') {
@@ -379,7 +387,16 @@ function createCargoService(db, acl) {
         const row = await one(db, BATCHES, data.id)
         if (!row || row.vehicleId !== data.vehicleId || !row.revision) throw problem(404, '未找到本车已提交的单据')
         const receipt = publicBatch(row)
-        if (data.includeInventory === true && row.direction === 'load') receipt.onboardBottles = await originalInventory(row)
+        if (data.includeInventory === true && row.direction === 'load') {
+          receipt.onboardBottles = await originalInventory(row)
+          if (row.receiptUnloadAdjustment) {
+            const ids = row.receiptUnloadAdjustment.afterLoadIds
+            const empties = new Set(receipt.onboardBottles.filter(b => b.kind === 'empty').map(b => b.id))
+            if (!Array.isArray(ids) || new Set(ids).size !== ids.length || ids.some(id => !empties.has(id)))
+              throw problem(409, '装车单卸车更正与原单不符')
+            receipt.unloadedAfterLoadIds = ids
+          }
+        }
         return { code: 0, data: receipt }
       }
       return { code: 0, data: await board(data.vehicleId, data.before, data.cargoProtocol) }

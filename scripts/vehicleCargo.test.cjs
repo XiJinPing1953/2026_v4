@@ -318,3 +318,25 @@ test('confirmed office trip replays the four truck stages without replaying othe
   assert.deepEqual(await phoneInventory(h.db,vehicleId,3,30,{...fleet,confirmedReceiptBacks:[]}),[])
   await assert.rejects(phoneInventory(h.db,vehicleId,4,40,{...fleet,confirmedReceiptBacks:[out]}))
 })
+
+test('corrected receipt separates earlier empty unloads from departures after loading', async () => {
+  const h = fixture(), vehicleId = 'A', saleId = 'original'
+  const row = (rev,direction,bottles,extra={}) => {
+    const id = String(rev).padStart(32,'0')
+    h.table(batches).push({_id:id, vehicleId, direction, at:10*rev, revision:rev, phoneStation:true, bottles,...extra})
+    return id
+  }
+  const empty = [1,2].map(n=>({...bottle(n),kind:'empty'}))
+  const posting = row(1,'sale_back',empty,{saleId})
+  const first = row(2,'load',[bottle(3)])
+  const adjusted=row(3,'load',[bottle(4)],{receiptUnloadAdjustment:{beforeLoadIds:['b1'],afterLoadIds:['b2']}})
+  row(4,'unload',empty)
+  const last=row(5,'load',[bottle(1)])
+  h.table('crm_vehicle_cargo_pilot').push({_id:'fleet-A',vehicleId,changedAt:1,confirmedReceiptBacks:[{revision:1,batchId:posting,saleId,bottleIds:['b1','b2']}]})
+  h.table('crm_sale_records').push({_id:saleId,source:'manual-v4'})
+  const receipt=async id=>(await h.run('A','cargoReceipt',{id,vehicleId,includeInventory:true})).data
+  assert.deepEqual((await receipt(first)).onboardBottles.map(b=>b.id),['b1','b2','b3'])
+  assert.deepEqual((await receipt(adjusted)).onboardBottles.map(b=>b.id),['b2','b3','b4'])
+  assert.deepEqual((await receipt(adjusted)).unloadedAfterLoadIds,['b2'])
+  assert.deepEqual((await receipt(last)).onboardBottles.map(b=>b.id),['b3','b4','b1'])
+})

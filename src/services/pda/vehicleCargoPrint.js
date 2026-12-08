@@ -19,6 +19,10 @@ export function cargoPrintPages(receipt) {
   if (onboard.size !== bottles.length || loaded.size !== receipt.bottles.length ||
       !receipt.bottles.every(b => b?.id && b.no && onboard.get(b.id) === b.no))
     throw Error('车上清单与装车单不符，无法打印装车单')
+  const later = new Set(receipt.unloadedAfterLoadIds || [])
+  const listed = bottles.filter(b => !later.has(b.id))
+  if (bottles.length - listed.length !== later.size || bottles.some(b => later.has(b.id) && (b.kind !== 'empty' || loaded.has(b.id))))
+    throw Error('卸车更正与原单不符，无法打印')
   const lines = []
   function line(value) {
     let text = '', width = 0
@@ -34,7 +38,8 @@ export function cargoPrintPages(receipt) {
   line('操作员 ' + receipt.operator)
   line('本次装车 ' + loaded.size + ' 瓶')
   line('装车后车上共 ' + bottles.length + ' 瓶')
-  for (const bottle of orderedCargoBottles(bottles)) {
+  if (later.size) line('后续卸车 ' + later.size + ' 瓶，卸后余 ' + listed.length + ' 瓶')
+  for (const bottle of orderedCargoBottles(listed)) {
     if (!bottle?.id || !bottle.no) throw Error('车上清单缺少瓶号，无法打印装车单')
     const label = loaded.has(bottle.id) ? '本次装车' : bottle.kind === 'empty' ? '原有空瓶' : '原有重瓶'
     line(bottle.no + '（' + label + '）')
