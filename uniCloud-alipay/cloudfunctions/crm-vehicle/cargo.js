@@ -394,7 +394,8 @@ function createCargoService(db, acl) {
             const empties = new Set(receipt.onboardBottles.filter(b => b.kind === 'empty').map(b => b.id))
             if (!Array.isArray(ids) || new Set(ids).size !== ids.length || ids.some(id => !empties.has(id)))
               throw problem(409, '装车单卸车更正与原单不符')
-            receipt.unloadedAfterLoadIds = ids
+            const removed = new Set(ids)
+            receipt.onboardBottles = receipt.onboardBottles.filter(b => !removed.has(b.id))
           }
         }
         return { code: 0, data: receipt }
