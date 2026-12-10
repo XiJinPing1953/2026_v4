@@ -340,3 +340,49 @@ test('corrected receipt uses the ordinary onboard list and preserves independent
   assert.equal((await receipt(adjusted)).unloadedAfterLoadIds,undefined)
   assert.deepEqual((await receipt(last)).onboardBottles.map(b=>b.id),['b3','b4','b1'])
 })
+
+test('reprinting a pre-transfer slip replays both directions on the original vehicle until the transfer time', async () => {
+  const { phoneInventory } = require('../uniCloud-alipay/cloudfunctions/crm-vehicle/cargo.js')
+  const h = createFakeDb(), vehicleId = 'A'
+  const full = { ...bottle(1), kind:'full' }, empty = { ...bottle(2), kind:'empty' }
+  const rows = h.table(batches)
+  rows.push({ _id:'load', vehicleId, revision:1, at:10, direction:'load', phoneStation:true, bottles:[full] })
+  const originalPostings = [
+    { _id:'out', vehicleId, revision:2, at:20, direction:'sale_out', saleId:'s', bottles:[full] },
+    { _id:'back', vehicleId, revision:3, at:21, direction:'sale_back', saleId:'s', bottles:[empty] }
+  ]
+  rows.push(...originalPostings.map(r => ({ ...r, direction:'claim_release', saleId:'',
+    receiptCorrection:'sale_vehicle_reassigned', correctionId:'transfer', reassignedVehicleId:'B' })))
+  h.table('crm_operation_logs').push({ _id:'transfer', action:'confirmed_sale_vehicle_reassignment_and_stocktake',
+    created_at:50, detail:{ key:'transfer', originalPostings, originalSaleVehicles:[{ _id:'s', vehicle_id:vehicleId }],
+      newPostings:[['out','new-out',1],['back','new-back',2]] } })
+  const render = (revision, at) => phoneInventory(h.db,vehicleId,revision,at,{ changedAt:1 })
+  assert.deepEqual(await render(1,10),[full])
+  assert.deepEqual(await render(2,20),[])
+  assert.deepEqual(await render(3,49),[empty])
+  assert.deepEqual(await render(3,50),[full])
+  originalPostings[0].vehicleId = 'B'
+  await assert.rejects(render(3,49), e => e.cargoCode === 409)
+})
+
+
+test('web sale appears in subsequent vehicle receipts and drops off after phone unload', async () => {
+  const h = fixture(), vehicleId = 'A', saleId = 'web-trip'
+  const entries = [
+    ['load', 1, {}],
+    ['sale_out', 1, { saleId, saleChannel:'web' }],
+    ['sale_back', 2, { saleId, saleChannel:'web' }],
+    ['load', 3, {}],
+    ['unload', 2, {}]
+  ]
+  entries.forEach(([direction, n, extra], i) => h.table(batches).push({
+    _id:String(i+1), vehicleId, revision:i+1, at:i+1, phoneStation:true, direction,
+    bottles:[{ ...bottle(n), kind:direction==='sale_back'||direction==='unload'?'empty':'full' }], ...extra
+  }))
+  h.table('crm_sale_records').push({ _id:saleId, source:'manual-v4', car_no:'车A' })
+  const { phoneInventory } = require('../uniCloud-alipay/cloudfunctions/crm-vehicle/cargo')
+  for (const [revision, want] of [[1,['1']], [4,['2','3']], [5,['3']]]) {
+    const rows = await phoneInventory(h.db,vehicleId,revision,revision,{changedAt:1})
+    assert.deepEqual(rows.map(row=>row.no),want)
+  }
+})

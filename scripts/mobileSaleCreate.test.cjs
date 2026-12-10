@@ -1181,7 +1181,7 @@ test('a missing load on one fleet vehicle preserves its sale and the full bottle
   assert.deepEqual(h.tables.crm_vehicle_cargo_bottles,[{_id:'bottle-1',vehicleId:other}])
 })
 
-test('office sales and browser weighing can save without changing fleet cargo, including the station pilot', async () => {
+test('office sales and browser weighing post once to fleet cargo, including the station pilot', async () => {
   for (const pilot of [false, true]) {
     for (const channel of ['office', 'browser']) {
       const h = harness()
@@ -1195,24 +1195,28 @@ test('office sales and browser weighing can save without changing fleet cargo, i
         status:'at_customer', current_customer_id:'customer-1' })
       h.tables.crm_vehicle_cargo_heads = [{ _id:truck, revision:1, bottles:[{ id:'bottle-1', no:'B1', kind:'full' }] }]
       h.tables.crm_vehicle_cargo_bottles = [{ _id:'bottle-1', vehicleId:truck, no:'B1', kind:'full', pilotRevision:now }]
-      const cargoBefore = clone(h.tables.crm_vehicle_cargo_heads), claimsBefore = clone(h.tables.crm_vehicle_cargo_bottles)
       h.tables.crm_periods.push({ _id:'open-month', period:day.slice(0,7), status:'open', version:1, revision:1 })
       const request = h.input(), input = request.payload
       Object.assign(input.base, { date:day, vehicleId:truck, carNo:plate })
       input.backRows = [{ ...input.outRows[0], bottle_no:'B2', bottle_id:'return', gross:2, net:0 }]
       input.ignore_bottle_flow_warning = true
-      // Even copying native row metadata into an office form must not grant vehicle writes.
+      // Identify the office entry point even with copied native weight metadata.
       if (channel === 'office') {
+        input.base.vehicleId = ''
         input.source = 'mobile-sale-v1'
         for (const row of [...input.outRows, ...input.backRows]) row.weight_source = 'ble_scale'
       }
-      const result = channel === 'office' ? await h.invoke('createV2', input, 'admin') : await h.invoke('createMobileV1', request)
+      const save = () => channel === 'office'
+        ? h.invoke('saveWebV1', { operation_id:'web-fleet-sale-1210', save_action:'createV2', payload:input }, 'admin')
+        : h.invoke('createMobileV1', request)
+      const result = await save()
+      assert.equal((await save()).code, 0)
       assert.equal(result.code, 0, JSON.stringify(result))
       assert.equal(h.tables.crm_sale_records.length, 1)
-      assert.deepEqual(h.tables.crm_vehicle_cargo_heads, cargoBefore)
-      assert.deepEqual(h.tables.crm_vehicle_cargo_bottles, claimsBefore)
-      assert.equal(h.tables.crm_vehicle_cargo_batches?.length || 0, 0)
-      assert.ok(h.tables.crm_vehicle_cargo_pilot.every(r => !r._id.startsWith('sale-')))
+      assert.deepEqual(h.tables.crm_vehicle_cargo_heads[0].bottles.map(b => [b.no,b.kind]), [['B2','empty']])
+      assert.deepEqual(h.tables.crm_vehicle_cargo_bottles.map(b => [b._id,b.vehicleId]), [['return',truck]])
+      assert.deepEqual(h.tables.crm_vehicle_cargo_batches.map(b => [b.direction,b.saleChannel]), [['sale_out','web'],['sale_back','web']])
+      assert.ok(h.tables.crm_vehicle_cargo_pilot.some(r => r.sharedFleetSale))
     }
   }
 })

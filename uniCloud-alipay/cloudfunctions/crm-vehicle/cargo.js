@@ -66,11 +66,37 @@ async function phoneInventory(db, vehicleId, revision, asOf, fleet) {
       corrections.set(entry.revision, { entry, direction })
     }
   }
+  // A slip issued before a vehicle reassignment retains the sale postings in force when it was printed.
+  const transfers = new Map()
+  async function originalTransferPosting(row) {
+    if (!row.correctionId || !row.reassignedVehicleId || row.reassignedVehicleId === vehicleId) throw incomplete()
+    if (!transfers.has(row.correctionId)) {
+      const log = first(await db.collection('crm_operation_logs').where({ _id:row.correctionId })
+        .field({ action:true, created_at:true, 'detail.key':true, 'detail.originalPostings':true,
+          'detail.originalSaleVehicles':true, 'detail.newPostings':true }).limit(1).get())
+      if (log?.action !== 'confirmed_sale_vehicle_reassignment_and_stocktake' ||
+          log.detail?.key !== row.correctionId || !Number.isFinite(log.created_at)) throw incomplete()
+      transfers.set(row.correctionId, log)
+    }
+    const log = transfers.get(row.correctionId)
+    if (asOf >= log.created_at) return null
+    const detail = log.detail
+    const original = detail.originalPostings?.find(p => p._id === row._id)
+    if (original?.vehicleId !== vehicleId || original.revision !== row.revision || original.at !== row.at ||
+        !['sale_out','sale_back'].includes(original.direction) ||
+        !detail.originalSaleVehicles?.some(s => s._id === original.saleId && s.vehicle_id === vehicleId) ||
+        !detail.newPostings?.some(([source, copy]) => source === row._id && copy) ||
+        !Array.isArray(original.bottles) || !original.bottles.length ||
+        !Array.isArray(row.bottles) || row.bottles.length !== original.bottles.length ||
+        original.bottles.some((b,i) => b.id !== row.bottles[i].id || b.no !== row.bottles[i].no ||
+          b.kind !== row.bottles[i].kind || b.kind !== (original.direction === 'sale_out' ? 'full' : 'empty'))) throw incomplete()
+    return original
+  }
   let readRevision = 0
   while (readRevision < revision) {
     const count = Math.min(100, revision - readRevision)
     const rows = (await db.collection(BATCHES).where({ vehicleId, revision: cmd.gt(readRevision) })
-      .field({ _id:true, revision:true, direction:true, at:true, bottles:true, actorId:true, phoneStation:true, saleId:true, receiptCorrection:true, receiptUnloadAdjustment:true })
+      .field({ _id:true, revision:true, direction:true, at:true, bottles:true, actorId:true, phoneStation:true, saleId:true, saleChannel:true, receiptCorrection:true, correctionId:true, reassignedVehicleId:true, receiptUnloadAdjustment:true })
       .orderBy('revision','asc').limit(count).get()).data
     if (rows?.length !== count) throw incomplete()
     for (const row of rows) {
@@ -86,13 +112,19 @@ async function phoneInventory(db, vehicleId, revision, asOf, fleet) {
         station.push({ ...row, bottles })
       }
       if (row.direction === 'sale_out' || row.direction === 'sale_back') {
+        // New shared sales replay their committed truck movements from either channel.
+        // Older office batches only replay when explicitly reconciled.
+        if (['web', 'phone'].includes(row.saleChannel) && !correction) station.push(row)
         rememberPosting(row)
         linkedSales.add(row.saleId)
         continue
       }
       if (row.direction === 'claim_release') {
         // A confirmed stock correction applies from its own revision. Legacy claim cleanup has no receipt effect.
-        if (row.receiptCorrection === 'release_sold_full') {
+        if (row.receiptCorrection === 'sale_vehicle_reassigned') {
+          const original = await originalTransferPosting(row)
+          if (original) station.push(original)
+        } else if (row.receiptCorrection === 'release_sold_full') {
           if (!Array.isArray(row.bottles) || !row.bottles.length || row.bottles.some(b => b.kind !== 'full')) throw incomplete()
           station.push(row)
         }
@@ -153,6 +185,8 @@ async function phoneInventory(db, vehicleId, revision, asOf, fleet) {
   for (let offset = 0; offset < sales.length; offset += 8) {
     const groups = await Promise.all(sales.slice(offset, offset + 8).map(async sale => {
       if (!sale.mobile_create_operation_key) return []
+      const link = await one(db, 'crm_vehicle_cargo_pilot', 'sale-' + sale._id)
+      if (link?.sharedFleetSale) return []
       const op = await one(db, 'crm_mobile_sale_operations', sale.mobile_create_operation_key)
       if (!op || op.sale_id !== sale._id || op.created_by !== sale.created_by || !Number.isFinite(op.created_at)) throw incomplete()
       const changes = sale.web_save_operation_key || sale.pda_append_revision

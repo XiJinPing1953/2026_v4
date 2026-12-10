@@ -132,7 +132,8 @@ function added(before, after, field) {
   return rows.filter(row => !old.has(identity(row)))
 }
 async function guardRemove(db, saleId) {
-  if (await one(db, CONTROL, 'sale-' + saleId)) refuse('销售单已有车辆流水，不能直接删除')
+  const link = await one(db, CONTROL, 'sale-' + saleId)
+  if (link && link.posted !== false) refuse('销售单已有车辆流水，不能直接删除')
 }
 function matches(sale, pilot) {
   return !!pilot.vehicleId && (sale?.vehicle_id === pilot.vehicleId || (!!sale?.car_no && no(sale.car_no) === no(pilot.plate)))
@@ -152,16 +153,21 @@ async function saleScope(tx, sale) {
 
 // Called in the existing sale source transaction, including the PDA's separate create transaction.
 async function applySale(tx, command, before, after, saleId, onForeignReturn, fromPda = false) {
-  if (!after) return guardRemove(tx, saleId)
+  if (!after) {
+    await guardRemove(tx, saleId)
+    if (await one(tx, CONTROL, 'sale-' + saleId)) await tx.collection(CONTROL).doc('sale-' + saleId).remove()
+    return
+  }
   const source = before && await one(tx, CONTROL, 'sale-' + saleId)
   if (source && (before.vehicle_id !== after.vehicle_id || no(before.car_no) !== no(after.car_no) ||
       customer(before) !== customer(after) || (before.pilot_return_origins?.length && before.customer_id !== after.customer_id) || before.biz_mode !== after.biz_mode || before.date !== after.date)) refuse('已有车辆流水的销售单不能变更车辆、客户、业务类型或日期')
   if (after.biz_mode !== 'bottle' || !(after.out_items?.length || after.back_items?.length || source)) return
   const tracking = await saleScope(tx, after)
   if (!source && !tracking) return
-  // Fleet cargo accepts sales only from the native create/append transaction.
-  // An office edit still has to preserve bottles already linked to a cargo movement.
-  if (!fromPda && tracking && (!tracking.stationPilot || await one(tx, CONTROL, 'fleet-' + tracking.vehicleId))) {
+  // Preserve the historical scope of orders saved before shared web/phone posting.
+  // A web edit of an old phone order still protects previously posted bottles.
+  if (before && !fromPda && !source?.sharedFleetSale && tracking &&
+      (!tracking.stationPilot || await one(tx, CONTROL, 'fleet-' + tracking.vehicleId))) {
     if (source) {
       added(before, after, 'out_items')
       added(before, after, 'back_items')
@@ -241,7 +247,7 @@ async function applySale(tx, command, before, after, saleId, onForeignReturn, fr
     if (!bottles.length) continue
     revision++
     await tx.collection(BATCHES).add({ _id: hash(['sale-cargo', saleId, direction, revision]), saleId, vehicleId: vehicle._id,
-      direction, revision, at: Date.now(), plate: tracking.plate, operator: after.updated_by_name || after.created_by_name || after.created_by,
+      direction, revision, ...(!before || source?.sharedFleetSale ? { saleChannel: fromPda ? 'phone' : 'web' } : {}), at: Date.now(), plate: tracking.plate, operator: after.updated_by_name || after.created_by_name || after.created_by,
       actorId: after.updated_by || after.created_by, fingerprint: hash(bottles), bottles })
   }
   if (revision !== (head?.revision || 0)) {
@@ -249,8 +255,12 @@ async function applySale(tx, command, before, after, saleId, onForeignReturn, fr
     if (head) await tx.collection(HEADS).doc(vehicle._id).update(snapshot)
     else await tx.collection(HEADS).add({ _id: vehicle._id, ...snapshot })
   }
-  if (!source && (tracking.stationPilot || revision !== (head?.revision || 0))) {
-    await tx.collection(CONTROL).add({ _id: 'sale-' + saleId, revision: tracking.revision, vehicleId: vehicle._id })
+  const posted = revision !== (head?.revision || 0)
+  if (!source && (!before || tracking.stationPilot || posted)) {
+    await tx.collection(CONTROL).add({ _id: 'sale-' + saleId, revision: tracking.revision, vehicleId: vehicle._id,
+      sharedFleetSale: !before, posted: tracking.stationPilot || posted })
+  } else if (posted && source?.posted === false) {
+    await tx.collection(CONTROL).doc('sale-' + saleId).update({ posted: true })
   }
 }
 
