@@ -24,6 +24,11 @@ function savedResult(op) {
     background_pending: pending(op), completed_steps: op.completed_steps || [], protocol: VERSION
   } }
 }
+function operationResult(op) {
+  if (op.status !== 'rejected') return savedResult(op)
+  return { code: 409, error_code: 'SALE_EDIT_REJECTED', msg: op.last_error,
+    data: { operation_id: op.operation_id, source_saved: false, protocol: VERSION } }
+}
 function createService({ db, handlers, steps, authorize, actor, now = Date.now }) {
   const one = async (table, id, database = db) => first(await database.collection(table).where({ _id: id }).limit(1).get())
   const unknown = id => ({ code: 503, error_code: 'SALE_SAVE_UNKNOWN', msg: '保存结果暂未确认，请查询原操作；请勿重新录入', data: { operation_id: id, source_saved: null, protocol: VERSION } })
@@ -42,8 +47,8 @@ function createService({ db, handlers, steps, authorize, actor, now = Date.now }
     async function lookup() {
       const op = await one(TABLE, key)
       if (!op) return null
-      if (op.payload_digest !== digest) return { code: 409, error_code: 'SALE_OPERATION_CONFLICT', msg: '原操作已绑定其他内容，请先查询原保存结果', data: { operation_id: id, source_saved: true, sale_id: op.sale_id } }
-      return savedResult(op)
+      if (op.payload_digest !== digest) return { code: 409, error_code: 'SALE_OPERATION_CONFLICT', msg: '原操作已绑定其他内容，请先查询原保存结果', data: { operation_id: id, source_saved: op.status === 'rejected' ? null : true, sale_id: op.sale_id } }
+      return operationResult(op)
     }
     state.prepare = async (tx, before, after) => {
       state.attempted = true
@@ -77,6 +82,21 @@ function createService({ db, handlers, steps, authorize, actor, now = Date.now }
     } catch (error) {
       if (state.saved) return savedResult(state.operation)
       try { const found = await lookup(); if (found) return found } catch (_) { return unknown(id) }
+      if (state.attempted && !state.commitAttempted && data.save_action === 'updateV2' &&
+          (error.cargoCode === 422 || error.error_code === 'SALE_SOURCE_CHANGED')) {
+        // The same key fences a delayed copy of this request from committing.
+        // A refused edit has no committed source snapshot for sale-history queries.
+        const rejected = { _id: key, operation_id: id, payload_digest: digest, sale_id: '',
+          save_action: data.save_action, after: {}, created_by: user._id, request_id: requestId,
+          rule_version: VERSION, status: 'rejected', last_error: error.message,
+          created_at: now(), updated_at: now() }
+        try {
+          await db.collection(TABLE).add(rejected)
+          return operationResult(rejected)
+        } catch (_) {
+          try { return await lookup() || unknown(id) } catch (_) { return unknown(id) }
+        }
+      }
       if (state.attempted) return unknown(id)
       return { code: typeof error.code === 'number' ? error.code : 503, error_code: error.error_code || 'SALE_NOT_SAVED',
         msg: error.code === 409 ? error.message : '本次尚未保存，请保留原操作重试', data: { operation_id: id, source_saved: false, protocol: VERSION } }
@@ -87,12 +107,12 @@ function createService({ db, handlers, steps, authorize, actor, now = Date.now }
     try {
       const op = await one(TABLE, keyFor(user, data.operation_id))
       if (!op) return { code: 404, error_code: 'SALE_OPERATION_NOT_FOUND', msg: '尚未查到原操作，可按原操作号继续提交', data: { source_saved: null, operation_id: data.operation_id, protocol: VERSION } }
-      return savedResult(op)
+      return operationResult(op)
     } catch (_) { return unknown(data.operation_id) }
   }
   async function run(key, { maxMs = 40000 } = {}) {
     let op = await one(TABLE, key)
-    if (!op || !pending(op) || op.next_retry_at > now()) return op
+    if (!op || !pending(op) || op.status === 'rejected' || op.next_retry_at > now()) return op
     const lease = crypto.randomBytes(16).toString('hex')
     // 7 min exceeds the platform invocation and already-started child call lifetime.
     const locked = await db.collection(TABLE).where({ _id: key, status: db.command.in(['pending', 'processing']), lease_until: db.command.lte(now()), next_retry_at: db.command.lte(now()) })

@@ -4811,6 +4811,10 @@ async function updateV2(user, data, requestId, token) {
 	saleAccounting.resolveSettlementMode(existing)
 
 	const base = payload.base || {}
+	const carNo = normalizeString(base.carNo)
+	// Older H5 drafts carry the plate without the vehicle ID.
+	const samePlate = carNo && carNo.toUpperCase() === normalizeString(existing.car_no).toUpperCase()
+	const vehicleId = normalizeString(base.vehicleId) || (samePlate ? normalizeString(existing.vehicle_id) : '')
 	let outRows = normalizeBottleRows(payload.outRows || [])
 	let backRows = normalizeBottleRows(payload.backRows || [])
 	let depositRows = normalizeDepositRows(payload.depositRows || [])
@@ -4970,8 +4974,8 @@ async function updateV2(user, data, requestId, token) {
 		delivery_customer_id: deliveryCustomer._id,
 		delivery_customer_name: deliveryCustomer.name,
 		delivery_man: deliveryMan,
-		vehicle_id: normalizeString(base.vehicleId),
-		car_no: normalizeString(base.carNo),
+		vehicle_id: vehicleId,
+		car_no: carNo,
 		biz_mode: bizMode,
 		settlement_mode: settlementMode,
 		unit_price: unitPrice,

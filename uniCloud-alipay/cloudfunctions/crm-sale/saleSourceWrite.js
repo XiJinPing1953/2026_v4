@@ -25,7 +25,7 @@ async function writeSaleSource(db, before, after, write, pickup = null) {
 			const closed = before.mobile_create_operation_key && before.mobile_create_state === 'processing'
 				&& ['pending_review', 'completed'].includes(current?.mobile_create_state)
 			const comparable = closed ? { ...current, mobile_create_state: before.mobile_create_state, updated_at: before.updated_at } : current
-			if (JSON.stringify(comparable) !== JSON.stringify(before)) throw new Error('销售单已变化，请刷新后重试')
+			if (JSON.stringify(comparable) !== JSON.stringify(before)) throw Object.assign(new Error('销售单已变化，请刷新后重试'), { code: 409, error_code: 'SALE_SOURCE_CHANGED' })
 		}
 		await guardSaleSource(tx, db.command, before, after)
 		const result = await write(tx)
@@ -35,6 +35,7 @@ async function writeSaleSource(db, before, after, write, pickup = null) {
 		} else await applySale(tx, db.command, before, after, before?._id || result.id)
 		await updateSaleRefs(tx, before?._id || result.id, before, after)
 		if (webSave) await webSave.record(tx, before, after, result)
+		if (webSave) webSave.commitAttempted = true
 		await tx.commit()
 		if (webSave) webSave.saved = true
 		return result

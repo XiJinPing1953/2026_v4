@@ -99,6 +99,98 @@ test('new edit waits for pending original effects and source update gets its own
   assert.equal(h.tables.crm_sale_records.length, 1); assert.equal(ops(h).length, 2)
   const before = JSON.stringify(h.tables); await submit(h, edit); assert.equal(JSON.stringify(h.tables), before)
 })
+test('a frozen office edit without vehicle ID can save a phone sale with linked cargo', async () => {
+  const h = make(), truck = 'vehicle-test'
+  const phone = h.input('mobile-with-cargo-001')
+  phone.payload.base.vehicleId = truck
+  phone.payload.outRows[0].weight_source = 'ble_scale'
+  const created = await h.invoke('createMobileV1', phone)
+  assert.equal(created.code, 0, JSON.stringify(created))
+  const id = created.data.sale_id
+  const cargo = { vehicleId: truck, plate: 'TEST', revision: 1, changedAt: 1 }
+  h.tables.crm_vehicle_cargo_pilot = [{ _id: 'fleet-' + truck, ...cargo }, { _id: 'sale-' + id, ...cargo }]
+
+  const payload = structuredClone(phone.payload)
+  Object.assign(payload.base, { vehicleId: '', remark: '办公室补备注' })
+  const edit = { operation_id: 'web-edit-linked-cargo-001', save_action: 'updateV2',
+    payload: { recordId: id, payload, ignore_bottle_flow_warning: true } }
+  assert.equal((await h.invoke('getWebSaveResultV1', { operation_id: edit.operation_id }, 'admin')).code, 404)
+  const result = await submit(h, edit)
+  assert.equal(result.code, 0, JSON.stringify(result))
+  assert.equal(result.data.sale_id, id)
+  assert.equal(h.tables.crm_sale_records[0].vehicle_id, truck)
+  assert.equal(h.tables.crm_sale_records[0].remark, payload.base.remark)
+  assert.equal((await submit(h, edit)).data.operation_id, edit.operation_id)
+  assert.equal(h.tables.crm_sale_records.length, 1)
+  assert.equal(ops(h).length, 1)
+  assert.equal(h.tables.crm_vehicle_cargo_batches?.length || 0, 0)
+})
+
+test('changing the plate on an office edit of a linked phone sale returns a stable rejection', async () => {
+  const h = make(), truck = 'vehicle-test'
+  const phone = h.input('mobile-with-cargo-002')
+  phone.payload.base.vehicleId = truck
+  phone.payload.outRows[0].weight_source = 'ble_scale'
+  const created = await h.invoke('createMobileV1', phone)
+  assert.equal(created.code, 0, JSON.stringify(created))
+  const id = created.data.sale_id
+  const cargo = { vehicleId: truck, plate: 'TEST', revision: 1, changedAt: 1 }
+  h.tables.crm_vehicle_cargo_pilot = [{ _id: 'fleet-' + truck, ...cargo }, { _id: 'sale-' + id, ...cargo }]
+
+  const payload = structuredClone(phone.payload)
+  Object.assign(payload.base, { vehicleId: '', carNo: 'OTHER' })
+  const edit = { operation_id: 'web-edit-linked-cargo-002', save_action: 'updateV2',
+    payload: { recordId: id, payload, ignore_bottle_flow_warning: true } }
+  const sourceBefore = structuredClone(h.tables.crm_sale_records[0])
+  const result = await submit(h, edit)
+  assert.equal(result.code, 409, JSON.stringify(result))
+  assert.equal(result.data.source_saved, false)
+  assert.match(result.msg, /不能变更车辆/)
+  assert.deepEqual(h.tables.crm_sale_records[0], sourceBefore)
+  assert.deepEqual(await h.invoke('getWebSaveResultV1', { operation_id: edit.operation_id }, 'admin'), result)
+  assert.deepEqual(await submit(h, edit), result)
+  await h.drain()
+  assert.equal(ops(h).length, 1)
+  assert.equal(ops(h)[0].status, 'rejected')
+})
+
+test('a stored rejection prevents a delayed copy from committing the same edit', async () => {
+  let onCommit, resumeCommit
+  const enteredCommit = new Promise(resolve => { onCommit = resolve })
+  const allowCommit = new Promise(resolve => { resumeCommit = resolve })
+  const operationId = 'web-edit-concurrent-rejection'
+  const h = make({ beforeCommit: async journal => {
+    if (!journal.some(write => write.name === 'crm_web_sale_operations' && write.row.operation_id === operationId)) return
+    onCommit()
+    await allowCommit
+  } })
+  const truck = 'vehicle-test', phone = h.input('mobile-cargo-race-001')
+  phone.payload.base.vehicleId = truck
+  const created = await h.invoke('createMobileV1', phone)
+  assert.equal(created.code, 0, JSON.stringify(created))
+  const id = created.data.sale_id
+  const payload = structuredClone(phone.payload)
+  Object.assign(payload.base, { vehicleId: '', carNo: 'OTHER' })
+  const edit = { operation_id: operationId, save_action: 'updateV2',
+    payload: { recordId: id, payload, ignore_bottle_flow_warning: true } }
+  const original = structuredClone(h.tables.crm_sale_records[0])
+
+  const delayed = submit(h, edit)
+  await enteredCommit
+  let rejection
+  try {
+    h.tables.crm_vehicle_cargo_pilot = [{ _id: 'sale-' + id, vehicleId: truck, plate: 'TEST', revision: 1, changedAt: 1 }]
+    rejection = await submit(h, edit)
+    assert.equal(rejection.data.source_saved, false)
+    assert.match(rejection.msg, /不能变更车辆/)
+  } finally {
+    resumeCommit()
+  }
+  assert.deepEqual(await delayed, rejection)
+  assert.deepEqual(h.tables.crm_sale_records[0], original)
+  assert.equal(ops(h).length, 1)
+})
+
 test('settlement repeat has one source revision and one receipt, without replaying collection or credit calls', async () => {
   const h = make(), created = await submit(h)
   const data = { operation_id: 'web-settlement-0001', save_action: 'updateSettlementV1', payload: {
