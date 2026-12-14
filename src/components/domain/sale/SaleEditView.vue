@@ -168,7 +168,17 @@
 				</AppSection>
 
 					<view class="submit-footer">
-						<AppButton size="md" kind="neutral" @click="onCancel" :disabled="submitting">取消</AppButton>
+						<AppButton size="md" kind="neutral" @click="onCancel" :disabled="submitting || fleetBackfillLoading">取消</AppButton>
+						<AppButton
+							v-if="canShowFleetBackfillButton"
+							size="md"
+							kind="neutral"
+							@click="onOpenFleetBackfillPreview"
+							:loading="fleetBackfillLoading"
+							:disabled="submitting"
+						>
+							历史补录核查
+						</AppButton>
 						<AppButton
 							v-if="canSaveBusiness"
 							size="md"
@@ -192,6 +202,97 @@
 					</view>
 			</view>
 		</view>
+
+		<view v-if="fleetBackfillModal.visible" class="backfill-mask" @click="closeFleetBackfillModal">
+			<view class="backfill-dialog" @click.stop>
+				<view class="backfill-dialog__header">
+					<text class="backfill-dialog__title">五车历史补录核查</text>
+					<text class="backfill-dialog__subtitle">
+						{{ fleetBackfillModal.data?.vehicle?.plate }} · {{ fleetBackfillModal.data?.date }} · {{ fleetBackfillModal.data?.customer?.deliveryName }}
+					</text>
+				</view>
+
+				<scroll-view scroll-y class="backfill-dialog__body">
+					<view v-if="fleetBackfillModal.data?.blockReasons?.length" class="backfill-alert backfill-alert--danger">
+						<text class="backfill-alert__title">存在阻塞项，暂不能提交：</text>
+						<text v-for="(item, idx) in fleetBackfillModal.data.blockReasons" :key="'blk-' + idx" class="backfill-alert__item">• {{ item }}</text>
+					</view>
+
+					<view v-if="fleetBackfillModal.data?.warnings?.length" class="backfill-alert backfill-alert--warn">
+						<text class="backfill-alert__title">核对提醒：</text>
+						<text v-for="(item, idx) in fleetBackfillModal.data.warnings" :key="'warn-' + idx" class="backfill-alert__item">• {{ item }}</text>
+					</view>
+
+					<view class="backfill-summary-grid">
+						<view class="backfill-summary-item">
+							<text class="backfill-summary-item__label">出瓶 / 回瓶净重</text>
+							<text class="backfill-summary-item__value">
+								{{ fleetBackfillModal.data?.amounts?.outNetTotal ?? 0 }} / {{ fleetBackfillModal.data?.amounts?.backNetTotal ?? 0 }} kg
+							</text>
+						</view>
+						<view class="backfill-summary-item">
+							<text class="backfill-summary-item__label">预计应收金额</text>
+							<text class="backfill-summary-item__value">
+								{{ fleetBackfillModal.data?.settlementMode === 'customer_flow' ? '流量结算（¥0.00）' : '¥' + Number(fleetBackfillModal.data?.amounts?.shouldReceive || 0).toFixed(2) }}
+							</text>
+						</view>
+					</view>
+
+					<view v-if="fleetBackfillModal.data?.outChecks?.length" class="backfill-block">
+						<text class="backfill-block__title">出瓶核查（{{ fleetBackfillModal.data.outChecks.length }} 只）</text>
+						<view v-for="row in fleetBackfillModal.data.outChecks" :key="'out-' + row.bottle_no" class="backfill-row">
+							<text class="backfill-row__no">{{ row.bottle_no }}</text>
+							<text class="backfill-row__detail" :class="{ 'is-error': !row.ok }">{{ row.detail }}</text>
+						</view>
+					</view>
+
+					<view v-if="fleetBackfillModal.data?.backChecks?.length" class="backfill-block">
+						<text class="backfill-block__title">回瓶历史归属核查（{{ fleetBackfillModal.data.backChecks.length }} 只）</text>
+						<view v-for="row in fleetBackfillModal.data.backChecks" :key="'back-' + row.bottle_no" class="backfill-row">
+							<text class="backfill-row__no">{{ row.bottle_no }}</text>
+							<text class="backfill-row__detail" :class="{ 'is-error': !row.ok }">{{ row.detail }}</text>
+						</view>
+					</view>
+
+					<view v-if="fleetBackfillModal.data?.expectedClosedAnomalies?.length" class="backfill-block">
+						<text class="backfill-block__title">预计自动消除「缺回瓶」异常（{{ fleetBackfillModal.data.expectedClosedAnomalies.length }} 条）</text>
+						<text class="backfill-block__text">
+							瓶号：{{ fleetBackfillModal.data.expectedClosedAnomalies.map(a => a.bottle_no).join('、') }}
+						</text>
+					</view>
+
+					<view class="backfill-block">
+						<text class="backfill-block__title">车上清单变化</text>
+						<text class="backfill-block__text">
+							当前车上：{{ fleetBackfillModal.data?.currentOnboard?.length ? fleetBackfillModal.data.currentOnboard.map(b => b.no).join('、') : '0 瓶' }}
+						</text>
+						<text class="backfill-block__text">
+							{{ fleetBackfillModal.syncLoadAndUnload ? '提交后预计车上：' + (fleetBackfillModal.data?.projectedOnboard?.length ? fleetBackfillModal.data.projectedOnboard.map(b => b.no).join('、') : '0 瓶') : '未勾选同步装卸：未在车上的出瓶不记装车，未卸回瓶将挂回车上清单' }}
+						</text>
+					</view>
+
+					<view class="backfill-option" @click="fleetBackfillModal.syncLoadAndUnload = !fleetBackfillModal.syncLoadAndUnload">
+						<view class="backfill-checkbox" :class="{ 'is-checked': fleetBackfillModal.syncLoadAndUnload }">
+							<text v-if="fleetBackfillModal.syncLoadAndUnload" class="backfill-checkbox__mark">✓</text>
+						</view>
+						<text class="backfill-option__label">同趟补记本次出瓶装车，并同步卸下本次回瓶</text>
+					</view>
+				</scroll-view>
+
+				<view class="backfill-dialog__footer">
+					<AppButton size="md" kind="neutral" @click="closeFleetBackfillModal" :disabled="submitting">返回修改</AppButton>
+					<AppButton
+						size="md"
+						kind="primary"
+						@click="onConfirmFleetBackfill"
+						:loading="submitting"
+						:disabled="!fleetBackfillModal.data?.canCommit || submitting"
+					>
+						确认原子提交
+					</AppButton>
+				</view>
+			</view>
+		</view>
 	</AppPage>
 </template>
 
@@ -204,7 +305,7 @@ import AppCard from '@/components/base/AppCard.vue'
 import AppButton from '@/components/base/AppButton.vue'
 import { useAuthGuard } from '@/composables/useAuthGuard'
 import { normalizeBottleNo } from '@/services/models'
-import { createSaleV2, getSaleV2, updateSaleV2, updateSaleSettlementV1, getCustomerDepositV1, retrySaleOffsetSyncV1, retrySaleOffsetUseV1 } from '@/services/sale'
+import { createSaleV2, getSaleV2, updateSaleV2, updateSaleSettlementV1, getCustomerDepositV1, retrySaleOffsetSyncV1, retrySaleOffsetUseV1, previewFleetBackfillV1 } from '@/services/sale'
 import { preserveEditedSaleRowLocations } from '@/services/pda/location'
 import { listOffsetCreditPoolV1 } from '@/services/customerSettlement'
 import { saleSaveWarning, pendingSaleOffsetActions } from '@/services/models/saleSaveWarning'
@@ -283,6 +384,12 @@ const depositRows = ref([])
 const agentSaleRows = ref([])
 const submitting = ref(false)
 const submittingMode = ref('')
+const fleetBackfillLoading = ref(false)
+const fleetBackfillModal = ref({
+	visible: false,
+	data: null,
+	syncLoadAndUnload: true
+})
 const pendingWebSave = ref(false)
 const webSaveReview = ref(null)
 const savedThisPage = ref(false)
@@ -325,6 +432,11 @@ const canEditOffsetEnabled = computed(() =>
 const canSaveBusiness = computed(() =>
 	recordId.value ? canUpdateBusiness.value : canCreateBusiness.value
 )
+const canShowFleetBackfillButton = computed(() => {
+	if (recordId.value || !canSaveBusiness.value || !showBottleBlocks.value) return false
+	if (pendingWebSave.value || savedThisPage.value || webSaveReview.value?.pending) return false
+	return Boolean(String(form.value?.vehicleNo || '').trim())
+})
 const canSaveSettlement = computed(() => canEditSettlement.value)
 const submittingBusiness = computed(() => submitting.value && submittingMode.value === 'business')
 const submittingSettlement = computed(() => submitting.value && submittingMode.value === 'settlement')
@@ -887,6 +999,99 @@ async function recoverWebSave() {
 	} finally { submitting.value = false; refreshPendingWebSave() }
 }
 
+async function onOpenFleetBackfillPreview() {
+	if (submitting.value || fleetBackfillLoading.value || savedThisPage.value || !canShowFleetBackfillButton.value) return
+	if (pendingWebSave.value) return recoverWebSave()
+	if (!form.value.date) {
+		uni.showToast({ title: '请选择销售日期', icon: 'none' })
+		return
+	}
+	if (!form.value.customerId) {
+		uni.showToast({ title: '请从列表选择客户', icon: 'none' })
+		return
+	}
+	if (showSettlementBlocks.value) {
+		syncSettlementStatusForSubmit()
+		const validation = validateSettlement()
+		if (!validation.ok) {
+			uni.showToast({ title: validation.msg || '结算金额与付款状态不一致', icon: 'none' })
+			return
+		}
+	}
+	fleetBackfillLoading.value = true
+	try {
+		const res = await previewFleetBackfillV1({
+			form: form.value,
+			flow: flow.value,
+			truck: truck.value,
+			settlement: { ...settlement.value, applyOffsetCredit: false },
+			outItems: outItems.value,
+			backItems: backItems.value,
+			depositRows: depositRows.value,
+			agentSaleRows: agentSaleRows.value
+		})
+		if (res?.code !== 0 || !res?.data) {
+			await uni.showModal({ title: '无法进行历史补录核查', content: res?.msg || '核查失败，请检查表单内容', showCancel: false })
+			return
+		}
+		fleetBackfillModal.value = {
+			visible: true,
+			data: res.data,
+			syncLoadAndUnload: true
+		}
+	} catch (err) {
+		const failure = resolveSubmitFailure(err)
+		await uni.showModal({ title: '历史补录核查失败', content: failure.message || '网络异常，请重试', showCancel: false })
+	} finally {
+		fleetBackfillLoading.value = false
+	}
+}
+
+function closeFleetBackfillModal() {
+	if (submitting.value) return
+	fleetBackfillModal.value.visible = false
+}
+
+async function onConfirmFleetBackfill() {
+	if (submitting.value || savedThisPage.value || !fleetBackfillModal.value.data?.canCommit) return
+	const syncAll = Boolean(fleetBackfillModal.value.syncLoadAndUnload)
+	submittingMode.value = 'business'
+	submitting.value = true
+	try {
+		const result = await submitSale(true, {
+			enabled: true,
+			backfillLoad: syncAll,
+			autoUnloadBack: syncAll
+		})
+		if (result?.code !== 0) {
+			await uni.showModal({ title: '历史补录未保存', content: result?.msg || '保存失败，请核对后重试', showCancel: false })
+			return
+		}
+		try {
+			uni.setStorageSync(SALE_LIST_REFRESH_KEY, String(Date.now()))
+		} catch (_) {
+			// ignore storage failures
+		}
+		fleetBackfillModal.value.visible = false
+		const warning = saleSaveWarning(result)
+		if (warning) {
+			await showSaleSaveWarning(result, '历史补录已保存，后续处理待核对')
+		} else {
+			uni.showToast({ title: '历史补录提交成功', icon: 'success' })
+		}
+		savedThisPage.value = true
+		acknowledgeWebSave(result)
+		navigateAfterSave()
+	} catch (err) {
+		const failure = resolveSubmitFailure(err)
+		await uni.showModal({ title: '历史补录失败', content: failure.message || '保存失败', showCancel: false })
+	} finally {
+		submitting.value = false
+		submittingMode.value = ''
+		refreshPendingWebSave()
+	}
+}
+
 async function onSubmitBusiness() {
 	if (submitting.value || savedThisPage.value || webSaveReview.value?.pending || !canSaveBusiness.value) return
 	if (pendingWebSave.value) return recoverWebSave()
@@ -1121,7 +1326,7 @@ function navigateAfterSave() {
 	uni.navigateBack({ delta: 1 })
 }
 
-async function submitSale(ignoreBottleFlowWarning = false) {
+async function submitSale(ignoreBottleFlowWarning = false, fleetBackfill = null) {
 	const ticketImageIds = await ensureTicketImagesUploaded()
 	const preservedOutItems = recordId.value
 		? preserveEditedSaleRowLocations(outItems.value, {
@@ -1158,7 +1363,7 @@ async function submitSale(ignoreBottleFlowWarning = false) {
 	try {
 		const result = await (recordId.value
 			? updateSaleV2({ _id: recordId.value, draft: payload, ignoreBottleFlowWarning, scanLocationManaged: true, webOperation: true })
-			: createSaleV2(payload, { ignoreBottleFlowWarning, webOperation: true }))
+			: createSaleV2(payload, { ignoreBottleFlowWarning, webOperation: true, fleetBackfill }))
 		return result
 	} catch (err) {
 		const wrapped = new Error('云函数调用失败')
@@ -1805,4 +2010,177 @@ function buildBottleFlowWarningContent(result) {
 }
 /* #endif */
 .save-locked { pointer-events: none; opacity: 0.65; }
+.backfill-mask {
+	position: fixed;
+	inset: 0;
+	z-index: 1200;
+	background: rgba(15, 23, 42, 0.55);
+	display: flex;
+	align-items: center;
+	justify-content: center;
+	padding: 24rpx;
+}
+.backfill-dialog {
+	width: 100%;
+	max-width: 960rpx;
+	max-height: 86vh;
+	background: #ffffff;
+	border-radius: 24rpx;
+	display: flex;
+	flex-direction: column;
+	overflow: hidden;
+	box-shadow: 0 24rpx 64rpx rgba(15, 23, 42, 0.25);
+}
+.backfill-dialog__header {
+	padding: 28rpx 32rpx 20rpx;
+	border-bottom: 1rpx solid #e2e8f0;
+	display: flex;
+	flex-direction: column;
+	gap: 6rpx;
+}
+.backfill-dialog__title {
+	font-size: 32rpx;
+	font-weight: 700;
+	color: #0f172a;
+}
+.backfill-dialog__subtitle {
+	font-size: 24rpx;
+	color: #64748b;
+}
+.backfill-dialog__body {
+	padding: 24rpx 32rpx;
+	max-height: 58vh;
+	box-sizing: border-box;
+}
+.backfill-alert {
+	padding: 18rpx 20rpx;
+	border-radius: 14rpx;
+	margin-bottom: 20rpx;
+	display: flex;
+	flex-direction: column;
+	gap: 6rpx;
+}
+.backfill-alert--danger {
+	background: #fef2f2;
+	border: 1rpx solid #fecaca;
+	color: #b91c1c;
+}
+.backfill-alert--warn {
+	background: #fffbeb;
+	border: 1rpx solid #fde68a;
+	color: #b45309;
+}
+.backfill-alert__title {
+	font-size: 24rpx;
+	font-weight: 700;
+}
+.backfill-alert__item {
+	font-size: 23rpx;
+	line-height: 1.5;
+}
+.backfill-summary-grid {
+	display: grid;
+	grid-template-columns: repeat(2, minmax(0, 1fr));
+	gap: 16rpx;
+	margin-bottom: 20rpx;
+}
+.backfill-summary-item {
+	background: #f8fafc;
+	border: 1rpx solid #e2e8f0;
+	border-radius: 14rpx;
+	padding: 16rpx 20rpx;
+	display: flex;
+	flex-direction: column;
+	gap: 6rpx;
+}
+.backfill-summary-item__label {
+	font-size: 22rpx;
+	color: #64748b;
+}
+.backfill-summary-item__value {
+	font-size: 28rpx;
+	font-weight: 700;
+	color: #0f172a;
+}
+.backfill-block {
+	margin-bottom: 20rpx;
+	padding: 18rpx 20rpx;
+	border-radius: 14rpx;
+	background: #f8fafc;
+	border: 1rpx solid #e2e8f0;
+	display: flex;
+	flex-direction: column;
+	gap: 8rpx;
+}
+.backfill-block__title {
+	font-size: 25rpx;
+	font-weight: 700;
+	color: #1e293b;
+}
+.backfill-block__text {
+	font-size: 23rpx;
+	color: #475569;
+	line-height: 1.5;
+}
+.backfill-row {
+	display: flex;
+	align-items: flex-start;
+	gap: 14rpx;
+	font-size: 23rpx;
+	line-height: 1.5;
+}
+.backfill-row__no {
+	min-width: 72rpx;
+	font-weight: 700;
+	color: #0f172a;
+}
+.backfill-row__detail {
+	flex: 1;
+	color: #334155;
+}
+.backfill-row__detail.is-error {
+	color: #dc2626;
+	font-weight: 600;
+}
+.backfill-option {
+	display: flex;
+	align-items: center;
+	gap: 14rpx;
+	padding: 18rpx 20rpx;
+	border-radius: 14rpx;
+	background: #eff6ff;
+	border: 1rpx solid #bfdbfe;
+	margin-bottom: 8rpx;
+}
+.backfill-checkbox {
+	width: 34rpx;
+	height: 34rpx;
+	border-radius: 8rpx;
+	border: 2rpx solid #2563eb;
+	background: #ffffff;
+	display: flex;
+	align-items: center;
+	justify-content: center;
+	flex-shrink: 0;
+}
+.backfill-checkbox.is-checked {
+	background: #2563eb;
+}
+.backfill-checkbox__mark {
+	color: #ffffff;
+	font-size: 22rpx;
+	font-weight: 700;
+}
+.backfill-option__label {
+	font-size: 25rpx;
+	font-weight: 600;
+	color: #1e3a8a;
+}
+.backfill-dialog__footer {
+	padding: 20rpx 32rpx 28rpx;
+	border-top: 1rpx solid #e2e8f0;
+	display: flex;
+	justify-content: flex-end;
+	gap: 16rpx;
+}
 </style>

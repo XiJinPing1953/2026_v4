@@ -191,6 +191,88 @@ test('a fleet cargo rejection on web createV2 returns a stable 409 rejection ins
   assert.equal(ops(h)[0].status, 'rejected')
 })
 
+test('fleet backfill preview and atomic commit handle historically filled returns and reject non-customer returns', async () => {
+  const h = make(), truck = 'vehicle-backfill'
+  h.tables.crm_vehicles = [{ _id: truck, plate_no: '冀A24036', is_active: true }]
+  h.tables.crm_vehicle_cargo_pilot = [{ _id: 'fleet-' + truck, vehicleId: truck, plate: '冀A24036', revision: 1, changedAt: 1, active: true }]
+  h.tables.crm_bottles.push(
+    { _id: 'b-300', bottle_no: '300', tare_weight: 360, is_active: true, status: 'in_station', current_customer_id: '', current_customer_name: '' },
+    { _id: 'b-301', bottle_no: '301', tare_weight: 360, is_active: true, status: 'in_station', current_customer_id: '', current_customer_name: '' },
+    { _id: 'b-293', bottle_no: '293', tare_weight: 360, is_active: true, status: 'in_station', current_customer_id: '', current_customer_name: '' },
+    { _id: 'b-999', bottle_no: '999', tare_weight: 120, is_active: true, status: 'at_customer', current_customer_id: 'other-customer', current_customer_name: '其他客户' }
+  )
+  h.tables.crm_vehicle_cargo_heads = [{ _id: truck, revision: 1, bottles: [{ id: 'b-300', no: '300', kind: 'full' }], pilotHistory: true }]
+  h.tables.crm_vehicle_cargo_bottles = [{ _id: 'b-300', no: '300', vehicleId: truck, kind: 'full' }]
+  h.tables.crm_bottle_movements = [
+    { _id: 'mv-1', bottle_no: '293', type: 'out', date: '2026-12-06', customer_id: 'customer-1', customer_name: '测试客户', created_at: 1000 },
+    { _id: 'mv-2', bottle_no: '293', type: 'fill', date: '2026-12-14', customer_id: '', customer_name: '', created_at: 2000 }
+  ]
+  h.tables.crm_bottle_anomalies = [
+    { _id: 'anom-293', bottle_no: '293', date: '2026-12-14', anomaly_type: 'missing_back', status: 'open', note: '未回瓶直接灌装' }
+  ]
+
+  // 1. 非本客户历史瓶 999：预览阻塞 + 直接提交返回 409 且零写入
+  const badPayload = {
+    base: { date: '2026-12-13', customerId: 'customer-1', customerName: '测试客户', bizMode: 'bottle', priceUnit: 'kg', unitPrice: 8.5, carNo: '冀A 24036' },
+    outRows: [{ bottle_no: '300', gross: 525, tare: 360, net: 165 }],
+    backRows: [{ bottle_no: '999', gross: 125, tare: 120, net: 5 }]
+  }
+  const badPreview = await h.invoke('previewFleetBackfillV1', badPayload, 'admin')
+  assert.equal(badPreview.code, 0, JSON.stringify(badPreview))
+  assert.equal(badPreview.data.canCommit, false)
+  assert.match(badPreview.data.blockReasons[0], /999.*不在本单送达客户名下/)
+
+  const badCommit = await submit(h, {
+    operation_id: 'web-backfill-bad-001',
+    save_action: 'createV2',
+    payload: { ...badPayload, fleet_backfill: { enabled: true, backfill_load: true, auto_unload_back: true } }
+  })
+  assert.equal(badCommit.code, 409, JSON.stringify(badCommit))
+  assert.equal(badCommit.data.source_saved, false)
+  assert.equal(h.tables.crm_sale_records.length, 0)
+  assert.equal(h.tables.crm_vehicle_cargo_batches?.length || 0, 0)
+
+  // 2. 合法历史补录（300 在车上 + 301 缺装车 + 293 历史上归本客户且已灌装）
+  const goodPayload = {
+    base: { date: '2026-12-13', customerId: 'customer-1', customerName: '测试客户', bizMode: 'bottle', priceUnit: 'kg', unitPrice: 8.5, carNo: '冀A 24036', paymentMethod: 'on_account', paymentStatus: 'unpaid', amountReceived: 0 },
+    outRows: [
+      { bottle_no: '300', gross: 525, tare: 360, net: 165 },
+      { bottle_no: '301', gross: 500, tare: 360, net: 140 }
+    ],
+    backRows: [{ bottle_no: '293', gross: 360, tare: 360, net: 0 }]
+  }
+  const goodPreview = await h.invoke('previewFleetBackfillV1', goodPayload, 'admin')
+  assert.equal(goodPreview.code, 0, JSON.stringify(goodPreview))
+  assert.equal(goodPreview.data.canCommit, true)
+  assert.deepEqual(goodPreview.data.needLoadNos, ['301'])
+  assert.equal(goodPreview.data.expectedClosedAnomalies.length, 1)
+  assert.equal(goodPreview.data.projectedOnboard.length, 0)
+
+  const committed = await submit(h, {
+    operation_id: 'web-backfill-good-001',
+    save_action: 'createV2',
+    payload: { ...goodPayload, fleet_backfill: { enabled: true, backfill_load: true, auto_unload_back: true } }
+  })
+  assert.equal(committed.code, 0, JSON.stringify(committed))
+  assert.equal(committed.data.source_saved, true)
+  assert.equal(h.tables.crm_sale_records.length, 1)
+  assert.equal(h.tables.crm_sale_records[0].car_no, '冀A24036')
+  assert.equal(h.tables.crm_sale_records[0].vehicle_id, truck)
+  assert.deepEqual(h.tables.crm_vehicle_cargo_batches.map(b => b.direction), ['load', 'sale_out', 'sale_back', 'unload'])
+  assert.equal(h.tables.crm_vehicle_cargo_heads[0].revision, 5)
+  assert.equal(h.tables.crm_vehicle_cargo_heads[0].bottles.length, 0)
+  assert.equal(h.tables.crm_vehicle_cargo_bottles.length, 0)
+  // 幂等重放不产生第二张单或额外流水
+  const replay = await submit(h, {
+    operation_id: 'web-backfill-good-001',
+    save_action: 'createV2',
+    payload: { ...goodPayload, fleet_backfill: { enabled: true, backfill_load: true, auto_unload_back: true } }
+  })
+  assert.equal(replay.code, 0)
+  assert.equal(h.tables.crm_sale_records.length, 1)
+  assert.equal(h.tables.crm_vehicle_cargo_batches.length, 4)
+})
+
 test('a stored rejection prevents a delayed copy from committing the same edit', async () => {
   let onCommit, resumeCommit
   const enteredCommit = new Promise(resolve => { onCommit = resolve })

@@ -5,6 +5,7 @@ const { assertCustomerAdjustmentSourceMutable } = require('./customerAdjustmentG
 const { bottleNumbers, indexedSales } = require('./saleBottleIndexLocal')
 const { advanceSaleBottleIndex } = require('./buildSaleBottleIndex')
 const { writeSaleSource } = require('./saleSourceWrite')
+const fleetBackfill = require('./fleetBackfill')
 const webSave = require('./webSaleSave')
 const { webStartLossDateFrom, webStartLossJobKey, runStartLossStep } = require('./webStartLossScope')
 const { assertOffsetSourceEditable, financialIdentity } = require('./saleOffsetGuard')
@@ -58,6 +59,7 @@ const APPLY_OFFSET_CREDIT_PAGE = '/pages/sale/apply-offset-credit'
 const AGENT_SALE_BACKFILL_ROLES = new Set(['superadmin'])
 const AGENT_SALE_BACKFILL_CONFIRM_TEXT = 'BACKFILL_AGENT_SALE_BOTTLE_MOVEMENTS'
 const PAGE_ACTION_RULES = {
+	previewFleetBackfillV1: [{ pagePath: '/pages/sale/edit', action: 'create' }],
 	saveWebV1: [{ pagePath: '/pages/sale/edit', action: 'create' }, { pagePath: '/pages/sale/edit', action: 'update' }, { pagePath: '/pages/sale/settlement', action: 'update' }],
 	getWebSaveResultV1: [{ pagePath: '/pages/sale/edit', action: 'create' }, { pagePath: '/pages/sale/edit', action: 'update' }, { pagePath: '/pages/sale/settlement', action: 'update' }],
 	listPdaV1: [{ pagePath: "/pages/pda/sale-create", action: "view" }],
@@ -2894,6 +2896,61 @@ async function resyncSaleVoucherById(user, saleId, requestId) {
 	return { code: 0, data: { sale_id: id } }
 }
 
+async function previewFleetBackfillV1(user, payload = {}) {
+	void user
+	const base = payload.base || {}
+	const outRows = normalizeBottleRows(payload.outRows || [])
+	const backRows = normalizeBottleRows(payload.backRows || [])
+	const customerId = normalizeString(base.customerId)
+	if (!customerId) return { code: 400, msg: '客户必选' }
+	const customerRefs = await resolveSaleCustomerRefs(customerId)
+	if (!customerRefs.ok) return { code: customerRefs.code || 400, msg: customerRefs.msg }
+	const customer = customerRefs.billingCustomer
+	const deliveryCustomer = customerRefs.deliveryCustomer
+	const bizMode = inferBizMode(base, outRows, backRows, [])
+	if (bizMode !== 'bottle') return { code: 400, msg: '历史补录核查仅支持瓶装模式' }
+	const defaultPricing = resolveSaleDefaultPricing({ deliveryCustomer, billingCustomer: customer })
+	const priceUnit = normalizeSalePriceUnit(base.priceUnit) || defaultPricing.priceUnit || 'kg'
+	const settlementMode = priceUnit === 'm3' ? 'customer_flow' : normalizeSettlementMode(base.settlementMode, 'sale')
+	const submittedUnitPrice = toNumber(base.unitPrice, null)
+	const unitPrice = submittedUnitPrice > 0 ? submittedUnitPrice : toNumber(defaultPricing.unitPrice, 0)
+	const roundingAmount = settlementMode === 'customer_flow' ? 0 : Math.max(toNumber(base.roundingAmount ?? base.rounding_amount, 0), 0)
+	const amountsRaw = computeAmounts({
+		settlementMode,
+		bizMode,
+		priceUnit,
+		unitPrice,
+		outItems: outRows,
+		backItems: backRows,
+		agentRows: [],
+		truckSaleNet: 0,
+		truckOutGross: 0,
+		truckBackGross: 0,
+		truckSettleTare: null,
+		truckSettleGross: null,
+		flow: computeFlow({}, priceUnit),
+		roundingAmount
+	})
+	return fleetBackfill.previewFleetBackfill({
+		db,
+		command: dbCmd,
+		payload,
+		deliveryCustomer,
+		customer,
+		outRows,
+		backRows,
+		settlementMode,
+		amounts: {
+			outNetTotal: amountsRaw.out_net_total,
+			backNetTotal: amountsRaw.back_net_total,
+			totalNetWeight: amountsRaw.total_net_weight,
+			outAmount: amountsRaw.out_amount,
+			backAmount: amountsRaw.back_amount,
+			shouldReceive: amountsRaw.should_receive
+		}
+	})
+}
+
 async function createV2(user, payload, requestId, token, options = {}) {
 	const base = payload.base || {}
 	const outRows = options.mobile ? payload.outRows : normalizeBottleRows(payload.outRows || [])
@@ -2901,6 +2958,14 @@ async function createV2(user, payload, requestId, token, options = {}) {
 	let depositRows = normalizeDepositRows(payload.depositRows || [])
 	let agentRows = normalizeAgentRows(payload.agentSaleRows || [])
 	const ignoreBottleFlowWarning = toBoolean(payload.ignore_bottle_flow_warning ?? payload.ignoreBottleFlowWarning, false)
+	const fleetBackfillOptions = payload.fleet_backfill?.enabled === true && !options.mobile
+		? {
+			enabled: true,
+			backfillLoad: payload.fleet_backfill.backfill_load !== false,
+			autoUnloadBack: payload.fleet_backfill.auto_unload_back !== false,
+			operatorName: user.name || user.username || user._id
+		}
+		: null
 
 	const date = normalizeString(base.date)
 	if (!date) return { code: 400, msg: '日期必填' }
@@ -2980,11 +3045,11 @@ async function createV2(user, payload, requestId, token, options = {}) {
 			backRows: pickupPreview?.numbers.size ? backRows.filter(row => !pickupPreview.numbers.has(row.bottle_no)) : backRows
 		})
 		: []
-	if (!ignoreBottleFlowWarning && bottleFlowWarnings.length > 0) {
+	if (!ignoreBottleFlowWarning && !fleetBackfillOptions && bottleFlowWarnings.length > 0) {
 		return buildBottleFlowWarningResponse(bottleFlowWarnings)
 	}
 
-	if (bizMode === 'bottle' && !options.mobile && !await isCargoPilotVehicle(base)) {
+	if (bizMode === 'bottle' && !options.mobile && !fleetBackfillOptions && !await isCargoPilotVehicle(base)) {
 		const ensureRes = await ensureBottlesExist({
 			customerId: deliveryCustomer._id,
 			customerName: deliveryCustomer.name,
@@ -3121,7 +3186,7 @@ async function createV2(user, payload, requestId, token, options = {}) {
 	}
 
 	const res = options.insertSource ? await options.insertSource(doc, pickupPreview)
-		: await writeSaleSource(db, null, doc, tx => tx.collection('crm_sale_records').add(doc))
+		: await writeSaleSource(db, null, doc, tx => tx.collection('crm_sale_records').add(doc), null, fleetBackfillOptions)
 	const saleDoc = { ...doc, _id: res.id }
 	if (webSave.context.getStore()?.saved) return { code: 0, data: { _id: res.id } }
 	const mobileCapability = options.getSideEffectCapability?.() || null
@@ -5809,6 +5874,7 @@ const main = async (event, context) => {
 	await directory.initialize(rawDb, user, event, 'crm-sale')
 
 	if (action === 'advanceSaleBottleIndexV1') return { code: 0, data: await advanceSaleBottleIndex(db, data.batchSize, data.reverify === true) }
+	if (action === 'previewFleetBackfillV1') return previewFleetBackfillV1(user, data)
 	if (action === 'saveWebV1') return webSaleService.submit(user, data, requestId, token)
 	if (action === 'getWebSaveResultV1') return webSaleService.getResult(user, data)
 	if (action === 'resumeWebSaleOperationV1') {

@@ -62,12 +62,51 @@ export async function createSaleV2(draft, options = {}) {
 
 	const data = { ...normalized }
 	if (options.ignoreBottleFlowWarning) data.ignore_bottle_flow_warning = true
+	if (options.fleetBackfill?.enabled) {
+		data.fleet_backfill = {
+			enabled: true,
+			backfill_load: options.fleetBackfill.backfillLoad !== false,
+			auto_unload_back: options.fleetBackfill.autoUnloadBack !== false
+		}
+	}
 
 	if (options.webOperation) return webSaleRecovery.submit('', 'createV2', data)
 	return callCloud('crm-sale', {
 		action: 'createV2',
 		data,
 		timeout: SALE_SAVE_TIMEOUT_MS
+	})
+}
+
+export async function previewFleetBackfillV1(draft) {
+	const normalized = normalizeSaleDraft({
+		date: draft.form.date,
+		customerId: draft.form.customerId,
+		customerName: draft.form.customerName,
+		delivery1: draft.form.deliveryMan1,
+		delivery2: draft.form.deliveryMan2,
+		vehicleId: '',
+		carNo: draft.form.vehicleNo,
+		remark: draft.form.remark,
+		priceUnit: draft.form.priceUnit,
+		settlementMode: draft.form.settlementMode,
+		unitPrice: draft.form.unitPrice,
+		bizMode: normalizeBizMode(draft.form.bizMode),
+		paymentStatus: draft.settlement.paymentStatus,
+		paymentMethod: draft.settlement.paymentMethod,
+		amountReceived: draft.settlement.amountReceived,
+		roundingAmount: draft.settlement.roundingAmount,
+		outItems: draft.outItems,
+		backItems: draft.backItems,
+		depositRows: draft.depositRows,
+		agentSaleRows: draft.agentSaleRows
+	})
+	const validation = validateSaleDraftForCreate(normalized)
+	if (!validation.ok) return { code: 400, msg: validation.msg }
+	return callCloud('crm-sale', {
+		action: 'previewFleetBackfillV1',
+		data: normalized,
+		timeout: 30000
 	})
 }
 

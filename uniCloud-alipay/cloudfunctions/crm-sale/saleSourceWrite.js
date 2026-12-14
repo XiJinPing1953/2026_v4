@@ -1,6 +1,7 @@
 'use strict'
 
 const { applySale } = require('./vehicleCargoPilotLocal')
+const { applyFleetBackfill } = require('./fleetBackfill')
 const { updateSaleRefs } = require('./saleBottleIndexLocal')
 const { touchBottleSources } = require('./bottleSourceGuardLocal')
 const { context: webSaveContext } = require('./webSaleSave')
@@ -12,7 +13,7 @@ async function guardSaleSource(database, command, before, after) {
 
 // Only the source write belongs here; existing accounting/flow follow-up keeps
 // its existing recovery semantics. Mobile creation supplies its own transaction.
-async function writeSaleSource(db, before, after, write, pickup = null) {
+async function writeSaleSource(db, before, after, write, pickup = null, fleetBackfillOptions = null) {
 	const webSave = webSaveContext.getStore()
 	const tx = await db.startTransaction()
 	try {
@@ -32,6 +33,8 @@ async function writeSaleSource(db, before, after, write, pickup = null) {
 		if (pickup) {
 			await require('./pilotBillingReturns').applyPickupSale(tx, db.command, before, after, before._id,
 				pickup.user, pickup.rows, pickup.resolveCustomerRefs, pickup.preview)
+		} else if (!before && fleetBackfillOptions?.enabled) {
+			await applyFleetBackfill(tx, db.command, after, result.id, fleetBackfillOptions)
 		} else await applySale(tx, db.command, before, after, before?._id || result.id)
 		await updateSaleRefs(tx, before?._id || result.id, before, after)
 		if (webSave) await webSave.record(tx, before, after, result)
