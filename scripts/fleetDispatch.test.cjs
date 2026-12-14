@@ -48,10 +48,20 @@ test('swap drivers and move a partner in one revision, reject stale edits, dupli
   assert.equal((await h.run(h.editor,'fleetSaveV1',changed)).code,0)
   changed.assignments[c][1]='p7';assert.equal((await h.run(h.editor,'fleetSaveV1',changed)).code,409)
   const fresh=h.packet(await h.board(),'123')
-  fresh.assignments[a][0]='';fresh.assignments[c][1]='p2'
+  // 没选司机但留着搭档 -> 422 拦截；同人重复 -> 422 拦截
+  fresh.assignments[a]=['','p6'];fresh.assignments[c][1]='p2'
   const bad=await h.run(h.editor,'fleetSaveV1',fresh);assert.equal(bad.code,422)
   assert.ok(bad.data.errors[a] && bad.data.errors[c] && bad.data.errors[FLEET[2][0]])
   assert.equal((await h.board()).revision,3)
+  // 允许机动车辆司机与搭档同时置空（临时选择），保存后重读保持置空、不再自动回填默认司机
+  const standby=h.packet(await h.board(),'124')
+  standby.assignments[a]=['','']
+  assert.equal((await h.run(h.editor,'fleetSaveV1',standby)).code,0)
+  const afterStandby=await h.board()
+  const rowA=afterStandby.rows.find(r=>r.plate===a)
+  assert.deepEqual(rowA.assigned,['',''])
+  assert.deepEqual(rowA.suggested,['',''])
+  assert.deepEqual(rowA.cargo,{total:0,full:0,empty:0,revision:0})
 })
 test('conflicting account, duplicate name and inactive archive are visible; interrupted transaction leaves all vehicles untouched',async()=>{
   const h=fixture({txWrite:(op,table,data)=>{if(table==='crm_users' && data?.username==='19e6t')throw Error('interruption')}})

@@ -57,7 +57,8 @@ function compileRow(plate, preferred, vehicles, users, staff, acl) {
   const candidates = staff.filter(p => p.name === preferred && p.is_active)
   const assigned = [defaults.delivery1_id || '', defaults.delivery2_id || '']
   const suggested = [...assigned]
-  if (!suggested[0] && !defaults.delivery1 && candidates.length === 1) suggested[0] = candidates[0]._id
+  const neverAssigned = !('delivery1_id' in defaults) && !defaults.delivery1
+  if (!suggested[0] && neverAssigned && candidates.length === 1) suggested[0] = candidates[0]._id
   const row = {plate, vehicleId:vehicle?._id || '', username:user?.username || username, userId:user?._id || '',
     issues, differences, assigned, assignedNames:[defaults.delivery1 || '', defaults.delivery2 || ''], suggested,
     status:issues.length ? 'conflict' : !user ? 'missing' : differences.length ? 'repair' : 'ready'}
@@ -70,7 +71,8 @@ function crewErrors(rows, assignments, staff) {
   const add = (p,msg) => { (errors[p] ||= []).push(msg) }
   for (const row of rows) {
     const crew = assignments[row.plate]
-    if (!Array.isArray(crew) || crew.length !== 2 || !crew[0]) add(row.plate,'请选择司机')
+    if (!Array.isArray(crew) || crew.length !== 2) add(row.plate,'排班格式无效')
+    else if (!crew[0] && crew[1]) add(row.plate,'请先选择司机，或将搭档一并置空为机动待命')
     for (const id of Array.isArray(crew) ? crew : []) {
       if (!id) continue
       if (!valid.has(id)) add(row.plate,'人员档案不在启用名单')
@@ -94,6 +96,19 @@ function service(db, acl, buildUserDoc, hashPassword) {
     ])
     const staff = people.map(p=>({_id:p._id,name:p.name,is_active:p.is_active===true})).sort((a,b)=>NAMES.indexOf(a.name)-NAMES.indexOf(b.name) || a._id.localeCompare(b._id))
     const rows = FLEET.map(([plate,preferred])=>compileRow(plate,preferred,vehicles,accounts,staff,acl))
+    const vehicleIds = rows.map(r => r.vehicleId).filter(Boolean)
+    const cargoHeads = vehicleIds.length
+      ? ((await db.collection('crm_vehicle_cargo_heads').where({ _id: db.command.in(vehicleIds) }).field({ revision: true, bottles: true }).limit(20).get()).data || [])
+      : []
+    const cargoMap = new Map(cargoHeads.map(h => [h._id, h]))
+    for (const row of rows) {
+      const h = row.vehicleId ? cargoMap.get(row.vehicleId) : null
+      const bottles = Array.isArray(h?.bottles) ? h.bottles : []
+      const full = bottles.filter(b => (b.kind || 'full') === 'full').length
+      const empty = bottles.length - full
+      // 仅用于展示车上在途概览，不参与 row.version 并发冲突计算
+      row.cargo = { total: bottles.length, full, empty, revision: Number(h?.revision || 0) }
+    }
     const warnings = NAMES.flatMap(name=>{
       const count = staff.filter(s=>s.name===name && s.is_active).length
       return count===1 ? [] : [name + (count ? '有同名启用档案，请按档案编号选择' : '缺少启用档案')]

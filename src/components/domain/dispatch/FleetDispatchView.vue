@@ -4,18 +4,34 @@
       <view v-if="message" class="notice" role="status">{{ message }}</view>
       <view v-if="!board"><text>{{ busy ? '正在读取车辆和账号…' : '未能读取调度表。' }}</text><button v-if="!busy" @click="reload">重新读取</button></view>
       <template v-else>
-        <view class="heading"><view><text class="title">当前出车安排</text><text class="muted">共 {{ board.rows.length }} 辆车 · 保存后从下一张销售单生效</text></view>
-          <button v-if="board.canSave" class="primary" :disabled="locked || !valid || !changed || needsAccounts" @click="begin('crew')">保存调度</button>
+        <view class="heading">
+          <view>
+            <text class="title">当前出车安排</text>
+            <text class="muted">共 {{ board.rows.length }} 辆车 · 机动车辆可置空司机（出车时临时选） · 保存后从下一张销售单生效</text>
+          </view>
+          <view class="heading-actions" v-if="board.canSave">
+            <button v-if="changed" :disabled="locked" @click="resetChanges">还原修改</button>
+            <button class="primary" :disabled="locked || !valid || !changed || needsAccounts" @click="begin('crew')">保存调度</button>
+          </view>
         </view>
         <view v-for="warning in board.warnings" :key="warning" class="notice">{{ warning }}</view>
         <view class="sheet">
-          <view class="row labels"><text>车辆 / 账号</text><text>司机</text><text>随车搭档</text><text>账号状态</text></view>
-          <view v-for="row in board.rows" :key="row.plate" class="entry">
+          <view class="row labels"><text>车辆 / 账号 / 车上余瓶</text><text>司机</text><text>随车搭档</text><text>状态</text></view>
+          <view v-for="row in board.rows" :key="row.plate" class="entry" :class="{ modified: isRowChanged(row) }">
             <view class="row">
-              <view><text class="plate">{{ row.plate }}</text><text class="muted">{{ row.username }}</text></view>
+              <view>
+                <view class="plate-line">
+                  <text class="plate">{{ row.plate }}</text>
+                  <text v-if="isRowChanged(row)" class="tag-dirty">待保存</text>
+                </view>
+                <text class="muted">{{ row.username }}</text>
+                <text class="cargo-tag" :class="row.cargo?.total ? 'cargo-tag--active' : 'cargo-tag--empty'">
+                  {{ formatCargo(row.cargo) }}
+                </text>
+              </view>
               <label v-for="(label,i) in ['司机','搭档']" :key="label"><span class="mobile-label">{{ label }}</span>
                 <select :aria-label="row.plate + label" :disabled="locked || !board.canSave" v-model="crew[row.plate][i]">
-                  <option value="">{{ i ? '无搭档' : '选择司机' }}</option>
+                  <option value="">{{ i ? '无搭档' : '不固定（机动待命）' }}</option>
                   <option v-for="s in choices" :key="s._id" :value="s._id">{{ staffLabel(s) }}</option>
                   <option v-if="crew[row.plate][i] && !choices.some(s=>s._id===crew[row.plate][i])" :value="crew[row.plate][i]" disabled>{{ row.assignedNames[i] || '无效档案' }}（须重选）</option>
                 </select>
@@ -23,28 +39,50 @@
               <text :class="row.status==='ready'?'ready':'issue'">{{ statuses[row.status] }}</text>
             </view>
             <text v-if="!row.assigned[0] && row.suggested[0]" class="hint">司机按首次名单预填，待保存</text>
+            <text v-else-if="!crew[row.plate][0] && !crew[row.plate][1]" class="hint">机动待命：出车开单时临时选择配送员</text>
             <text v-for="msg in errors[row.plate] || []" :key="msg" class="issue line">{{ msg }}</text>
             <text v-for="msg in [...row.issues,...row.differences]" :key="msg" class="issue line">{{ msg }}</text>
           </view>
         </view>
         <view class="tools" v-if="board.canSave">
-          <label>互换司机 <select v-model="swapA" :disabled="locked" aria-label="第一辆车"><option value="">选择车辆</option><option v-for="r in board.rows" :key="r.plate">{{ r.plate }}</option></select></label>
-          <label><span class="muted">与</span> <select v-model="swapB" :disabled="locked" aria-label="第二辆车"><option value="">选择车辆</option><option v-for="r in board.rows" :key="r.plate">{{ r.plate }}</option></select></label>
-          <button :disabled="locked || !swapA || !swapB || swapA===swapB" @click="swap">互换</button>
+          <select v-model="swapMode" :disabled="locked" aria-label="互换方式">
+            <option value="driver">互换司机</option>
+            <option value="partner">互换搭档</option>
+            <option value="both">整组对调</option>
+          </select>
+          <select v-model="swapA" :disabled="locked" aria-label="第一辆车"><option value="">选择第一辆车</option><option v-for="r in board.rows" :key="r.plate">{{ r.plate }}</option></select>
+          <span class="muted">与</span>
+          <select v-model="swapB" :disabled="locked" aria-label="第二辆车"><option value="">选择第二辆车</option><option v-for="r in board.rows" :key="r.plate">{{ r.plate }}</option></select>
+          <button :disabled="locked || !swapA || !swapB || swapA===swapB" @click="swap">执行互换</button>
         </view>
         <text class="line"><b>未派车人员</b>　{{ freeStaff.map(staffLabel).join('、') || '全部已安排' }}</text>
         <view v-if="needsAccounts && board.canProvision" class="tools">
           <label v-if="missing">新账号初始密码 <input type="password" v-model="password" autocomplete="new-password" placeholder="输入本批约定密码" /></label>
           <button :disabled="locked || board.rows.some(r=>r.issues.length) || (missing && password.length<6)" @click="begin('accounts')">预检并补齐车辆账号</button>
         </view>
-        <view v-if="pending" class="tools"><text>有一批操作等待核实。</text><button :disabled="busy" @click="recover">查询批次结果</button><button v-if="retryable" :disabled="busy" @click="sendPending">按原批次重试</button></view>
+        <view v-if="pending" class="tools pending-box">
+          <text>有一批操作等待核实。</text>
+          <button :disabled="busy" @click="recover">查询批次结果</button>
+          <template v-if="retryable">
+            <label v-if="pending.mode==='accounts' && missing">重新输入初始密码 <input type="password" v-model="password" autocomplete="new-password" placeholder="6位以上密码" /></label>
+            <button :disabled="busy || (pending.mode==='accounts' && missing && password.length<6)" @click="sendPending">按原批次重试</button>
+          </template>
+        </view>
         <button v-if="conflict && !pending" :disabled="busy" @click="reload">载入最新安排并重新核对</button>
-        <view class="history"><text class="title">调整记录</text>
-          <text v-if="!history.length" class="muted">暂无调整记录</text>
-          <view v-for="h in history" :key="h.batchId" class="record">
+        <view class="history">
+          <view class="history-head">
+            <text class="title">调整记录</text>
+            <select v-model="historyPlate" aria-label="按车牌筛选调整记录">
+              <option value="">全部车辆</option>
+              <option v-for="r in board.rows" :key="'filter-' + r.plate" :value="r.plate">{{ r.plate }}</option>
+            </select>
+          </view>
+          <text v-if="!filteredHistory.length" class="muted">{{ historyPlate ? '当前已加载记录中暂无 ' + historyPlate + ' 的调整' : '暂无调整记录' }}</text>
+          <view v-for="h in filteredHistory" :key="h.batchId" class="record">
             <text><b>{{ h.operator }}</b> · {{ h.mode==='accounts'?'批量配置车辆账号':'保存调度' }}</text><text class="muted">{{ formatTime(h.createdAt) }}</text>
-            <text class="line" v-for="c in h.changes" :key="c.plate">{{ c.plate }}　{{ h.mode==='accounts' ? (c.status==='missing'?'已创建账号 ':'已校正账号 ') + c.username : ((c.before.filter(Boolean).join('、') || '未安排') + ' → ' + c.after.filter(Boolean).join('、')) }}</text>
-          </view><button v-if="hasMore" :disabled="busy" @click="older">更早记录</button>
+            <text class="line" v-for="c in h.visibleChanges" :key="c.plate">{{ c.plate }}　{{ h.mode==='accounts' ? (c.status==='missing'?'已创建账号 ':'已校正账号 ') + c.username : ((c.before.filter(Boolean).join('、') || '机动待命') + ' → ' + (c.after.filter(Boolean).join('、') || '机动待命（临时选择）')) }}</text>
+          </view>
+          <button v-if="hasMore" :disabled="busy" @click="older">更早记录</button>
         </view>
       </template>
     </view>
@@ -59,7 +97,7 @@ import { getUser, getToken } from '@/services/auth'
 const owner=getUser()?._id, token=getToken(), key='crm_fleet_pending_v1_'+owner
 const board=ref(null), crew=ref({}), pending=ref(null), history=ref([]), hasMore=ref(false)
 const busy=ref(false), conflict=ref(false), message=ref(''), password=ref(''), retryable=ref(false)
-const swapA=ref(''), swapB=ref('')
+const swapMode=ref('driver'), swapA=ref(''), swapB=ref(''), historyPlate=ref('')
 let alive=true
 const current=()=>alive && owner && getUser()?._id===owner && getToken()===token
 const locked=computed(()=>busy.value || !!pending.value || conflict.value)
@@ -68,12 +106,17 @@ const freeStaff=computed(()=>choices.value.filter(s=>!Object.values(crew.value).
 const missing=computed(()=>board.value?.rows.some(r=>r.status==='missing'))
 const needsAccounts=computed(()=>board.value?.rows.some(r=>r.status!=='ready'))
 const statuses={ready:'已绑定',missing:'待开通',repair:'待校正',conflict:'需核对'}
-const changed=computed(()=>board.value?.rows.some(r=>JSON.stringify(crew.value[r.plate])!==JSON.stringify(r.assigned)))
+const isRowChanged=(row)=>JSON.stringify(crew.value[row.plate])!==JSON.stringify(row.assigned)
+const changed=computed(()=>board.value?.rows.some(isRowChanged))
+const filteredHistory=computed(()=>history.value.map(h=>{
+  const visibleChanges=historyPlate.value ? (h.changes||[]).filter(c=>c.plate===historyPlate.value) : (h.changes||[])
+  return {...h,visibleChanges}
+}).filter(h=>h.visibleChanges.length>0))
 const errors=computed(()=>{
   const issues={}, used=new Map()
   const add=(plate,msg)=>{(issues[plate] ||= new Set()).add(msg)}
   for(const [plate,ids] of Object.entries(crew.value)){
-    if(!ids[0]) add(plate,'请选择司机')
+    if(!ids[0] && ids[1]) add(plate,'请先选择司机，或将搭档一并置空为机动待命')
     for(const id of ids.filter(Boolean)){
       const person=choices.value.find(s=>s._id===id)
       if(!person) add(plate,'人员档案已停用或超出名单，请重新选择')
@@ -87,9 +130,32 @@ const errors=computed(()=>{
   return Object.fromEntries(Object.entries(issues).map(([p,set])=>[p,[...set]]))
 })
 const valid=computed(()=>!Object.keys(errors.value).length)
+function makeBatchId(){
+  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') return 'fleet_' + crypto.randomUUID()
+  return 'fleet_' + Date.now().toString(36) + '_' + Math.random().toString(36).slice(2, 10) + Math.random().toString(36).slice(2, 6)
+}
 function staffLabel(p){return choices.value.filter(x=>x.name===p.name).length>1?p.name+' · '+p._id.slice(-6):p.name}
 function formatTime(ms){return new Date(ms).toLocaleString('zh-CN',{hour12:false})}
-function swap(){const a=crew.value[swapA.value],b=crew.value[swapB.value];[a[0],b[0]]=[b[0],a[0]]}
+function formatCargo(cargo){
+  if(!cargo || !cargo.total) return '车上 0 瓶'
+  return `车上 ${cargo.full} 重 · ${cargo.empty} 空`
+}
+function resetChanges(){
+  if(!board.value)return
+  crew.value=Object.fromEntries(board.value.rows.map(r=>[r.plate,[...r.assigned]]))
+  message.value='已还原为当前已保存排班。'
+}
+function swap(){
+  const plateA=swapA.value, plateB=swapB.value
+  const a=crew.value[plateA], b=crew.value[plateB]
+  if(!a || !b) return
+  if(swapMode.value==='driver') [a[0],b[0]]=[b[0],a[0]]
+  else if(swapMode.value==='partner') [a[1],b[1]]=[b[1],a[1]]
+  else { [a[0],b[0]]=[b[0],a[0]]; [a[1],b[1]]=[b[1],a[1]] }
+  const modeLabel={driver:'司机',partner:'搭档',both:'整组人员'}[swapMode.value]
+  swapA.value=''; swapB.value=''
+  message.value=`已互换 ${plateA} 与 ${plateB} 的${modeLabel}，请点击「保存调度」生效。`
+}
 function showBoard(value){
   board.value=value
   crew.value=Object.fromEntries(value.rows.map(r=>[r.plate,[...r.suggested]]))
@@ -117,10 +183,10 @@ function begin(mode){return work(async()=>{
   if(pending.value || conflict.value)return
   const rows=board.value.rows
   const changes=rows.filter(r=>mode==='accounts'?r.status!=='ready':JSON.stringify(crew.value[r.plate])!==JSON.stringify(r.assigned))
-  const text=changes.map(r=>r.plate+'　'+(mode==='accounts'?(r.status==='missing'?'开通 '+r.username:r.differences.join('、')):crew.value[r.plate].map(id=>choices.value.find(p=>p._id===id)?.name).filter(Boolean).join('、'))).join('\n')
+  const text=changes.map(r=>r.plate+'　'+(mode==='accounts'?(r.status==='missing'?'开通 '+r.username:r.differences.join('、')):(crew.value[r.plate].map(id=>choices.value.find(p=>p._id===id)?.name).filter(Boolean).join('、') || '机动待命（临时选择）'))).join('\n')
   const answer=await new Promise(resolve=>uni.showModal({title:mode==='accounts'?'确认车辆账号配置':'确认五车调度',content:text,success:resolve,fail:()=>resolve({confirm:false})}))
   if(!answer.confirm || !current())return
-  const packet={mode,batchId:'fleet_'+crypto.randomUUID(),revision:board.value.revision,versions:Object.fromEntries(rows.map(r=>[r.plate,r.version]))}
+  const packet={mode,batchId:makeBatchId(),revision:board.value.revision,versions:Object.fromEntries(rows.map(r=>[r.plate,r.version]))}
   if(mode==='crew')packet.assignments=JSON.parse(JSON.stringify(crew.value))
   uni.setStorageSync(key,packet);pending.value=packet;retryable.value=false
   await transmit()
@@ -170,13 +236,16 @@ onBeforeUnmount(()=>{alive=false;password.value=''})
 </script>
 <style scoped>
 .dispatch{box-sizing:border-box;width:100%;max-width:1100px;margin:auto;color:#17312e;padding:24px 16px 60px;font-family:inherit}
-.heading,.tools{display:flex;align-items:center;gap:14px;flex-wrap:wrap}.heading{justify-content:space-between;margin-bottom:20px}
+.heading,.heading-actions,.tools,.history-head{display:flex;align-items:center;gap:12px;flex-wrap:wrap}.heading,.history-head{justify-content:space-between}.heading{margin-bottom:20px}.history-head{margin-bottom:8px}
 .title{display:block;font-weight:700;font-size:23px}.muted,.hint{display:block;color:#566d69;font-size:13px;margin-top:4px}
 .sheet,.history{border:1px solid #d5dfdc;border-radius:10px;background:white;overflow:hidden}
-.row{display:grid;grid-template-columns:1.3fr 1fr 1fr .8fr;align-items:center;gap:18px}
-.labels{padding:10px 18px;background:#edf3f0;color:#44605b;font-size:13px}.entry{padding:13px 18px;border-top:1px solid #e2e8e5}
-.plate{font-size:17px;font-weight:700;letter-spacing:.02em}.ready{color:#166553}.issue{color:#963e21}.issue.line{font-size:13px;margin-top:5px}
-.mobile-label{display:none}.tools{margin:18px 0}.line{display:block}.history{margin-top:24px;padding:18px}.record{padding:12px 0;border-bottom:1px solid #e2e8e5}
+.row{display:grid;grid-template-columns:1.4fr 1fr 1fr .7fr;align-items:center;gap:18px}
+.labels{padding:10px 18px;background:#edf3f0;color:#44605b;font-size:13px}.entry{padding:13px 18px;border-top:1px solid #e2e8e5;transition:background .15s}.entry.modified{background:#f2f8ff}
+.plate-line{display:flex;align-items:center;gap:8px;flex-wrap:wrap}.plate{font-size:17px;font-weight:700;letter-spacing:.02em}.ready{color:#166553}.issue{color:#963e21}.issue.line{font-size:13px;margin-top:5px}
+.tag-dirty{display:inline-block;padding:2px 7px;border-radius:99px;background:#dbeafe;color:#1d4ed8;font-size:11px;font-weight:600}
+.cargo-tag{display:inline-block;margin-top:6px;padding:2px 8px;border-radius:6px;font-size:12px;font-weight:600}
+.cargo-tag--empty{background:#edf3f0;color:#3d5a55}.cargo-tag--active{background:#fef3c7;color:#92400e}
+.mobile-label{display:none}.tools{margin:18px 0}.pending-box{padding:12px 14px;border-radius:8px;background:#fff8eb;border:1px solid #f5d7a1}.line{display:block}.history{margin-top:24px;padding:18px}.record{padding:12px 0;border-bottom:1px solid #e2e8e5}
 button{margin:0;font:inherit;font-size:14px;line-height:1.3;padding:9px 14px;border-radius:6px}button.primary{background:#176855;color:white}button[disabled]{opacity:.55}
 select,input{font:inherit;color:inherit;background:white;border:1px solid #a0b4ad;border-radius:5px;padding:8px;max-width:100%;box-sizing:border-box}.row select{width:100%}.tools input{display:inline-block;height:36px;vertical-align:middle}
 .notice{background:#fff3de;color:#684819;padding:11px 14px;margin-bottom:14px;border-radius:6px}
