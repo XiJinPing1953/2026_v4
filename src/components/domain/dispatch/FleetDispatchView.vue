@@ -25,9 +25,15 @@
                   <text v-if="isRowChanged(row)" class="tag-dirty">待保存</text>
                 </view>
                 <text class="muted">{{ row.username }}</text>
-                <text class="cargo-tag" :class="row.cargo?.total ? 'cargo-tag--active' : 'cargo-tag--empty'">
-                  {{ formatCargo(row.cargo) }}
-                </text>
+                <button
+                  type="button"
+                  class="cargo-tag"
+                  :class="row.cargo?.total ? 'cargo-tag--active' : 'cargo-tag--empty'"
+                  :disabled="!row.vehicleId"
+                  @click="toggleCargoPanel(row)"
+                >
+                  {{ formatCargo(row.cargo) }} {{ expandedPlate === row.plate ? '▴' : '▾' }}
+                </button>
               </view>
               <label v-for="(label,i) in ['司机','搭档']" :key="label"><span class="mobile-label">{{ label }}</span>
                 <select :aria-label="row.plate + label" :disabled="locked || !board.canSave" v-model="crew[row.plate][i]">
@@ -42,6 +48,110 @@
             <text v-else-if="!crew[row.plate][0] && !crew[row.plate][1]" class="hint">机动待命：出车开单时临时选择配送员</text>
             <text v-for="msg in errors[row.plate] || []" :key="msg" class="issue line">{{ msg }}</text>
             <text v-for="msg in [...row.issues,...row.differences]" :key="msg" class="issue line">{{ msg }}</text>
+            <view v-if="expandedPlate === row.plate" class="cargo-panel">
+              <view class="cargo-panel__head">
+                <text class="cargo-panel__title">{{ row.plate }} 车上清单与近期流水</text>
+                <view class="cargo-panel__actions">
+                  <button type="button" class="btn-sm" :disabled="cargoLoading" @click="loadCargoDetail(row)">刷新车上清单</button>
+                  <button type="button" class="btn-sm" @click="closeCargoPanel">收起</button>
+                </view>
+              </view>
+              <text v-if="cargoError" class="issue line">{{ cargoError }}</text>
+              <text v-if="cargoLoading && !cargoDetail" class="muted">正在读取车上清单…</text>
+              <template v-else-if="cargoDetail">
+                <view class="cargo-section">
+                  <text class="cargo-section__title">当前车上重瓶（{{ cargoFullBottles.length }} 只）</text>
+                  <view v-if="cargoFullBottles.length" class="bottle-chips">
+                    <text v-for="b in cargoFullBottles" :key="'f-' + b.id" class="chip chip--full">{{ b.no }}</text>
+                  </view>
+                  <text v-else class="muted">车上暂无重瓶</text>
+                </view>
+
+                <view class="cargo-section">
+                  <view class="cargo-section__head">
+                    <text class="cargo-section__title">当前车上空瓶（{{ cargoEmptyBottles.length }} 只）</text>
+                    <view v-if="board.canCargoBackfill && cargoEmptyBottles.length" class="cargo-panel__actions">
+                      <button type="button" class="btn-sm" @click="selectAllEmpty(true)">全选</button>
+                      <button type="button" class="btn-sm" @click="selectAllEmpty(false)">清空</button>
+                      <button type="button" class="btn-sm primary" :disabled="cargoBusy || !selectedUnloadNos.length" @click="previewCargoBackfill(row, 'unload')">
+                        核查并卸下已选空瓶（{{ selectedUnloadNos.length }}）
+                      </button>
+                    </view>
+                  </view>
+                  <view v-if="cargoEmptyBottles.length" class="bottle-chips">
+                    <button
+                      v-for="b in cargoEmptyBottles"
+                      :key="'e-' + b.id"
+                      type="button"
+                      class="chip chip--empty"
+                      :class="{ 'is-selected': selectedUnloadNos.includes(b.no) }"
+                      @click="board.canCargoBackfill && toggleUnloadNo(b.no)"
+                    >
+                      {{ board.canCargoBackfill ? (selectedUnloadNos.includes(b.no) ? '☑ ' : '☐ ') : '' }}{{ b.no }}
+                    </button>
+                  </view>
+                  <text v-else class="muted">车上暂无空瓶</text>
+                </view>
+
+                <view v-if="board.canCargoBackfill" class="cargo-section cargo-section--backfill">
+                  <text class="cargo-section__title">电脑端补录装车（重瓶）</text>
+                  <view class="cargo-input-row">
+                    <input
+                      class="cargo-input"
+                      v-model="loadInputText"
+                      :disabled="cargoBusy"
+                      placeholder="输入或粘贴瓶号，支持顿号/逗号/空格分隔，如：236、235、242"
+                    />
+                    <button type="button" class="btn-sm primary" :disabled="cargoBusy || !loadInputText.trim()" @click="previewCargoBackfill(row, 'load')">
+                      核查装车瓶号
+                    </button>
+                  </view>
+                </view>
+
+                <view v-if="cargoPreview" class="cargo-preview">
+                  <view class="cargo-panel__head">
+                    <text class="cargo-section__title">
+                      {{ cargoPreview.direction === 'load' ? '补录装车核查结果' : '补录卸车核查结果' }}（{{ cargoPreview.checks.length }} 只）
+                    </text>
+                    <button type="button" class="btn-sm" :disabled="cargoBusy" @click="cargoPreview = null">关闭核查</button>
+                  </view>
+                  <view v-if="cargoPreview.blockReasons.length" class="cargo-preview__danger">
+                    <text class="issue line" v-for="(msg, idx) in cargoPreview.blockReasons" :key="'cb-' + idx">• {{ msg }}</text>
+                  </view>
+                  <view class="cargo-preview__list">
+                    <view v-for="c in cargoPreview.checks" :key="'chk-' + c.no" class="cargo-preview__row">
+                      <text class="cargo-preview__no">{{ c.no }}</text>
+                      <text :class="c.ok ? 'ready' : 'issue'">{{ c.detail }}</text>
+                    </view>
+                  </view>
+                  <text class="muted">
+                    预计提交后车上：{{ cargoPreview.projectedOnboard.total ? (cargoPreview.projectedOnboard.full + ' 重 · ' + cargoPreview.projectedOnboard.empty + ' 空') : '0 瓶' }}
+                  </text>
+                  <view class="cargo-preview__footer">
+                    <button type="button" class="btn-sm" :disabled="cargoBusy" @click="cargoPreview = null">取消</button>
+                    <button
+                      type="button"
+                      class="btn-sm primary"
+                      :disabled="cargoBusy || !cargoPreview.canCommit"
+                      @click="submitCargoBackfill(row)"
+                    >
+                      {{ cargoBusy ? '正在原子提交…' : (cargoPreview.direction === 'load' ? '确认原子装车' : '确认原子卸车') }}
+                    </button>
+                  </view>
+                </view>
+
+                <view class="cargo-section">
+                  <text class="cargo-section__title">最近装卸 / 销售流水</text>
+                  <text v-if="!cargoDetail.history?.length" class="muted">暂无流水记录</text>
+                  <view v-for="item in (cargoDetail.history || []).slice(0, 8)" :key="item.id" class="cargo-hist-row">
+                    <text class="cargo-hist-row__meta">
+                      <b>#{{ item.revision }} {{ cargoDirLabel(item.direction) }}</b> · {{ item.bottles?.length || 0 }} 瓶 · {{ formatTime(item.at) }} · {{ item.operator }}
+                    </text>
+                    <text class="muted">{{ (item.bottles || []).map(b => b.no).join('、') }}</text>
+                  </view>
+                </view>
+              </template>
+            </view>
           </view>
         </view>
         <view class="tools" v-if="board.canSave">
@@ -91,13 +201,15 @@
 <script setup>
 import { ref, computed, onMounted, onBeforeUnmount } from 'vue'
 import AppPage from '@/components/base/AppPage.vue'
-import { dispatchRequest } from '@/services/api/fleetDispatch'
+import { dispatchRequest, vehicleCargoRequest } from '@/services/api/fleetDispatch'
 import { getUser, getToken } from '@/services/auth'
 
 const owner=getUser()?._id, token=getToken(), key='crm_fleet_pending_v1_'+owner
 const board=ref(null), crew=ref({}), pending=ref(null), history=ref([]), hasMore=ref(false)
 const busy=ref(false), conflict=ref(false), message=ref(''), password=ref(''), retryable=ref(false)
 const swapMode=ref('driver'), swapA=ref(''), swapB=ref(''), historyPlate=ref('')
+const expandedPlate=ref(''), cargoDetail=ref(null), cargoLoading=ref(false), cargoBusy=ref(false), cargoError=ref('')
+const loadInputText=ref(''), selectedUnloadNos=ref([]), cargoPreview=ref(null)
 let alive=true
 const current=()=>alive && owner && getUser()?._id===owner && getToken()===token
 const locked=computed(()=>busy.value || !!pending.value || conflict.value)
@@ -130,6 +242,78 @@ const errors=computed(()=>{
   return Object.fromEntries(Object.entries(issues).map(([p,set])=>[p,[...set]]))
 })
 const valid=computed(()=>!Object.keys(errors.value).length)
+const cargoFullBottles=computed(()=>(cargoDetail.value?.bottles||[]).filter(b=>(b.kind||'full')==='full'))
+const cargoEmptyBottles=computed(()=>(cargoDetail.value?.bottles||[]).filter(b=>(b.kind||'full')==='empty'))
+function cargoDirLabel(dir){return {load:'装车',unload:'卸车',sale_out:'销售出库',sale_back:'销售回瓶',claim_release:'库存更正'}[dir]||dir}
+function closeCargoPanel(){expandedPlate.value='';cargoDetail.value=null;cargoError.value='';cargoPreview.value=null;loadInputText.value='';selectedUnloadNos.value=[]}
+async function toggleCargoPanel(row){
+  if(!row?.vehicleId)return
+  if(expandedPlate.value===row.plate){closeCargoPanel();return}
+  expandedPlate.value=row.plate;cargoDetail.value=null;cargoError.value='';cargoPreview.value=null;loadInputText.value='';selectedUnloadNos.value=[]
+  await loadCargoDetail(row)
+}
+async function loadCargoDetail(row){
+  if(!row?.vehicleId || cargoLoading.value)return
+  cargoLoading.value=true;cargoError.value=''
+  try{
+    const r=await vehicleCargoRequest('cargoBoard',{vehicleId:row.vehicleId,cargoProtocol:2})
+    if(!current())return
+    if(r.code!==0)throw Error(r.msg || '读取车上清单失败')
+    cargoDetail.value=r.data
+    selectedUnloadNos.value=(r.data?.bottles||[]).filter(b=>(b.kind||'full')==='empty').map(b=>b.no)
+  }catch(e){
+    if(current())cargoError.value=e.message || '读取车上清单失败'
+  }finally{if(alive)cargoLoading.value=false}
+}
+function toggleUnloadNo(no){
+  const set=new Set(selectedUnloadNos.value)
+  if(set.has(no))set.delete(no);else set.add(no)
+  selectedUnloadNos.value=[...set]
+  cargoPreview.value=null
+}
+function selectAllEmpty(all){
+  selectedUnloadNos.value=all ? cargoEmptyBottles.value.map(b=>b.no) : []
+  cargoPreview.value=null
+}
+async function previewCargoBackfill(row, direction){
+  if(cargoBusy.value || !row?.vehicleId)return
+  const payload=direction==='load'
+    ? {vehicleId:row.vehicleId,direction:'load',bottlesText:loadInputText.value}
+    : {vehicleId:row.vehicleId,direction:'unload',bottleNos:selectedUnloadNos.value}
+  cargoBusy.value=true;cargoError.value='';cargoPreview.value=null
+  try{
+    const r=await vehicleCargoRequest('cargoWebBackfillPreview',payload)
+    if(!current())return
+    if(r.code!==0)throw Error(r.msg || '核查失败')
+    cargoPreview.value=r.data
+  }catch(e){
+    if(current())cargoError.value=e.message || '核查失败'
+  }finally{if(alive)cargoBusy.value=false}
+}
+async function submitCargoBackfill(row){
+  if(cargoBusy.value || !cargoPreview.value?.canCommit || !row?.vehicleId)return
+  const pv=cargoPreview.value
+  const bottleNos=pv.checks.map(c=>c.no)
+  cargoBusy.value=true;cargoError.value=''
+  try{
+    const r=await vehicleCargoRequest('cargoWebBackfillSubmit',{
+      vehicleId:row.vehicleId,
+      direction:pv.direction,
+      revision:pv.vehicle.revision,
+      batchId:makeBatchId(),
+      bottleNos
+    })
+    if(!current())return
+    if(r.code!==0)throw Error(r.msg || '提交失败')
+    cargoPreview.value=null
+    if(pv.direction==='load')loadInputText.value=''
+    message.value=`${row.plate} 已完成电脑端补录${pv.direction==='load'?'装车':'卸车'}（${bottleNos.length} 瓶）。`
+    await loadCargoDetail(row)
+    await fetchBoard()
+  }catch(e){
+    if(current())cargoError.value=e.message || '提交失败'
+  }finally{if(alive)cargoBusy.value=false}
+}
 function makeBatchId(){
   if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') return 'fleet_' + crypto.randomUUID()
   return 'fleet_' + Date.now().toString(36) + '_' + Math.random().toString(36).slice(2, 10) + Math.random().toString(36).slice(2, 6)
@@ -243,8 +427,33 @@ onBeforeUnmount(()=>{alive=false;password.value=''})
 .labels{padding:10px 18px;background:#edf3f0;color:#44605b;font-size:13px}.entry{padding:13px 18px;border-top:1px solid #e2e8e5;transition:background .15s}.entry.modified{background:#f2f8ff}
 .plate-line{display:flex;align-items:center;gap:8px;flex-wrap:wrap}.plate{font-size:17px;font-weight:700;letter-spacing:.02em}.ready{color:#166553}.issue{color:#963e21}.issue.line{font-size:13px;margin-top:5px}
 .tag-dirty{display:inline-block;padding:2px 7px;border-radius:99px;background:#dbeafe;color:#1d4ed8;font-size:11px;font-weight:600}
-.cargo-tag{display:inline-block;margin-top:6px;padding:2px 8px;border-radius:6px;font-size:12px;font-weight:600}
+.cargo-tag{display:inline-block;margin-top:6px;padding:3px 10px;border-radius:6px;font-size:12px;font-weight:600;border:none;cursor:pointer;line-height:1.4}
 .cargo-tag--empty{background:#edf3f0;color:#3d5a55}.cargo-tag--active{background:#fef3c7;color:#92400e}
+.cargo-panel{margin-top:14px;padding:14px 16px;border-radius:8px;background:#f8faf9;border:1px solid #d5dfdc;display:flex;flex-direction:column;gap:12px}
+.cargo-panel__head,.cargo-section__head{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap}
+.cargo-panel__title{font-size:15px;font-weight:700;color:#17312e}
+.cargo-panel__actions{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.cargo-section{padding:10px 12px;border-radius:6px;background:white;border:1px solid #e2e8e5;display:flex;flex-direction:column;gap:8px}
+.cargo-section--backfill{background:#f3f8f6;border-color:#c6dcd4}
+.cargo-section__title{font-size:13px;font-weight:700;color:#27443f}
+.bottle-chips{display:flex;flex-wrap:wrap;gap:6px}
+.chip{display:inline-block;padding:4px 9px;border-radius:6px;font-size:13px;font-weight:600;border:1px solid transparent;line-height:1.2}
+.chip--full{background:#e0f2fe;color:#0369a1;border-color:#bae6fd}
+.chip--empty{background:#fff7ed;color:#9a3412;border-color:#fed7aa;cursor:pointer}
+.chip--empty.is-selected{background:#ffedd5;border-color:#ea580c;box-shadow:0 0 0 1px #ea580c}
+.cargo-input-row{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+.cargo-input{flex:1;min-width:220px;height:36px;padding:0 10px;border:1px solid #a0b4ad;border-radius:6px;background:white;font-size:13px}
+.btn-sm{padding:6px 11px;font-size:12px;border-radius:5px;border:1px solid #cbd5e1;background:white;color:#17312e}
+.btn-sm.primary{background:#176855;color:white;border-color:#176855}
+.cargo-preview{padding:12px;border-radius:6px;background:#fff;border:1px solid #93c5fd;display:flex;flex-direction:column;gap:8px}
+.cargo-preview__danger{padding:8px 10px;border-radius:6px;background:#fef2f2;border:1px solid #fecaca}
+.cargo-preview__list{display:flex;flex-direction:column;gap:4px}
+.cargo-preview__row{display:flex;gap:10px;font-size:13px;line-height:1.4}
+.cargo-preview__no{min-width:48px;font-weight:700}
+.cargo-preview__footer{display:flex;justify-content:flex-end;gap:8px;margin-top:4px}
+.cargo-hist-row{padding:6px 0;border-top:1px dashed #e2e8e5;display:flex;flex-direction:column;gap:2px}
+.cargo-hist-row:first-of-type{border-top:none}
+.cargo-hist-row__meta{font-size:13px;color:#1e293b}
 .mobile-label{display:none}.tools{margin:18px 0}.pending-box{padding:12px 14px;border-radius:8px;background:#fff8eb;border:1px solid #f5d7a1}.line{display:block}.history{margin-top:24px;padding:18px}.record{padding:12px 0;border-bottom:1px solid #e2e8e5}
 button{margin:0;font:inherit;font-size:14px;line-height:1.3;padding:9px 14px;border-radius:6px}button.primary{background:#176855;color:white}button[disabled]{opacity:.55}
 select,input{font:inherit;color:inherit;background:white;border:1px solid #a0b4ad;border-radius:5px;padding:8px;max-width:100%;box-sizing:border-box}.row select{width:100%}.tools input{display:inline-block;height:36px;vertical-align:middle}

@@ -15,6 +15,7 @@ const dbCmd = db.command
 
 const pilot = require('./vehicleCargoPilotLocal')
 const cargo = require('./cargo').createCargoService(db, aclHelpers)
+const webCargoBackfill = require('./cargoWebBackfill').createWebCargoBackfillService(db, aclHelpers)
 const { ensureActionAcl } = aclHelpers
 const users = db.collection('crm_users')
 const logs = db.collection('crm_operation_logs')
@@ -23,8 +24,10 @@ const PAGE_ACTION_RULES = {
 	inspectionReminderV1: [{ pagePath: '/pages/pda/sale-create', action: 'view' }],
 	cargoResult: [{ pagePath: '/pages/pda/sale-create', action: 'create' }],
 	cargoSubmit: [{ pagePath: '/pages/pda/sale-create', action: 'create' }],
-	cargoBoard: [{ pagePath: '/pages/vehicle/list', action: 'view' }, { pagePath: '/pages/pda/sale-create', action: 'view' }],
-	cargoReceipt: [{ pagePath: '/pages/vehicle/list', action: 'view' }, { pagePath: '/pages/pda/sale-create', action: 'view' }],
+	cargoBoard: [{ pagePath: '/pages/vehicle/list', action: 'view' }, { pagePath: '/pages/vehicle/dispatch', action: 'view' }, { pagePath: '/pages/sale/edit', action: 'create' }, { pagePath: '/pages/pda/sale-create', action: 'view' }],
+	cargoReceipt: [{ pagePath: '/pages/vehicle/list', action: 'view' }, { pagePath: '/pages/vehicle/dispatch', action: 'view' }, { pagePath: '/pages/sale/edit', action: 'create' }, { pagePath: '/pages/pda/sale-create', action: 'view' }],
+	cargoWebBackfillPreview: [{ pagePath: '/pages/vehicle/dispatch', action: 'update' }, { pagePath: '/pages/sale/edit', action: 'create' }],
+	cargoWebBackfillSubmit: [{ pagePath: '/pages/vehicle/dispatch', action: 'update' }, { pagePath: '/pages/sale/edit', action: 'create' }],
 	listV1: [{ pagePath: '/pages/vehicle/list', action: 'view' }, { pagePath: '/pages/pda/sale-create', action: 'view' }],
 	getV1: [{ pagePath: '/pages/vehicle/list', action: 'view' }, { pagePath: '/pages/vehicle/edit', action: 'view' }],
 	resolveQrCodeV1: [{ pagePath: '/pages/pda/sale-create', action: 'view' }],
@@ -308,6 +311,7 @@ exports.main = async (event, context) => {
 	if (action === 'cargoPilotScope') return { code: 0, data: await pilot.scope(db) }
 	if (action === 'cargoPilotSelect') return pilot.select(db, user, data)
 	if (['cargoSubmit', 'cargoResult', 'cargoBoard', 'cargoReceipt'].includes(action)) return cargo(user, action, data)
+	if (['cargoWebBackfillPreview', 'cargoWebBackfillSubmit'].includes(action)) return webCargoBackfill(user, action, data)
 	if (action === 'inspectionReminderV1') return getInspectionReminder(db, user, data)
 	if (action === 'listV1') return listV1(user, data)
 	if (action === 'getV1') return getV1(user, data)

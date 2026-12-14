@@ -7,6 +7,8 @@ const CLAIMS = 'crm_vehicle_cargo_bottles'
 const BATCHES = 'crm_vehicle_cargo_batches'
 const SALE = '/pages/pda/sale-create'
 const LIST = '/pages/vehicle/list'
+const DISPATCH = '/pages/vehicle/dispatch'
+const SALE_EDIT = '/pages/sale/edit'
 const digest = value => createHash('sha256').update(JSON.stringify(value)).digest('hex')
 const problem = (code, message) => Object.assign(new Error(message), { cargoCode: code })
 const number = value => String(value ?? '').toUpperCase().replace(/\s+/g, '')
@@ -415,7 +417,8 @@ function createCargoService(db, acl) {
       if (user.is_active === false || acl.isSafetyInspector(user)) throw problem(403, '账号无权查看车辆装卸')
       if (action === 'cargoSubmit' || action === 'cargoResult') return await save(user, data, action === 'cargoResult')
       if (typeof data.vehicleId !== 'string' || !data.vehicleId) throw problem(400, '缺少车辆档案')
-      if (user.role === 'pda_operator' || user.role_template === 'pda_operator' || !acl.hasPagePermission(user, LIST, 'view')) bound(user, data.vehicleId)
+      const canOfficeRead = acl.hasPagePermission(user, LIST, 'view') || acl.hasPagePermission(user, DISPATCH, 'view') || acl.hasPagePermission(user, SALE_EDIT, 'create')
+      if (user.role === 'pda_operator' || user.role_template === 'pda_operator' || !canOfficeRead) bound(user, data.vehicleId)
       if (action === 'cargoReceipt') {
         if (typeof data.id !== 'string' || !/^[a-f0-9]{32}$/.test(data.id)) throw problem(400, '无效单据号')
         const row = await one(db, BATCHES, data.id)

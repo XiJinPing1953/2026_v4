@@ -131,7 +131,8 @@ function service(db, acl, buildUserDoc, hashPassword) {
     const current = await board()
     const history = await db.collection(TABLE).where(where).orderBy('created_at','desc').limit(21).get()
     return {...current,history:history.data.slice(0,20).map(historyRow),moreHistory:history.data.length>20,
-      canSave:can(user,'update'),canProvision:acl.isSuperAdmin(user)}
+      canSave:can(user,'update'),canProvision:acl.isSuperAdmin(user),
+      canCargoBackfill:can(user,'update') || acl.hasPagePermission(user,'/pages/sale/edit','create')}
   }
   function receipt(doc, fingerprint) {
     if (fingerprint && doc.detail.fingerprint !== fingerprint) throw fail(409,'此批次已用于其他调整')
