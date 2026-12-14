@@ -333,6 +333,7 @@ async function applyFleetBackfill(tx, command, after, saleId, options = {}) {
   const loadList = []
   const outList = []
   const onboardOutClaimsToDelete = []
+  const loadFillConsumeKeys = []
 
   for (const entry of outRows) {
     const resolved = await resolveUniqueBottle(tx, command, entry.bottle_no, entry.bottle_id)
@@ -351,6 +352,20 @@ async function applyFleetBackfill(tx, command, after, saleId, options = {}) {
       const row = { id: resolved.bottle._id, no: resolved.number, kind: 'full' }
       loadList.push(row)
       outList.push(row)
+      const nums = /^\d+$/.test(resolved.number) ? [resolved.number, Number(resolved.number)] : [resolved.number]
+      const fills = (await tx.collection('crm_fillings')
+        .where({ bottle_no: command.in(nums) })
+        .orderBy('created_at', 'desc')
+        .limit(10)
+        .get()).data || []
+      const fill = fills.find(f => f.record_type !== 'return_reweigh' && (!f.date || String(f.date) <= saleDate))
+      if (fill && fill._id) {
+        const consumedKey = 'fill-' + fill._id
+        const existingConsumed = await one(tx, CONTROL, consumedKey)
+        if (!existingConsumed) {
+          loadFillConsumeKeys.push({ key: consumedKey, bottleId: resolved.bottle._id })
+        }
+      }
     }
   }
 
@@ -415,6 +430,9 @@ async function applyFleetBackfill(tx, command, after, saleId, options = {}) {
     }
     await tx.collection(BATCHES).add(row)
     addedBatches.push(row)
+    for (const item of loadFillConsumeKeys) {
+      await tx.collection(CONTROL).add({ _id: item.key, bottleId: item.bottleId, vehicleId: vehicle._id, at })
+    }
   }
 
   if (outList.length) {

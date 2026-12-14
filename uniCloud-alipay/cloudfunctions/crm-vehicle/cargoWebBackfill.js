@@ -469,17 +469,15 @@ function createWebCargoBackfillService(db, acl) {
     if (!/^[a-zA-Z0-9_-]{12,96}$/.test(batchId)) throw problem(400, '缺少有效的操作批次号')
     if (!Number.isSafeInteger(expectedRevision) || expectedRevision < 0) throw problem(400, '缺少车上清单版本号')
 
-    const key = digest(['web-sale-load-backfill', vehicleId, saleId]).slice(0, 32)
-    const loadId = digest([key, 'load']).slice(0, 32)
-    const outId = digest([key, 'sale_out']).slice(0, 32)
-    const existingLog = await one(db, LOGS, key)
-    if (existingLog) {
+    const batchKey = digest(['web-sale-load-backfill-batch', vehicleId, saleId, batchId]).slice(0, 32)
+    const existingBatchLog = await one(db, LOGS, batchKey)
+    if (existingBatchLog) {
       return {
         code: 0,
         data: {
-          id: key,
-          loadId,
-          outId,
+          id: existingBatchLog.detail?.key || batchKey,
+          loadId: existingBatchLog.detail?.loadId || '',
+          outId: existingBatchLog.detail?.outId || '',
           vehicleId,
           saleId,
           replayed: true
@@ -489,10 +487,20 @@ function createWebCargoBackfillService(db, acl) {
 
     const tx = await db.startTransaction()
     try {
-      const dupLog = await one(tx, LOGS, key)
-      if (dupLog) {
+      const dupBatchLog = await one(tx, LOGS, batchKey)
+      if (dupBatchLog) {
         await tx.rollback().catch(() => {})
-        return { code: 0, data: { id: key, loadId, outId, vehicleId, saleId, replayed: true } }
+        return {
+          code: 0,
+          data: {
+            id: dupBatchLog.detail?.key || batchKey,
+            loadId: dupBatchLog.detail?.loadId || '',
+            outId: dupBatchLog.detail?.outId || '',
+            vehicleId,
+            saleId,
+            replayed: true
+          }
+        }
       }
 
       const vehicle = await one(tx, 'crm_vehicles', vehicleId)
@@ -522,6 +530,15 @@ function createWebCargoBackfillService(db, acl) {
       const outNos = (sale.out_items || []).map(item => normNo(item.bottle_no)).filter(Boolean)
       const missingNos = outNos.filter(no => !posted.has(no))
       if (!missingNos.length) throw problem(409, '该销售单的全部出瓶已匹配装车出库，无需重复补记')
+
+      const key = digest(['web-sale-load-backfill', vehicleId, saleId, [...missingNos].sort()]).slice(0, 32)
+      const loadId = digest([key, 'load']).slice(0, 32)
+      const outId = digest([key, 'sale_out']).slice(0, 32)
+      const dupLoadBatch = await one(tx, BATCHES, loadId)
+      if (dupLoadBatch) {
+        await tx.rollback().catch(() => {})
+        return { code: 0, data: { id: key, loadId, outId, vehicleId, saleId, replayed: true } }
+      }
 
       const rows = []
       const consumedKeys = []
@@ -611,13 +628,16 @@ function createWebCargoBackfillService(db, acl) {
         updated_at: Math.max(at, Number(vehicle.updated_at || 0) + 1)
       })
       await tx.collection(LOGS).add({
-        _id: key,
+        _id: batchKey,
         created_at: at,
         user_id: user._id,
         username: user.username || '',
         role: user.role || '',
         action: 'vehicle_cargo_web_sale_load_backfill',
         detail: {
+          key,
+          loadId,
+          outId,
           vehicleId,
           plate: vehicle.plate_no,
           saleId,

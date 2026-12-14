@@ -403,7 +403,7 @@ async function submitCargoBackfill(row){
     const doneLabel=pv.direction==='sale_load_out'?'补记装车+出库':pv.direction==='unload_full'?'原重瓶退站':pv.direction==='load'?'补录装车':'补录卸车'
     message.value=`${row.plate} 已完成${doneLabel}（${bottleNos.length} 瓶）。`
     await loadCargoDetail(row)
-    await fetchBoard()
+    await fetchBoard({ preserveCrew: true })
   }catch(e){
     if(current())cargoError.value=e.message || '提交失败'
   }finally{if(alive)cargoBusy.value=false}
@@ -434,16 +434,27 @@ function swap(){
   swapA.value=''; swapB.value=''
   message.value=`已互换 ${plateA} 与 ${plateB} 的${modeLabel}，请点击「保存调度」生效。`
 }
-function showBoard(value){
+function showBoard(value, preserveCrew = false){
+  const prevBoard = board.value
+  const prevCrew = crew.value || {}
   board.value=value
-  crew.value=Object.fromEntries(value.rows.map(r=>[r.plate,[...r.suggested]]))
+  crew.value=Object.fromEntries(value.rows.map(r=>{
+    if (preserveCrew && prevBoard) {
+      const oldRow = prevBoard.rows.find(x => x.plate === r.plate)
+      const draft = prevCrew[r.plate]
+      if (oldRow && draft && JSON.stringify(draft) !== JSON.stringify(oldRow.assigned)) {
+        return [r.plate, [...draft]]
+      }
+    }
+    return [r.plate,[...r.suggested]]
+  }))
   history.value=value.history;hasMore.value=value.moreHistory;conflict.value=false
 }
-async function fetchBoard(){
+async function fetchBoard({ preserveCrew = false } = {}){
   const r=await dispatchRequest('fleetBoardV1')
   if(!current())return
   if(r.code!==0)throw Error(r.msg || '读取失败')
-  showBoard(r.data)
+  showBoard(r.data, preserveCrew)
 }
 async function work(fn){
   if(busy.value || !current())return
