@@ -25,12 +25,14 @@ async function resolveFleetTracking(db, sale) {
     const cfg = await one(db, CONTROL, 'fleet-' + vehicleId)
     if (cfg && cfg.vehicleId === vehicleId && (!plateKey || no(cfg.plate) === plateKey)) return cfg
   }
-  const rows = (await db.collection(CONTROL).where({ active: true }).limit(50).get()).data || []
-  const matched = rows.find(row =>
-    String(row._id || '').startsWith('fleet-') &&
-    ((vehicleId && row.vehicleId === vehicleId) || (plateKey && no(row.plate) === plateKey))
-  )
-  return matched || null
+  if (plateKey) {
+    const vehicles = (await db.collection('crm_vehicles').where({ plate_no: plateKey }).limit(2).get()).data || []
+    if (vehicles.length === 1) {
+      const cfg = await one(db, CONTROL, 'fleet-' + vehicles[0]._id)
+      if (cfg && cfg.vehicleId === vehicles[0]._id) return cfg
+    }
+  }
+  return null
 }
 
 async function resolveUniqueBottle(db, command, bottleNo, bottleId) {
