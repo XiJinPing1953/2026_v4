@@ -82,10 +82,10 @@ function createService({ db, handlers, steps, authorize, actor, now = Date.now }
     } catch (error) {
       if (state.saved) return savedResult(state.operation)
       try { const found = await lookup(); if (found) return found } catch (_) { return unknown(id) }
-      if (state.attempted && !state.commitAttempted && data.save_action === 'updateV2' &&
+      if (state.attempted && !state.commitAttempted && ['createV2', 'updateV2'].includes(data.save_action) &&
           (error.cargoCode === 422 || error.error_code === 'SALE_SOURCE_CHANGED')) {
         // The same key fences a delayed copy of this request from committing.
-        // A refused edit has no committed source snapshot for sale-history queries.
+        // A refused save has no committed source snapshot for sale-history queries.
         const rejected = { _id: key, operation_id: id, payload_digest: digest, sale_id: '',
           save_action: data.save_action, after: {}, created_by: user._id, request_id: requestId,
           rule_version: VERSION, status: 'rejected', last_error: error.message,

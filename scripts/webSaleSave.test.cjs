@@ -154,6 +154,43 @@ test('changing the plate on an office edit of a linked phone sale returns a stab
   assert.equal(ops(h)[0].status, 'rejected')
 })
 
+test('a fleet cargo rejection on web createV2 returns a stable 409 rejection instead of 503 unknown', async () => {
+  const h = make(), truck = 'vehicle-test'
+  h.tables.crm_vehicles = [{ _id: truck, plate_no: '冀A24036', is_active: true }]
+  h.tables.crm_vehicle_cargo_pilot = [{ _id: 'fleet-' + truck, vehicleId: truck, plate: '冀A24036', revision: 1, changedAt: 1 }]
+  h.tables.crm_bottles.push({ _id: 'bottle-back-foreign', bottle_no: '999', tare_weight: 120, is_active: true, current_customer_id: 'other-customer', current_customer_name: '其他客户' })
+
+  const create = {
+    operation_id: 'web-create-fleet-rejected-001',
+    save_action: 'createV2',
+    payload: {
+      ignore_bottle_flow_warning: true,
+      base: {
+        date: '2026-12-13',
+        customerId: 'customer-1',
+        customerName: '测试客户',
+        bizMode: 'bottle',
+        priceUnit: 'kg',
+        unitPrice: 5,
+        carNo: '冀A24036',
+        vehicleId: truck
+      },
+      outRows: [],
+      backRows: [{ bottle_no: '999', gross: 130, tare: 120, net: 10 }]
+    }
+  }
+  const result = await submit(h, create)
+  assert.equal(result.code, 409, JSON.stringify(result))
+  assert.equal(result.data.source_saved, false)
+  assert.match(result.msg, /不在本单送达客户名下/)
+  assert.equal(h.tables.crm_sale_records.length, 0)
+  assert.deepEqual(await h.invoke('getWebSaveResultV1', { operation_id: create.operation_id }, 'admin'), result)
+  assert.deepEqual(await submit(h, create), result)
+  await h.drain()
+  assert.equal(ops(h).length, 1)
+  assert.equal(ops(h)[0].status, 'rejected')
+})
+
 test('a stored rejection prevents a delayed copy from committing the same edit', async () => {
   let onCommit, resumeCommit
   const enteredCommit = new Promise(resolve => { onCommit = resolve })
