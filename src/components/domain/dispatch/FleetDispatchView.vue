@@ -25,15 +25,26 @@
                   <text v-if="isRowChanged(row)" class="tag-dirty">待保存</text>
                 </view>
                 <text class="muted">{{ row.username }}</text>
-                <button
-                  type="button"
-                  class="cargo-tag"
-                  :class="row.cargo?.total ? 'cargo-tag--active' : 'cargo-tag--empty'"
-                  :disabled="!row.vehicleId"
-                  @click="toggleCargoPanel(row)"
-                >
-                  {{ formatCargo(row.cargo) }} {{ expandedPlate === row.plate ? '▴' : '▾' }}
-                </button>
+                <view class="badge-row">
+                  <button
+                    type="button"
+                    class="cargo-tag"
+                    :class="row.cargo?.total ? 'cargo-tag--active' : 'cargo-tag--empty'"
+                    :disabled="!row.vehicleId"
+                    @click="toggleCargoPanel(row)"
+                  >
+                    {{ formatCargo(row.cargo) }} {{ expandedPlate === row.plate ? '▴' : '▾' }}
+                  </button>
+                  <button
+                    v-if="row.missingLoads?.length"
+                    type="button"
+                    class="cargo-tag cargo-tag--warn"
+                    :disabled="!row.vehicleId"
+                    @click="toggleCargoPanel(row)"
+                  >
+                    近3日漏装 {{ row.missingLoads.length }} 单
+                  </button>
+                </view>
               </view>
               <label v-for="(label,i) in ['司机','搭档']" :key="label"><span class="mobile-label">{{ label }}</span>
                 <select :aria-label="row.plate + label" :disabled="locked || !board.canSave" v-model="crew[row.plate][i]">
@@ -57,6 +68,13 @@
                 </view>
               </view>
               <text v-if="cargoError" class="issue line">{{ cargoError }}</text>
+              <view v-if="row.missingLoads?.length" class="cargo-section cargo-section--warn">
+                <text class="cargo-section__title">近 3 日漏扫装车单提醒（{{ row.missingLoads.length }} 单 · 仅作现场督促，无需强制补录）</text>
+                <view v-for="m in row.missingLoads" :key="m.saleId" class="cargo-hist-row">
+                  <text class="cargo-hist-row__meta"><b>{{ m.date }} {{ m.customerName }}</b> · 缺装车 {{ m.missingNos.length }} / {{ m.outCount }} 瓶</text>
+                  <text class="muted">未匹配装车瓶号：{{ m.missingNos.join('、') }}</text>
+                </view>
+              </view>
               <text v-if="cargoLoading && !cargoDetail" class="muted">正在读取车上清单…</text>
               <template v-else-if="cargoDetail">
                 <view class="cargo-section">
@@ -427,8 +445,10 @@ onBeforeUnmount(()=>{alive=false;password.value=''})
 .labels{padding:10px 18px;background:#edf3f0;color:#44605b;font-size:13px}.entry{padding:13px 18px;border-top:1px solid #e2e8e5;transition:background .15s}.entry.modified{background:#f2f8ff}
 .plate-line{display:flex;align-items:center;gap:8px;flex-wrap:wrap}.plate{font-size:17px;font-weight:700;letter-spacing:.02em}.ready{color:#166553}.issue{color:#963e21}.issue.line{font-size:13px;margin-top:5px}
 .tag-dirty{display:inline-block;padding:2px 7px;border-radius:99px;background:#dbeafe;color:#1d4ed8;font-size:11px;font-weight:600}
-.cargo-tag{display:inline-block;margin-top:6px;padding:3px 10px;border-radius:6px;font-size:12px;font-weight:600;border:none;cursor:pointer;line-height:1.4}
-.cargo-tag--empty{background:#edf3f0;color:#3d5a55}.cargo-tag--active{background:#fef3c7;color:#92400e}
+.badge-row{display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin-top:6px}
+.cargo-tag{display:inline-block;padding:3px 10px;border-radius:6px;font-size:12px;font-weight:600;border:none;cursor:pointer;line-height:1.4}
+.cargo-tag--empty{background:#edf3f0;color:#3d5a55}.cargo-tag--active{background:#fef3c7;color:#92400e}.cargo-tag--warn{background:#fee2e2;color:#b91c1c}
+.cargo-section--warn{background:#fef2f2;border-color:#fecaca}
 .cargo-panel{margin-top:14px;padding:14px 16px;border-radius:8px;background:#f8faf9;border:1px solid #d5dfdc;display:flex;flex-direction:column;gap:12px}
 .cargo-panel__head,.cargo-section__head{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap}
 .cargo-panel__title{font-size:15px;font-weight:700;color:#17312e}

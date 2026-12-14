@@ -108,6 +108,57 @@ function service(db, acl, buildUserDoc, hashPassword) {
       const empty = bottles.length - full
       // 仅用于展示车上在途概览，不参与 row.version 并发冲突计算
       row.cargo = { total: bottles.length, full, empty, revision: Number(h?.revision || 0) }
+      row.missingLoads = []
+    }
+    // 近 3 日（含今天）五车瓶装出瓶销售单漏扫装车提醒（仅只读展示，不参与 row.version）
+    const startDate = new Date(Date.now() + 8 * 3600000 - 2 * 86400000).toISOString().slice(0, 10)
+    const normPlate = v => String(v ?? '').trim().toUpperCase().replace(/\s+/g, '')
+    const normBottle = v => String(v ?? '').trim().toUpperCase().replace(/\s+/g, '')
+    const rowByVehicleId = new Map(rows.filter(r => r.vehicleId).map(r => [r.vehicleId, r]))
+    const rowByPlate = new Map(rows.map(r => [normPlate(r.plate), r]))
+    const recentSales = (await all(
+      db.collection('crm_sale_records')
+        .where({ date: db.command.gte(startDate), biz_mode: 'bottle' })
+        .field({ date: true, car_no: true, vehicle_id: true, customer_name: true, out_items: true })
+    )).filter(s => {
+      if (!Array.isArray(s.out_items) || !s.out_items.length) return false
+      return rowByVehicleId.has(s.vehicle_id) || rowByPlate.has(normPlate(s.car_no))
+    })
+    if (recentSales.length) {
+      const saleIds = recentSales.map(s => s._id)
+      const postedBySale = new Map()
+      for (let i = 0; i < saleIds.length; i += 40) {
+        const chunk = saleIds.slice(i, i + 40)
+        const batches = (await db.collection('crm_vehicle_cargo_batches')
+          .where({ saleId: db.command.in(chunk), direction: 'sale_out' })
+          .field({ saleId: true, bottles: true })
+          .limit(100)
+          .get()).data || []
+        for (const b of batches) {
+          const set = postedBySale.get(b.saleId) || new Set()
+          for (const item of b.bottles || []) set.add(normBottle(item.no))
+          postedBySale.set(b.saleId, set)
+        }
+      }
+      for (const s of recentSales) {
+        const target = rowByVehicleId.get(s.vehicle_id) || rowByPlate.get(normPlate(s.car_no))
+        if (!target) continue
+        const posted = postedBySale.get(s._id) || new Set()
+        const outNos = (s.out_items || []).map(item => normBottle(item.bottle_no)).filter(Boolean)
+        const missingNos = outNos.filter(no => !posted.has(no))
+        if (missingNos.length) {
+          target.missingLoads.push({
+            saleId: s._id,
+            date: s.date,
+            customerName: s.customer_name || '',
+            outCount: outNos.length,
+            missingNos
+          })
+        }
+      }
+      for (const row of rows) {
+        row.missingLoads.sort((a, b) => String(b.date).localeCompare(String(a.date)))
+      }
     }
     const warnings = NAMES.flatMap(name=>{
       const count = staff.filter(s=>s.name===name && s.is_active).length

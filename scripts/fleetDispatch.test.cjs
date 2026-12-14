@@ -111,3 +111,28 @@ test('overlapping dispatch transactions report the winning rows and keep a singl
   assert.equal(final.history.filter(entry => entry.mode === 'crew').length, 1)
   for (const row of final.rows) assert.deepEqual(row.assigned, winner.assignments[row.plate])
 })
+
+test('fleetBoardV1 flags recent 3-day bottle sales missing sale_out and ignores matched or older sales', async () => {
+  const h = fixture()
+  const today = new Date(Date.now() + 8 * 3600000).toISOString().slice(0, 10)
+  const oldDate = new Date(Date.now() + 8 * 3600000 - 5 * 86400000).toISOString().slice(0, 10)
+  h.tables.crm_sale_records = [
+    // 今日漏装单（无 sale_out）-> 应命中
+    { _id: 's-miss', date: today, biz_mode: 'bottle', car_no: FLEET[1][0], vehicle_id: 'v1', customer_name: '浩诺', out_items: [{ bottle_no: '307' }, { bottle_no: '303' }] },
+    // 今日正常已装车出库单 -> 不命中
+    { _id: 's-ok', date: today, biz_mode: 'bottle', car_no: FLEET[0][0], vehicle_id: 'v0', customer_name: '正常户', out_items: [{ bottle_no: '101' }] },
+    // 5 天前旧漏装单 -> 超出 3 天窗口，不命中
+    { _id: 's-old', date: oldDate, biz_mode: 'bottle', car_no: FLEET[2][0], vehicle_id: 'v2', customer_name: '旧客户', out_items: [{ bottle_no: '201' }] }
+  ]
+  h.tables.crm_vehicle_cargo_batches = [
+    { _id: 'b-ok', saleId: 's-ok', direction: 'sale_out', bottles: [{ id: 'x', no: '101', kind: 'full' }] }
+  ]
+  const b = await h.board()
+  const row0 = b.rows.find(r => r.plate === FLEET[0][0])
+  const row1 = b.rows.find(r => r.plate === FLEET[1][0])
+  const row2 = b.rows.find(r => r.plate === FLEET[2][0])
+  assert.equal(row0.missingLoads.length, 0)
+  assert.equal(row1.missingLoads.length, 1)
+  assert.deepEqual(row1.missingLoads[0].missingNos, ['307', '303'])
+  assert.equal(row2.missingLoads.length, 0)
+})
