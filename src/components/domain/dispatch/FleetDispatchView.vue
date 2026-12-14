@@ -69,20 +69,46 @@
               </view>
               <text v-if="cargoError" class="issue line">{{ cargoError }}</text>
               <view v-if="row.missingLoads?.length" class="cargo-section cargo-section--warn">
-                <text class="cargo-section__title">近 3 日漏扫装车单提醒（{{ row.missingLoads.length }} 单 · 仅作现场督促，无需强制补录）</text>
+                <text class="cargo-section__title">近 3 日漏扫装车单提醒（{{ row.missingLoads.length }} 单）</text>
                 <view v-for="m in row.missingLoads" :key="m.saleId" class="cargo-hist-row">
-                  <text class="cargo-hist-row__meta"><b>{{ m.date }} {{ m.customerName }}</b> · 缺装车 {{ m.missingNos.length }} / {{ m.outCount }} 瓶</text>
-                  <text class="muted">未匹配装车瓶号：{{ m.missingNos.join('、') }}</text>
+                  <view class="cargo-section__head">
+                    <text class="cargo-hist-row__meta"><b>{{ m.date }} {{ m.customerName }}</b> · 缺装车 {{ m.missingNos.length }} / {{ m.outCount }} 瓶</text>
+                    <view class="cargo-panel__actions">
+                      <button type="button" class="btn-sm" @click="copyBottleNos(m.missingNos)">复制瓶号</button>
+                      <button v-if="board.canCargoBackfill" type="button" class="btn-sm primary" :disabled="cargoBusy" @click="previewSaleLoadBackfill(row, m)">
+                        核查并补记装车出库
+                      </button>
+                    </view>
+                  </view>
+                  <text class="muted selectable-text" selectable>未匹配装车瓶号：{{ m.missingNos.join('、') }}</text>
                 </view>
               </view>
               <text v-if="cargoLoading && !cargoDetail" class="muted">正在读取车上清单…</text>
               <template v-else-if="cargoDetail">
                 <view class="cargo-section">
-                  <text class="cargo-section__title">当前车上重瓶（{{ cargoFullBottles.length }} 只）</text>
-                  <view v-if="cargoFullBottles.length" class="bottle-chips">
-                    <text v-for="b in cargoFullBottles" :key="'f-' + b.id" class="chip chip--full">{{ b.no }}</text>
+                  <view class="cargo-section__head">
+                    <text class="cargo-section__title">当前车上重瓶（{{ cargoFullBottles.length }} 只）</text>
+                    <view v-if="board.canCargoBackfill && cargoFullBottles.length" class="cargo-panel__actions">
+                      <button v-if="selectedUnloadFullNos.length" type="button" class="btn-sm" @click="selectedUnloadFullNos = []; cargoPreview = null">取消勾选</button>
+                      <button type="button" class="btn-sm" :disabled="cargoBusy || !selectedUnloadFullNos.length" @click="previewCargoBackfill(row, 'unload_full')">
+                        原重瓶退站核查（{{ selectedUnloadFullNos.length }}）
+                      </button>
+                    </view>
                   </view>
-                  <text v-else class="muted">车上暂无重瓶</text>
+                  <view v-if="cargoFullBottles.length" class="bottle-chips">
+                    <button
+                      v-for="b in cargoFullBottles"
+                      :key="'f-' + b.id"
+                      type="button"
+                      class="chip chip--full"
+                      :class="{ 'is-selected-full': selectedUnloadFullNos.includes(b.no) }"
+                      @click="board.canCargoBackfill && toggleUnloadFullNo(b.no)"
+                    >
+                      {{ board.canCargoBackfill ? (selectedUnloadFullNos.includes(b.no) ? '☑ ' : '☐ ') : '' }}{{ b.no }}
+                    </button>
+                  </view>
+                  <text v-if="board.canCargoBackfill && cargoFullBottles.length" class="muted">提示：若重瓶未卖出且已原瓶卸回站内，可勾选后点「原重瓶退站核查」</text>
+                  <text v-else-if="!cargoFullBottles.length" class="muted">车上暂无重瓶</text>
                 </view>
 
                 <view class="cargo-section">
@@ -129,7 +155,7 @@
                 <view v-if="cargoPreview" class="cargo-preview">
                   <view class="cargo-panel__head">
                     <text class="cargo-section__title">
-                      {{ cargoPreview.direction === 'load' ? '补录装车核查结果' : '补录卸车核查结果' }}（{{ cargoPreview.checks.length }} 只）
+                      {{ cargoPreviewTitle(cargoPreview) }}（{{ cargoPreview.checks.length }} 只）
                     </text>
                     <button type="button" class="btn-sm" :disabled="cargoBusy" @click="cargoPreview = null">关闭核查</button>
                   </view>
@@ -153,7 +179,7 @@
                       :disabled="cargoBusy || !cargoPreview.canCommit"
                       @click="submitCargoBackfill(row)"
                     >
-                      {{ cargoBusy ? '正在原子提交…' : (cargoPreview.direction === 'load' ? '确认原子装车' : '确认原子卸车') }}
+                      {{ cargoBusy ? '正在原子提交…' : cargoPreviewConfirmLabel(cargoPreview) }}
                     </button>
                   </view>
                 </view>
@@ -227,7 +253,7 @@ const board=ref(null), crew=ref({}), pending=ref(null), history=ref([]), hasMore
 const busy=ref(false), conflict=ref(false), message=ref(''), password=ref(''), retryable=ref(false)
 const swapMode=ref('driver'), swapA=ref(''), swapB=ref(''), historyPlate=ref('')
 const expandedPlate=ref(''), cargoDetail=ref(null), cargoLoading=ref(false), cargoBusy=ref(false), cargoError=ref('')
-const loadInputText=ref(''), selectedUnloadNos=ref([]), cargoPreview=ref(null)
+const loadInputText=ref(''), selectedUnloadNos=ref([]), selectedUnloadFullNos=ref([]), cargoPreview=ref(null)
 let alive=true
 const current=()=>alive && owner && getUser()?._id===owner && getToken()===token
 const locked=computed(()=>busy.value || !!pending.value || conflict.value)
@@ -263,11 +289,30 @@ const valid=computed(()=>!Object.keys(errors.value).length)
 const cargoFullBottles=computed(()=>(cargoDetail.value?.bottles||[]).filter(b=>(b.kind||'full')==='full'))
 const cargoEmptyBottles=computed(()=>(cargoDetail.value?.bottles||[]).filter(b=>(b.kind||'full')==='empty'))
 function cargoDirLabel(dir){return {load:'装车',unload:'卸车',sale_out:'销售出库',sale_back:'销售回瓶',claim_release:'库存更正'}[dir]||dir}
-function closeCargoPanel(){expandedPlate.value='';cargoDetail.value=null;cargoError.value='';cargoPreview.value=null;loadInputText.value='';selectedUnloadNos.value=[]}
+function cargoPreviewTitle(pv){
+  if(pv.direction==='sale_load_out') return `补记装车+出库核查（${pv.sale?.date || ''} ${pv.sale?.customerName || ''}）`
+  if(pv.direction==='unload_full') return '原重瓶退站核查结果'
+  return pv.direction==='load' ? '补录装车核查结果' : '补录卸车核查结果'
+}
+function cargoPreviewConfirmLabel(pv){
+  if(pv.direction==='sale_load_out') return '确认原子补记装车出库'
+  if(pv.direction==='unload_full') return '确认原重瓶退站'
+  return pv.direction==='load' ? '确认原子装车' : '确认原子卸车'
+}
+function copyBottleNos(nos){
+  const text=(nos||[]).join('、')
+  if(!text)return
+  if(typeof navigator!=='undefined' && navigator.clipboard?.writeText){
+    navigator.clipboard.writeText(text).then(()=>{uni.showToast({title:'已复制瓶号',icon:'success'})}).catch(()=>{uni.setClipboardData({data:text})})
+    return
+  }
+  uni.setClipboardData({data:text})
+}
+function closeCargoPanel(){expandedPlate.value='';cargoDetail.value=null;cargoError.value='';cargoPreview.value=null;loadInputText.value='';selectedUnloadNos.value=[];selectedUnloadFullNos.value=[]}
 async function toggleCargoPanel(row){
   if(!row?.vehicleId)return
   if(expandedPlate.value===row.plate){closeCargoPanel();return}
-  expandedPlate.value=row.plate;cargoDetail.value=null;cargoError.value='';cargoPreview.value=null;loadInputText.value='';selectedUnloadNos.value=[]
+  expandedPlate.value=row.plate;cargoDetail.value=null;cargoError.value='';cargoPreview.value=null;loadInputText.value='';selectedUnloadNos.value=[];selectedUnloadFullNos.value=[]
   await loadCargoDetail(row)
 }
 async function loadCargoDetail(row){
@@ -279,6 +324,7 @@ async function loadCargoDetail(row){
     if(r.code!==0)throw Error(r.msg || '读取车上清单失败')
     cargoDetail.value=r.data
     selectedUnloadNos.value=(r.data?.bottles||[]).filter(b=>(b.kind||'full')==='empty').map(b=>b.no)
+    selectedUnloadFullNos.value=[]
   }catch(e){
     if(current())cargoError.value=e.message || '读取车上清单失败'
   }finally{if(alive)cargoLoading.value=false}
@@ -289,15 +335,35 @@ function toggleUnloadNo(no){
   selectedUnloadNos.value=[...set]
   cargoPreview.value=null
 }
+function toggleUnloadFullNo(no){
+  const set=new Set(selectedUnloadFullNos.value)
+  if(set.has(no))set.delete(no);else set.add(no)
+  selectedUnloadFullNos.value=[...set]
+  cargoPreview.value=null
+}
 function selectAllEmpty(all){
   selectedUnloadNos.value=all ? cargoEmptyBottles.value.map(b=>b.no) : []
   cargoPreview.value=null
+}
+async function previewSaleLoadBackfill(row, missingSale){
+  if(cargoBusy.value || !row?.vehicleId || !missingSale?.saleId)return
+  cargoBusy.value=true;cargoError.value='';cargoPreview.value=null
+  try{
+    const r=await vehicleCargoRequest('cargoWebSaleLoadBackfillPreview',{vehicleId:row.vehicleId,saleId:missingSale.saleId})
+    if(!current())return
+    if(r.code!==0)throw Error(r.msg || '核查失败')
+    cargoPreview.value=r.data
+  }catch(e){
+    if(current())cargoError.value=e.message || '核查失败'
+  }finally{if(alive)cargoBusy.value=false}
 }
 async function previewCargoBackfill(row, direction){
   if(cargoBusy.value || !row?.vehicleId)return
   const payload=direction==='load'
     ? {vehicleId:row.vehicleId,direction:'load',bottlesText:loadInputText.value}
-    : {vehicleId:row.vehicleId,direction:'unload',bottleNos:selectedUnloadNos.value}
+    : direction==='unload_full'
+      ? {vehicleId:row.vehicleId,direction:'unload_full',bottleNos:selectedUnloadFullNos.value}
+      : {vehicleId:row.vehicleId,direction:'unload',bottleNos:selectedUnloadNos.value}
   cargoBusy.value=true;cargoError.value='';cargoPreview.value=null
   try{
     const r=await vehicleCargoRequest('cargoWebBackfillPreview',payload)
@@ -312,20 +378,30 @@ async function submitCargoBackfill(row){
   if(cargoBusy.value || !cargoPreview.value?.canCommit || !row?.vehicleId)return
   const pv=cargoPreview.value
   const bottleNos=pv.checks.map(c=>c.no)
+  if(pv.direction==='unload_full'){
+    const ans=await new Promise(resolve=>uni.showModal({
+      title:'二次确认：原重瓶退回站内',
+      content:`确认 ${bottleNos.join('、')} 这 ${bottleNos.length} 只重瓶未卖出且已原瓶卸回站内？`,
+      success:resolve,fail:()=>resolve({confirm:false})
+    }))
+    if(!ans.confirm || !current())return
+  }
   cargoBusy.value=true;cargoError.value=''
   try{
-    const r=await vehicleCargoRequest('cargoWebBackfillSubmit',{
-      vehicleId:row.vehicleId,
-      direction:pv.direction,
-      revision:pv.vehicle.revision,
-      batchId:makeBatchId(),
-      bottleNos
-    })
+    const r=pv.direction==='sale_load_out'
+      ? await vehicleCargoRequest('cargoWebSaleLoadBackfillSubmit',{
+          vehicleId:row.vehicleId,saleId:pv.sale.id,revision:pv.vehicle.revision,batchId:makeBatchId()
+        })
+      : await vehicleCargoRequest('cargoWebBackfillSubmit',{
+          vehicleId:row.vehicleId,direction:pv.direction,revision:pv.vehicle.revision,batchId:makeBatchId(),bottleNos
+        })
     if(!current())return
     if(r.code!==0)throw Error(r.msg || '提交失败')
     cargoPreview.value=null
     if(pv.direction==='load')loadInputText.value=''
-    message.value=`${row.plate} 已完成电脑端补录${pv.direction==='load'?'装车':'卸车'}（${bottleNos.length} 瓶）。`
+    if(pv.direction==='unload_full')selectedUnloadFullNos.value=[]
+    const doneLabel=pv.direction==='sale_load_out'?'补记装车+出库':pv.direction==='unload_full'?'原重瓶退站':pv.direction==='load'?'补录装车':'补录卸车'
+    message.value=`${row.plate} 已完成${doneLabel}（${bottleNos.length} 瓶）。`
     await loadCargoDetail(row)
     await fetchBoard()
   }catch(e){
@@ -458,7 +534,9 @@ onBeforeUnmount(()=>{alive=false;password.value=''})
 .cargo-section__title{font-size:13px;font-weight:700;color:#27443f}
 .bottle-chips{display:flex;flex-wrap:wrap;gap:6px}
 .chip{display:inline-block;padding:4px 9px;border-radius:6px;font-size:13px;font-weight:600;border:1px solid transparent;line-height:1.2}
-.chip--full{background:#e0f2fe;color:#0369a1;border-color:#bae6fd}
+.chip--full{background:#e0f2fe;color:#0369a1;border-color:#bae6fd;cursor:pointer}
+.chip--full.is-selected-full{background:#bae6fd;border-color:#0284c7;box-shadow:0 0 0 1px #0284c7}
+.selectable-text{user-select:text;-webkit-user-select:text}
 .chip--empty{background:#fff7ed;color:#9a3412;border-color:#fed7aa;cursor:pointer}
 .chip--empty.is-selected{background:#ffedd5;border-color:#ea580c;box-shadow:0 0 0 1px #ea580c}
 .cargo-input-row{display:flex;gap:8px;align-items:center;flex-wrap:wrap}

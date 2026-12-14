@@ -28,6 +28,8 @@ const PAGE_ACTION_RULES = {
 	cargoReceipt: [{ pagePath: '/pages/vehicle/list', action: 'view' }, { pagePath: '/pages/vehicle/dispatch', action: 'view' }, { pagePath: '/pages/sale/edit', action: 'create' }, { pagePath: '/pages/pda/sale-create', action: 'view' }],
 	cargoWebBackfillPreview: [{ pagePath: '/pages/vehicle/dispatch', action: 'update' }, { pagePath: '/pages/sale/edit', action: 'create' }],
 	cargoWebBackfillSubmit: [{ pagePath: '/pages/vehicle/dispatch', action: 'update' }, { pagePath: '/pages/sale/edit', action: 'create' }],
+	cargoWebSaleLoadBackfillPreview: [{ pagePath: '/pages/vehicle/dispatch', action: 'update' }, { pagePath: '/pages/sale/edit', action: 'create' }],
+	cargoWebSaleLoadBackfillSubmit: [{ pagePath: '/pages/vehicle/dispatch', action: 'update' }, { pagePath: '/pages/sale/edit', action: 'create' }],
 	listV1: [{ pagePath: '/pages/vehicle/list', action: 'view' }, { pagePath: '/pages/pda/sale-create', action: 'view' }],
 	getV1: [{ pagePath: '/pages/vehicle/list', action: 'view' }, { pagePath: '/pages/vehicle/edit', action: 'view' }],
 	resolveQrCodeV1: [{ pagePath: '/pages/pda/sale-create', action: 'view' }],
@@ -311,7 +313,7 @@ exports.main = async (event, context) => {
 	if (action === 'cargoPilotScope') return { code: 0, data: await pilot.scope(db) }
 	if (action === 'cargoPilotSelect') return pilot.select(db, user, data)
 	if (['cargoSubmit', 'cargoResult', 'cargoBoard', 'cargoReceipt'].includes(action)) return cargo(user, action, data)
-	if (['cargoWebBackfillPreview', 'cargoWebBackfillSubmit'].includes(action)) return webCargoBackfill(user, action, data)
+	if (['cargoWebBackfillPreview', 'cargoWebBackfillSubmit', 'cargoWebSaleLoadBackfillPreview', 'cargoWebSaleLoadBackfillSubmit'].includes(action)) return webCargoBackfill(user, action, data)
 	if (action === 'inspectionReminderV1') return getInspectionReminder(db, user, data)
 	if (action === 'listV1') return listV1(user, data)
 	if (action === 'getV1') return getV1(user, data)

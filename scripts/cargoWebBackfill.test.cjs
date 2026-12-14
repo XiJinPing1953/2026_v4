@@ -91,4 +91,53 @@ test('web cargo backfill enforces permissions, validates filling/customer rules,
   assert.equal(unloadCommit.data.revision, 2)
   assert.deepEqual(h.tables.crm_vehicle_cargo_heads[0].bottles.map(b => b.no), ['300'])
   assert.equal(h.tables.crm_vehicle_cargo_bottles.length, 1)
+
+  // 6. 缺失环节 4：未售原重瓶 300 退回站内 -> 释放车上占用与灌装消费键，且允许后续再次装车
+  const fullPreview = await h.webBackfill(h.b001, 'cargoWebBackfillPreview', { vehicleId: 'v1', direction: 'unload_full', bottleNos: ['300'] })
+  assert.equal(fullPreview.code, 0)
+  assert.equal(fullPreview.data.canCommit, true)
+  const fullCommit = await h.webBackfill(h.b001, 'cargoWebBackfillSubmit', {
+    vehicleId: 'v1', direction: 'unload_full', revision: 2, batchId: 'web-unload-full-001', bottleNos: ['300']
+  })
+  assert.equal(fullCommit.code, 0, JSON.stringify(fullCommit))
+  assert.equal(fullCommit.data.revision, 3)
+  assert.equal(h.tables.crm_vehicle_cargo_heads[0].bottles.length, 0)
+  assert.equal(h.tables.crm_vehicle_cargo_bottles.length, 0)
+  // 退站后 300 仍可再次装车（消费键已释放且未写 unload-b-300）
+  const reloadPreview = await h.webBackfill(h.b001, 'cargoWebBackfillPreview', { vehicleId: 'v1', direction: 'load', bottleNos: ['300'] })
+  assert.equal(reloadPreview.code, 0)
+  assert.equal(reloadPreview.data.canCommit, true)
+
+  // 7. 缺失环节 3：已有销售单漏扫装车 -> 原子补记 load + sale_out，车上余瓶保持不变且手机补打兼容
+  h.tables.crm_sale_records = [{
+    _id: 'sale-miss-001',
+    date: '2026-12-14',
+    biz_mode: 'bottle',
+    vehicle_id: 'v1',
+    car_no: '冀A24036',
+    customer_name: '浩诺',
+    created_at: 9000,
+    out_items: [{ bottle_id: 'b-300', bottle_no: '300' }]
+  }]
+  const salePrev = await h.webBackfill(h.b001, 'cargoWebSaleLoadBackfillPreview', { vehicleId: 'v1', saleId: 'sale-miss-001' })
+  assert.equal(salePrev.code, 0, JSON.stringify(salePrev))
+  assert.equal(salePrev.data.canCommit, true)
+  assert.equal(salePrev.data.projectedOnboard.total, 0)
+
+  const saleCommit = await h.webBackfill(h.b001, 'cargoWebSaleLoadBackfillSubmit', {
+    vehicleId: 'v1', saleId: 'sale-miss-001', revision: 3, batchId: 'web-sale-load-001'
+  })
+  assert.equal(saleCommit.code, 0, JSON.stringify(saleCommit))
+  assert.equal(saleCommit.data.revision, 5) // load=4, sale_out=5
+  assert.equal(h.tables.crm_vehicle_cargo_heads[0].bottles.length, 0)
+  // 幂等重放
+  const saleReplay = await h.webBackfill(h.b001, 'cargoWebSaleLoadBackfillSubmit', {
+    vehicleId: 'v1', saleId: 'sale-miss-001', revision: 3, batchId: 'web-sale-load-001'
+  })
+  assert.equal(saleReplay.code, 0)
+  assert.equal(saleReplay.data.replayed, true)
+  // 手机补打重放刚补记的 load 批次（revision 4）正常
+  const saleLoadReceipt = await h.cargo(h.b001, 'cargoReceipt', { vehicleId: 'v1', id: saleCommit.data.loadId, includeInventory: true })
+  assert.equal(saleLoadReceipt.code, 0, JSON.stringify(saleLoadReceipt))
+  assert.deepEqual(saleLoadReceipt.data.onboardBottles.map(b => b.no), ['300'])
 })
