@@ -261,3 +261,34 @@ test('a ready safety archive verifies each source owner and rejects a reassigned
   assert.equal((await download()).code,409)
   assert.equal(job.status,'ready')
 })
+
+test('hiddenRows filters in JS instead of relying on _id nin inside or (Alipay uniCloud regression)', async () => {
+  const f = fixture()
+  await f.flip(true, 0)
+  // Simulate Alipay uniCloud where `_id: nin(stringIds)` inside `or` matches every row
+  const originalNin = f.db.command.nin.bind(f.db.command)
+  f.db.command.nin = (...args) => {
+    const cond = originalNin(...args)
+    return { ...cond, __broken_nin: true }
+  }
+  const origCollection = f.db.collection.bind(f.db)
+  f.db.collection = name => {
+    const col = origCollection(name)
+    if (name !== 'crm_customers') return col
+    const origWhere = col.where.bind(col)
+    col.where = q => {
+      if (JSON.stringify(q).includes('__broken_nin')) return origWhere({})
+      return origWhere(q)
+    }
+    return col
+  }
+  const list = await f.invoke('crm-customer', 'admin', 'listV1', { include_summary: false, pageSize: 50 })
+  assert.equal(list.code, 0, list.msg)
+  assert.equal(list.total, 24)
+  assert.equal(list.data.length, 24)
+  const detail = await f.invoke('crm-customer', 'admin', 'getV1', { _id: ids[0] })
+  assert.equal(detail.code, 0, detail.msg)
+  assert.equal(detail.data._id, ids[0])
+  const hiddenDetail = await f.invoke('crm-customer', 'admin', 'getV1', { _id: outside })
+  assert.equal(hiddenDetail.code, 404)
+})

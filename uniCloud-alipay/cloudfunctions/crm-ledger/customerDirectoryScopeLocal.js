@@ -217,19 +217,20 @@ async function hiddenRows() {
   if (!ctx) return null
   if (!ctx.hidden) {
     ctx.hidden = (async () => {
-      const c = ctx.command
-      const where = ctx.ids.length ? c.or([{ is_hidden:true }, { _id:c.nin(ctx.ids) }]) : {}
+      // Alipay uniCloud does not reliably exclude string `_id` values via `or([{ ... }, { _id: nin(ids) }])`.
+      // Read the full customer directory with `{}` and filter hidden/out-of-scope rows in JS.
+      const where = {}
       const total = (await ctx.rawCustomers.where(where).count()).total
       if (!Number.isSafeInteger(total) || total < 0) throw new Error('无法核对客户范围')
       const rows = []
       while (rows.length < total) {
-        const res = await ctx.rawCustomers.where(where).field({ _id:true,name:true,short_name:true,phone:true }).orderBy('_id','asc').skip(rows.length).limit(50).get()
+        const res = await ctx.rawCustomers.where(where).field({ _id:true,name:true,short_name:true,phone:true,is_hidden:true }).orderBy('_id','asc').skip(rows.length).limit(50).get()
         if (!res.data?.length) throw new Error('客户范围读取不完整')
         rows.push(...res.data)
       }
       if (rows.length !== total || new Set(rows.map(r=>r._id)).size !== total ||
           (await ctx.rawCustomers.where(where).count()).total !== total) throw new Error('客户范围发生变化，请重试')
-      return rows
+      return rows.filter(row => row.is_hidden === true || !ctx.allowed.has(row._id))
     })()
   }
   return ctx.hidden
@@ -240,7 +241,7 @@ async function hiddenRows() {
 async function hiddenTextMatcher(ctx) {
   if (ctx.matcher) return ctx.matcher
   const rows = await hiddenRows()
-  const hidden = new Set(rows.flatMap(row => [row._id, row.name, row.short_name]).filter(token => token && !ctx.names.has(token)))
+  const hidden = new Set(rows.flatMap(row => [row._id, row.name, row.short_name]).filter(token => token && !ctx.allowed.has(token) && !ctx.names.has(token)))
   const tokens = [...new Set([...hidden, ...ctx.names])].sort((a, b) => b.length - a.length)
   const pattern = tokens.length ? new RegExp(tokens.map(s => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|'), 'g') : null
   ctx.matcher = value => {
