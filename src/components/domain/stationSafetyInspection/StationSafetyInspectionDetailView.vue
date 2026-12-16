@@ -10,6 +10,17 @@
 				<text v-if="record.remark" class="remark">备注：{{ record.remark }}</text>
 				<text v-if="record.started_at" class="remark">实际时段：{{ formatDateTime(record.started_at) }} 至 {{ formatDateTime(record.ended_at) }} · 天气：{{ record.weather }}</text>
 				<text v-if="record.submitted_at" class="remark">提交时间：{{ formatDateTime(record.submitted_at) }} · 记录版本 {{ record.revision || 1 }}</text>
+				<view v-if="checkinSummary.hasCheckinMeta" :class="['checkin-summary', { 'checkin-summary--warn': checkinSummary.fallbackCount > 0 }]">
+					<text class="checkin-summary__title">
+						点位打卡核验：扫码打卡 {{ checkinSummary.scanCount }} 项 · 标牌异常手动补录 {{ checkinSummary.fallbackCount }} 项
+					</text>
+					<template v-if="checkinSummary.fallbackCount > 0">
+						<text class="checkin-summary__sub">以下点位未通过二维码扫描，请安全员重点复核现场照片并安排补换标牌：</text>
+						<text v-for="fb in checkinSummary.fallbackItems" :key="fb.item_code" class="checkin-summary__item">
+							• {{ fb.point_no ? `${padPointNo(fb.point_no)}号` : '' }}{{ fb.point_zone_code ? `(${fb.point_zone_code})` : '' }} {{ fb.label }}：{{ fb.reason || '未填写原因' }}
+						</text>
+					</template>
+				</view>
 				<button class="history-button" type="button" @click="openWorkflow">继续本次七类核对</button><button class="history-button" type="button" @click="openDaily">查看当日检查表</button>
 			</view>
 			<view v-if="record.related_hazards?.length" class="detail-card">
@@ -18,8 +29,9 @@
 			</view>
 			<view v-for="area in groupedItems" :key="area.code" class="detail-card">
 				<text class="area-title">{{ area.label }}</text>
-				<view v-for="item in area.items" :key="item.item_code" :class="['item-row', { 'item-row--danger': item.is_abnormal }]">
+				<view v-for="item in area.items" :key="item.item_code" :class="['item-row', { 'item-row--danger': item.is_abnormal, 'item-row--fallback': item.entry_method === 'manual_fallback' && !item.is_abnormal }]">
 					<view class="item-row__head"><text class="item-row__label">{{ item.item_label_snapshot }}</text><text class="item-row__result">{{ item.result_label_snapshot }}</text></view>
+					<text v-if="checkinBadge(item)" :class="['checkin-pill', { 'checkin-pill--warn': checkinBadge(item).kind === 'fallback' }]">{{ checkinBadge(item).text }}</text>
 					<text v-if="item.category_label_snapshot" class="remark">第{{ item.category_code }}类 · {{ item.category_label_snapshot }}</text>
 					<text v-if="item.not_running_reason" class="remark">未运行原因：{{ item.not_running_reason }}</text>
 					<view class="photo-grid">
@@ -50,6 +62,7 @@ import { computed, onMounted, ref } from 'vue'
 import StationSafetyInspectionShell from './StationSafetyInspectionShell.vue'
 import { getStationSafetyInspectionV1 } from '@/services/stationSafetyInspection'
 import { invalidateInspectionFileUrl, resolveInspectionFileUrls } from '@/services/stationSafetyInspectionMedia'
+import { formatItemCheckinBadge, padPointNo, summarizeInspectionCheckin } from '@/services/stationSafetyCheckinHelper'
 
 const props = defineProps({ inspectionId: { type: String, required: true } })
 const loading = ref(true); const error = ref(''); const record = ref(null); const mediaMap = ref({})
@@ -64,6 +77,8 @@ const groupedItems = computed(() => {
 	}
 	return Array.from(map.values())
 })
+const checkinSummary = computed(() => summarizeInspectionCheckin(record.value?.items || []))
+function checkinBadge(item) { return formatItemCheckinBadge(item) }
 function formatDateTime(value) { const timestamp = Number(value); return timestamp > 0 && Number.isFinite(timestamp) ? new Date(timestamp + 8 * 3600000).toISOString().slice(0, 16).replace('T', ' ') : '-' }
 function edit() { uni.navigateTo({ url: `/pages/station-safety-inspection/form?id=${encodeURIComponent(props.inspectionId)}` }) }
 function openWorkflow() { uni.navigateTo({ url: `/pages/station-safety-inspection/form?workflow_id=${encodeURIComponent(props.inspectionId)}` }) }
@@ -123,4 +138,12 @@ defineExpose({ refresh: load })
 .meta-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 18rpx; margin-top: 20rpx; }.meta-label,.meta-value { display: block; }.meta-label { color: #64748b; font-size: 20rpx; }.meta-value { margin-top: 5rpx; color: #243b53; font-size: 23rpx; font-weight: 700; }.remark { display: block; margin-top: 18rpx; color: #475569; font-size: 22rpx; }
 .area-title { color: #102a43; font-size: 29rpx; font-weight: 900; }.item-row { margin-top: 16rpx; padding: 18rpx; border-radius: 16rpx; background: #f8fafc; }.item-row--danger { background: #fff1f2; }.item-row__head { display: flex; justify-content: space-between; gap: 16rpx; }.item-row__label { flex: 1; color: #334e68; font-size: 24rpx; line-height: 1.5; }.item-row__result { color: #047857; font-weight: 900; }.item-row--danger .item-row__result { color: #b91c1c; }
 .photo-grid { display: grid; grid-template-columns: repeat(3,1fr); gap: 10rpx; margin-top: 12rpx; }.photo { width: 100%; aspect-ratio: 1; border-radius: 12rpx; background: #e2e8f0; }.photo--loading { display: flex; align-items: center; justify-content: center; color: #94a3b8; font-size: 19rpx; }.hazard-summary { display: flex; flex-direction: column; gap: 8rpx; margin-top: 14rpx; padding: 14rpx; color: #881337; border-radius: 12rpx; background: #ffe4e6; font-size: 21rpx; line-height: 1.5; }.signature { width: 100%; height: 160rpx; background: #fff; border-radius: 10rpx; }
+.checkin-summary { margin-top: 18rpx; padding: 16rpx; border-radius: 14rpx; background: #ecfdf5; border: 1rpx solid #a7f3d0; color: #065f46; display: flex; flex-direction: column; gap: 6rpx; }
+.checkin-summary--warn { background: #fef3c7; border-color: #f59e0b; color: #92400e; }
+.checkin-summary__title { font-size: 23rpx; font-weight: 800; }
+.checkin-summary__sub { font-size: 21rpx; opacity: .92; }
+.checkin-summary__item { font-size: 21rpx; font-weight: 700; line-height: 1.45; }
+.item-row--fallback { background: #fffbeb; border: 1rpx solid #fcd34d; }
+.checkin-pill { display: inline-block; margin-top: 10rpx; padding: 6rpx 12rpx; border-radius: 10rpx; background: #d1fae5; color: #047857; font-size: 20rpx; font-weight: 700; }
+.checkin-pill--warn { background: #fde68a; color: #92400e; }
 </style>

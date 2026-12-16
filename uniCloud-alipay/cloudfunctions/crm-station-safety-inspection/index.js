@@ -29,6 +29,10 @@ const {
 	isHazardOverdue
 } = require('./hazardPolicy')
 const { allocateInspectionNumber } = require('./inspectionNumber')
+const {
+	mergeStoredPoints,
+	normalizePointUpdatePayload
+} = require('./pointPolicy')
 
 const db = uniCloud.database()
 const dbCmd = db.command
@@ -37,15 +41,20 @@ const logs = db.collection('crm_operation_logs')
 const inspections = db.collection('crm_station_safety_inspections')
 const hazards = db.collection('crm_station_safety_hazards')
 const counters = db.collection('crm_station_safety_no_counters')
+const points = db.collection('crm_station_safety_points')
 
 const HOME_PATH = '/pages/station-safety-inspection/home'
 const FORM_PATH = '/pages/station-safety-inspection/form'
 const HISTORY_PATH = '/pages/station-safety-inspection/history'
 const DETAIL_PATH = '/pages/station-safety-inspection/detail'
 const HAZARDS_PATH = '/pages/station-safety-inspection/hazards'
+const SAFETY_SETTINGS_PATH = '/pages/safety-management/settings'
 
 const PAGE_ACTION_RULES = {
 	getTemplateV1: [{ pagePath: FORM_PATH, action: 'view' }, { pagePath: HOME_PATH, action: 'view' }],
+	listPointsV1: [{ pagePath: FORM_PATH, action: 'view' }, { pagePath: HOME_PATH, action: 'view' }, { pagePath: SAFETY_SETTINGS_PATH, action: 'view' }],
+	savePointV1: [{ pagePath: SAFETY_SETTINGS_PATH, action: 'update' }],
+	savePointsBatchV1: [{ pagePath: SAFETY_SETTINGS_PATH, action: 'update' }],
 	listV1: [{ pagePath: HISTORY_PATH, action: 'view' }],
 	getV1: [{ pagePath: DETAIL_PATH, action: 'view' }],
 	submitV1: [{ pagePath: FORM_PATH, action: 'create' }],
@@ -705,6 +714,157 @@ async function recordHazardFactsV1(user, data = {}, requestId = '') {
 	}
 }
 
+async function listPointsV1(data = {}) {
+	const stationId = normalizeString(data.station_id || data.stationId) || STATION.id
+	let storedDocs = []
+	try {
+		const res = await points.where({ station_id: stationId }).limit(100).get()
+		storedDocs = Array.isArray(res?.data) ? res.data : []
+	} catch (error) {
+		const msg = normalizeString(error?.message).toLowerCase()
+		if (!msg.includes('not exist') && !msg.includes('not found')) throw error
+		storedDocs = []
+	}
+	const list = mergeStoredPoints(storedDocs, TEMPLATE, stationId)
+	const configVersion = list.reduce((max, entry) => Math.max(max, Number(entry.updated_at || 0)), 0)
+	return {
+		code: 0,
+		data: {
+			station: STATION,
+			template_code: TEMPLATE.code,
+			template_version: TEMPLATE.version,
+			config_version: configVersion,
+			points: list
+		}
+	}
+}
+
+function canManagePointsUser(user) {
+	if (isSuperAdmin(user)) return true
+	const role = normalizeString(user?.role_template || user?.role).toLowerCase()
+	if (role === 'safety_inspector') return false
+	return typeof aclHelpers.hasPagePermission === 'function'
+		? aclHelpers.hasPagePermission(user, SAFETY_SETTINGS_PATH, 'update')
+		: role === 'admin'
+}
+
+async function upsertSinglePoint(user, normalizedData, now) {
+	const where = {
+		station_id: normalizedData.station_id,
+		item_code: normalizedData.item_code
+	}
+	const existingRes = await points.where(where).limit(1).get()
+	const existing = (existingRes?.data || [])[0] || null
+	const actorId = normalizeString(user?._id)
+	const actorName = normalizeString(user?.nickname || user?.username)
+	const updatePatch = {
+		...normalizedData,
+		updated_at: now,
+		updated_by: actorId,
+		updated_by_name: actorName
+	}
+	if (existing && existing._id) {
+		await points.doc(existing._id).update(updatePatch)
+		return { _id: existing._id, created: false }
+	}
+	try {
+		const addRes = await points.add({
+			...updatePatch,
+			created_at: now,
+			created_by: actorId,
+			created_by_name: actorName
+		})
+		return { _id: addRes?.id || '', created: true }
+	} catch (error) {
+		if (!isDuplicateKeyError(error)) throw error
+		const retryRes = await points.where(where).limit(1).get()
+		const raced = (retryRes?.data || [])[0] || null
+		if (raced && raced._id) {
+			await points.doc(raced._id).update(updatePatch)
+			return { _id: raced._id, created: false }
+		}
+		throw error
+	}
+}
+
+async function savePointV1(user, data = {}, requestId = '') {
+	if (!canManagePointsUser(user)) {
+		return { code: 403, msg: '仅管理员或超级管理员可修改巡检点位配置与防伪码' }
+	}
+	const stationId = normalizeString(data.station_id || data.stationId) || STATION.id
+	const currentPointsRes = await listPointsV1({ station_id: stationId })
+	const currentPoints = currentPointsRes.data?.points || []
+	const targetCode = normalizeString(data.item_code ?? data.itemCode)
+	const existingPoint = currentPoints.find((entry) => entry.item_code === targetCode) || null
+	const normalized = normalizePointUpdatePayload(data, TEMPLATE, stationId, {
+		existingToken: existingPoint?.qr_token || ''
+	})
+	if (!normalized.ok) return { code: 400, msg: normalized.msg }
+	const conflictPoint = currentPoints.find(
+		(entry) => entry.item_code !== normalized.data.item_code && Number(entry.point_no) === normalized.data.point_no
+	)
+	if (conflictPoint) {
+		return {
+			code: 409,
+			msg: `点位序号 ${normalized.data.point_no} 已被「${conflictPoint.item_label}」占用，请先修改对应点位序号或使用批量保存`
+		}
+	}
+	const now = Date.now()
+	const saved = await upsertSinglePoint(user, normalized.data, now)
+	await recordLog(user, 'station_safety_point_save_v1', {
+		station_id: stationId,
+		item_code: normalized.data.item_code,
+		point_no: normalized.data.point_no,
+		guide_photo_count: normalized.data.guide_photo_file_ids.length
+	}, requestId)
+	const latest = await listPointsV1({ station_id: stationId })
+	const point = (latest.data?.points || []).find((entry) => entry.item_code === normalized.data.item_code) || null
+	return { code: 0, msg: '点位配置已保存', data: { _id: saved._id, point, config_version: latest.data?.config_version || now } }
+}
+
+async function savePointsBatchV1(user, data = {}, requestId = '') {
+	if (!canManagePointsUser(user)) {
+		return { code: 403, msg: '仅管理员或超级管理员可修改巡检点位配置与防伪码' }
+	}
+	const stationId = normalizeString(data.station_id || data.stationId) || STATION.id
+	const rawList = Array.isArray(data.points) ? data.points : []
+	if (!rawList.length || rawList.length > 60) return { code: 400, msg: '请提交 1–60 条点位配置' }
+	const currentPointsRes = await listPointsV1({ station_id: stationId })
+	const currentPoints = currentPointsRes.data?.points || []
+	const currentByCode = new Map(currentPoints.map((entry) => [entry.item_code, entry]))
+	const normalizedList = []
+	const seenCodes = new Set()
+	const seenNos = new Set()
+	for (const entry of rawList) {
+		const code = normalizeString(entry?.item_code ?? entry?.itemCode)
+		const normalized = normalizePointUpdatePayload(entry, TEMPLATE, stationId, {
+			existingToken: currentByCode.get(code)?.qr_token || ''
+		})
+		if (!normalized.ok) return { code: 400, msg: normalized.msg }
+		if (seenCodes.has(normalized.data.item_code)) return { code: 400, msg: `重复的巡检项编码：${normalized.data.item_code}` }
+		if (seenNos.has(normalized.data.point_no)) return { code: 400, msg: `点位序号 ${normalized.data.point_no} 重复，请调整` }
+		seenCodes.add(normalized.data.item_code)
+		seenNos.add(normalized.data.point_no)
+		normalizedList.push(normalized.data)
+	}
+	for (const untouched of currentPoints) {
+		if (seenCodes.has(untouched.item_code)) continue
+		if (seenNos.has(Number(untouched.point_no))) {
+			return { code: 409, msg: `点位序号 ${untouched.point_no} 与未修改项「${untouched.item_label}」冲突` }
+		}
+	}
+	const now = Date.now()
+	for (const entry of normalizedList) {
+		await upsertSinglePoint(user, entry, now)
+	}
+	await recordLog(user, 'station_safety_points_batch_save_v1', {
+		station_id: stationId,
+		count: normalizedList.length
+	}, requestId)
+	const latest = await listPointsV1({ station_id: stationId })
+	return { code: 0, msg: `已保存 ${normalizedList.length} 个点位配置`, data: latest.data }
+}
+
 exports.main = async (event, context) => {
 	const { action, data = {}, token } = event || {}
 	const requestId = normalizeString(event?.request_id || event?.requestId || context?.requestId || context?.request_id) || generateRequestId()
@@ -719,6 +879,9 @@ exports.main = async (event, context) => {
 
 	try {
 		if (action === 'getTemplateV1') return getTemplateV1(data)
+		if (action === 'listPointsV1') return await listPointsV1(data)
+		if (action === 'savePointV1') return await savePointV1(user, data, requestId)
+		if (action === 'savePointsBatchV1') return await savePointsBatchV1(user, data, requestId)
 		if (action === 'listV1') return listV1(user, data)
 		if (action === 'getV1') return getV1(user, data)
 		if (action === 'submitV1') return await submitV1(user, data, requestId)

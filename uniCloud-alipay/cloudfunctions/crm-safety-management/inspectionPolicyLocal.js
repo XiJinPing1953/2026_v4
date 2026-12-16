@@ -250,7 +250,8 @@ function getTemplate(code, version) {
 	return TEMPLATES.find((template) => template.code === normalizedCode && template.version === normalizedVersion) || null
 }
 
-function normalizeInspectionItems(value, template = TEMPLATE) {
+function normalizeInspectionItems(value, template = TEMPLATE, options = {}) {
+	const requirePointCheckin = Boolean(options.requirePointCheckin)
 	const definitions = templateItems(template)
 	if (!Array.isArray(value) || value.length !== definitions.length) {
 		return { ok: false, msg: `巡检项目必须完整填写 ${definitions.length} 项` }
@@ -325,6 +326,27 @@ function normalizeInspectionItems(value, template = TEMPLATE) {
 		if (!facts.ok) return facts
 		if (facts.data.on_site_rectification?.photo_file_ids.some((id) => usedMediaFileIds.has(id))) return { ok: false, msg: '当场整改照片不能重复使用巡检或签名照片' }
 		facts.data.on_site_rectification?.photo_file_ids.forEach((id) => usedMediaFileIds.add(id))
+		const entryMethodRaw = normalizeString(rawItem.entry_method ?? rawItem.entryMethod)
+		const entryMethod = ['pda_scan', 'camera_scan', 'manual_fallback', 'manual'].includes(entryMethodRaw) ? entryMethodRaw : ''
+		if (requirePointCheckin && !['pda_scan', 'camera_scan', 'manual_fallback'].includes(entryMethod)) {
+			return { ok: false, msg: `“${templateItem.label}”尚未现场扫码打卡（如标牌损坏请选择标牌异常补录并填写原因）` }
+		}
+		const manualFallbackReason = normalizeString(rawItem.manual_fallback_reason ?? rawItem.manualFallbackReason)
+		if (entryMethod === 'manual_fallback' && (!manualFallbackReason || manualFallbackReason.length > 200)) {
+			return { ok: false, msg: `“${templateItem.label}”标牌异常手动补录须填写原因（最多200字）` }
+		}
+		const pointNoNum = Number(rawItem.point_no ?? rawItem.pointNo)
+		const scannedAtNum = Number(rawItem.scanned_at ?? rawItem.scannedAt)
+		const pointZoneCode = normalizeString(rawItem.point_zone_code ?? rawItem.pointZoneCode).slice(0, 16)
+		const rawWatermarks = Array.isArray(rawItem.photo_watermarks ?? rawItem.photoWatermarks) ? (rawItem.photo_watermarks ?? rawItem.photoWatermarks) : []
+		const photoWatermarks = rawWatermarks.map((entry) => normalizeString(entry).slice(0, 200)).filter(Boolean).slice(0, templateItem.max_photos)
+		const scanMeta = {}
+		if (Number.isInteger(pointNoNum) && pointNoNum >= 1 && pointNoNum <= 99) scanMeta.point_no = pointNoNum
+		if (pointZoneCode) scanMeta.point_zone_code = pointZoneCode
+		if (entryMethod) scanMeta.entry_method = entryMethod
+		if (Number.isFinite(scannedAtNum) && scannedAtNum > 0) scanMeta.scanned_at = scannedAtNum
+		if (entryMethod === 'manual_fallback' && manualFallbackReason) scanMeta.manual_fallback_reason = manualFallbackReason
+		if (photoWatermarks.length) scanMeta.photo_watermarks = photoWatermarks
 		normalized.push({
 			area_code: areaEntry.code,
 			area_label_snapshot: areaEntry.label,
@@ -341,6 +363,7 @@ function normalizeInspectionItems(value, template = TEMPLATE) {
 			planned_complete_date: abnormal ? plannedCompleteDate : '',
 			responsible_signature_file_id: abnormal ? responsibleSignatureFileId : '',
 			photo_file_ids: photoFileIds,
+			...scanMeta,
 			...(template.classification_version ? {
 				classification_version: template.classification_version,
 				category_code: templateItem.category_code,
@@ -363,7 +386,8 @@ function normalizeEditablePayload(data = {}, options = {}) {
 	if (templateCode !== template.code || templateVersion !== template.version) {
 		return { ok: false, msg: '巡检模板版本不匹配，请刷新后重试' }
 	}
-	const itemsResult = normalizeInspectionItems(data.items, template)
+	const requirePointCheckin = Boolean(data.require_point_checkin ?? data.requirePointCheckin ?? options.requirePointCheckin)
+	const itemsResult = normalizeInspectionItems(data.items, template, { requirePointCheckin })
 	if (!itemsResult.ok) return itemsResult
 	const inspectorName = normalizeString(data.inspector_name ?? data.inspectorName ?? options.defaultInspectorName)
 	if (!inspectorName) return { ok: false, msg: '巡检员姓名不能为空' }

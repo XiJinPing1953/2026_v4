@@ -126,6 +126,7 @@ const actions = [
 	{ title: '地秤罐装复秤', desc: '用蓝牙地秤称重', url: '/pages/pda/floor-reweigh', nativeOnly: true, createRequired: true },
 	{ title: '秤台校准', desc: '看实时重量、标定和复核', url: '/pages/pda/floor-calibration', nativeOnly: true, updateRequired: true },
 	{ title: '回瓶复秤', desc: '称回来的瓶子', url: '/pages/pda/return-reweigh', nativeOnly: true, createRequired: true },
+	{ title: '厂站安全巡检', desc: '36点位扫码看图、现拍离线留痕', url: '/pages/station-safety-inspection/home', nativeOnly: true },
 	{ title: isNative ? '称重销售' : '手机称重销售', desc: isNative ? '选客户，称瓶，保存' : '摄像头扫码、吊秤称重、提交瓶装 kg 销售', url: '/pages/pda/sale-create' }
 ].filter((item) => (!item.nativeOnly || isNative) && (!item.webOnly || !isNative) && canViewPage(item.url) && (!item.updateRequired || canPageAction(item.url, 'update')) && (!(item.createRequired || item.url === '/pages/pda/sale-create') || canPageAction(item.url, 'create')))
 

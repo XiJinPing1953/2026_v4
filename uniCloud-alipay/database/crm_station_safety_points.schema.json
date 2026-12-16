@@ -1,0 +1,93 @@
+{
+  "bsonType": "object",
+  "description": "Station safety inspection QR points and guide media configuration",
+  "additionalProperties": false,
+  "indexes": [
+    {
+      "name": "uniq_station_item_code",
+      "key": { "station_id": 1, "item_code": 1 },
+      "unique": true
+    },
+    {
+      "name": "idx_station_sort_order",
+      "key": { "station_id": 1, "sort_order": 1 }
+    }
+  ],
+  "required": [
+    "station_id",
+    "item_code",
+    "area_code",
+    "point_no",
+    "sort_order",
+    "zone_code",
+    "qr_token",
+    "location_hint",
+    "checklist_tips",
+    "photo_guide",
+    "guide_photo_file_ids",
+    "created_at",
+    "updated_at"
+  ],
+  "properties": {
+    "_id": {
+      "bsonType": "string"
+    },
+    "station_id": {
+      "bsonType": "string"
+    },
+    "item_code": {
+      "bsonType": "string"
+    },
+    "area_code": {
+      "bsonType": "string"
+    },
+    "point_no": {
+      "bsonType": "int"
+    },
+    "sort_order": {
+      "bsonType": "int"
+    },
+    "zone_code": {
+      "bsonType": "string"
+    },
+    "qr_token": {
+      "bsonType": "string"
+    },
+    "location_hint": {
+      "bsonType": "string"
+    },
+    "checklist_tips": {
+      "bsonType": "array",
+      "items": {
+        "bsonType": "string"
+      }
+    },
+    "photo_guide": {
+      "bsonType": "string"
+    },
+    "guide_photo_file_ids": {
+      "bsonType": "array",
+      "items": {
+        "bsonType": "string"
+      }
+    },
+    "created_at": {
+      "bsonType": "number"
+    },
+    "created_by": {
+      "bsonType": "string"
+    },
+    "created_by_name": {
+      "bsonType": "string"
+    },
+    "updated_at": {
+      "bsonType": "number"
+    },
+    "updated_by": {
+      "bsonType": "string"
+    },
+    "updated_by_name": {
+      "bsonType": "string"
+    }
+  }
+}

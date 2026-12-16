@@ -8,6 +8,7 @@
 		<view class="action-grid">
 			<view class="action-card" @click="open('/pages/station-safety-inspection/history')"><text class="action-card__title">巡检历史</text><text class="action-card__meta">{{ inspectionTotal }} 张巡检单</text></view>
 			<view class="action-card action-card--warning" @click="open('/pages/station-safety-inspection/hazards')"><text class="action-card__title">隐患整改</text><text class="action-card__meta">{{ openHazardTotal }} 项待闭环</text></view>
+			<view v-if="canManagePoints" class="action-card action-card--points" @click="open('/pages/station-safety-inspection/points')"><text class="action-card__title">36点位与标牌</text><text class="action-card__meta">示范图配置 · 批量导出标牌</text></view>
 			<view v-if="canExport" class="action-card action-card--export" @click="open('/pages/station-safety-inspection/export')"><text class="action-card__title">Excel 导出</text><text class="action-card__meta">巡检明细 + 整改台账</text></view>
 		</view>
 		<view class="latest-card">
@@ -26,13 +27,14 @@
 import { computed, onMounted, ref } from 'vue'
 import StationSafetyInspectionShell from './StationSafetyInspectionShell.vue'
 import { listStationSafetyHazardsV1, listStationSafetyInspectionsV1 } from '@/services/stationSafetyInspection'
-import { canViewPage } from '@/services/pageAcl'
+import { canPageAction, canViewPage } from '@/services/pageAcl'
 
 const loading = ref(false)
 const latest = ref([])
 const inspectionTotal = ref(0)
 const openHazardTotal = ref(0)
 const canExport = computed(() => canViewPage('/pages/station-safety-inspection/export'))
+const canManagePoints = computed(() => canPageAction('/pages/safety-management/settings', 'update'))
 function open(url) { uni.navigateTo({ url }) }
 function startInspection() { open('/pages/station-safety-inspection/form') }
 function openDetail(row) { open(`/pages/station-safety-inspection/detail?id=${encodeURIComponent(row._id)}`) }
@@ -58,7 +60,7 @@ defineExpose({ refresh: load })
 .hero-card__label { color: #64748b; font-size: 21rpx; }.hero-card__value { margin-top: 6rpx; color: #102a43; font-size: 27rpx; font-weight: 800; }
 .start-button { margin: 24rpx 0 0; width: 100%; min-height: 86rpx; color: #fff; border-radius: 18rpx; background: #c2410c; font-size: 28rpx; font-weight: 900; }
 .action-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 16rpx; margin: 20rpx 0; }
-.action-card { padding: 22rpx; border: 1rpx solid #bfdbfe; border-radius: 20rpx; background: #eff6ff; }.action-card--warning { border-color: #fed7aa; background: #fff7ed; }.action-card--export { grid-column: 1/-1; border-color: #c7d2fe; background: #eef2ff; }
+.action-card { padding: 22rpx; border: 1rpx solid #bfdbfe; border-radius: 20rpx; background: #eff6ff; }.action-card--warning { border-color: #fed7aa; background: #fff7ed; }.action-card--points { border-color: #a7f3d0; background: #ecfdf5; }.action-card--export { grid-column: 1/-1; border-color: #c7d2fe; background: #eef2ff; }
 .action-card__title,.action-card__meta { display: block; }.action-card__title { color: #1e3a5f; font-size: 26rpx; font-weight: 900; }.action-card__meta { margin-top: 8rpx; color: #64748b; font-size: 21rpx; }
 .section-head,.latest-row { display: flex; align-items: center; justify-content: space-between; gap: 18rpx; }.section-head__title { color: #102a43; font-size: 28rpx; font-weight: 900; }.section-head__link { color: #c2410c; font-size: 22rpx; }
 .empty-text { display: block; padding: 34rpx 0; text-align: center; color: #94a3b8; font-size: 23rpx; }
