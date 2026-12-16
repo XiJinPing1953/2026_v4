@@ -55,6 +55,7 @@ const PAGE_ACTION_RULES = {
 	listPointsV1: [{ pagePath: FORM_PATH, action: 'view' }, { pagePath: HOME_PATH, action: 'view' }, { pagePath: SAFETY_SETTINGS_PATH, action: 'view' }],
 	savePointV1: [{ pagePath: SAFETY_SETTINGS_PATH, action: 'update' }],
 	savePointsBatchV1: [{ pagePath: SAFETY_SETTINGS_PATH, action: 'update' }],
+	uploadPointGuidePhotoV1: [{ pagePath: SAFETY_SETTINGS_PATH, action: 'update' }],
 	listV1: [{ pagePath: HISTORY_PATH, action: 'view' }],
 	getV1: [{ pagePath: DETAIL_PATH, action: 'view' }],
 	submitV1: [{ pagePath: FORM_PATH, action: 'create' }],
@@ -865,6 +866,29 @@ async function savePointsBatchV1(user, data = {}, requestId = '') {
 	return { code: 0, msg: `已保存 ${normalizedList.length} 个点位配置`, data: latest.data }
 }
 
+async function uploadPointGuidePhotoV1(user, data = {}, requestId = '') {
+	if (!canManagePointsUser(user)) {
+		return { code: 403, msg: '仅管理员或超级管理员可上传巡检示范图' }
+	}
+	const itemCode = normalizeString(data.item_code || data.itemCode).replace(/[^a-zA-Z0-9_-]/g, '')
+	const rawName = normalizeString(data.filename || `${itemCode || 'guide'}.jpg`).replace(/[^a-zA-Z0-9._-]/g, '')
+	const base64 = normalizeString(data.base64).replace(/^data:image\/[a-zA-Z0-9+.-]+;base64,/i, '')
+	if (!itemCode || !base64) return { code: 400, msg: '缺少 item_code 或图片内容' }
+	const buf = Buffer.from(base64, 'base64')
+	if (!buf.length || buf.length > 2 * 1024 * 1024) {
+		return { code: 400, msg: '图片大小须在 1B–2MB 之间' }
+	}
+	const ext = /\.png$/i.test(rawName) ? '.png' : '.jpg'
+	const cloudPath = `station-safety-guides/${itemCode}/${rawName.replace(/\.(jpg|jpeg|png)$/i, '')}-${Date.now()}${ext}`
+	const uploadRes = await uniCloud.uploadFile({ cloudPath, fileContent: buf })
+	const fileId = normalizeString(uploadRes?.fileID || uploadRes?.fileId)
+	if (!fileId || !fileId.startsWith('cloud://')) {
+		return { code: 500, msg: '云存储上传未返回有效 fileID' }
+	}
+	await recordLog(user, 'station_safety_point_guide_upload_v1', { item_code: itemCode, cloud_path: cloudPath, bytes: buf.length }, requestId)
+	return { code: 0, msg: '示范图上传成功', data: { file_id: fileId, cloud_path: cloudPath } }
+}
+
 exports.main = async (event, context) => {
 	const { action, data = {}, token } = event || {}
 	const requestId = normalizeString(event?.request_id || event?.requestId || context?.requestId || context?.request_id) || generateRequestId()
@@ -882,6 +906,7 @@ exports.main = async (event, context) => {
 		if (action === 'listPointsV1') return await listPointsV1(data)
 		if (action === 'savePointV1') return await savePointV1(user, data, requestId)
 		if (action === 'savePointsBatchV1') return await savePointsBatchV1(user, data, requestId)
+		if (action === 'uploadPointGuidePhotoV1') return await uploadPointGuidePhotoV1(user, data, requestId)
 		if (action === 'listV1') return listV1(user, data)
 		if (action === 'getV1') return getV1(user, data)
 		if (action === 'submitV1') return await submitV1(user, data, requestId)
