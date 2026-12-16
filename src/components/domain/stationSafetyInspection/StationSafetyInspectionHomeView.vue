@@ -20,14 +20,21 @@
 				<text :class="['result-pill', { 'result-pill--danger': row.overall_result === 'abnormal' }]">{{ row.overall_result === 'abnormal' ? `${row.abnormal_count}项异常` : '未记录异常' }}</text>
 			</view>
 		</view>
+		<view v-if="isPdaNative" class="pda-update-card">
+			<PdaAppUpdate />
+		</view>
 	</StationSafetyInspectionShell>
 </template>
 
 <script setup>
 import { computed, onMounted, ref } from 'vue'
 import StationSafetyInspectionShell from './StationSafetyInspectionShell.vue'
+import PdaAppUpdate from '@/components/domain/pda/PdaAppUpdate.vue'
 import { listStationSafetyHazardsV1, listStationSafetyInspectionsV1 } from '@/services/stationSafetyInspection'
 import { canPageAction, canViewPage } from '@/services/pageAcl'
+import { isPdaAppMode } from '@/services/pda/entry'
+
+const isPdaNative = isPdaAppMode()
 
 const loading = ref(false)
 const latest = ref([])
@@ -66,4 +73,5 @@ defineExpose({ refresh: load })
 .empty-text { display: block; padding: 34rpx 0; text-align: center; color: #94a3b8; font-size: 23rpx; }
 .latest-row { padding: 18rpx 0; border-bottom: 1rpx solid #edf2f7; }.latest-row:last-child { border-bottom: 0; }.latest-row__no,.latest-row__meta { display: block; }.latest-row__no { color: #243b53; font-size: 24rpx; font-weight: 800; }.latest-row__meta { margin-top: 5rpx; color: #718096; font-size: 20rpx; }
 .result-pill { flex: none; padding: 7rpx 13rpx; color: #047857; border-radius: 999rpx; background: #d1fae5; font-size: 20rpx; }.result-pill--danger { color: #b91c1c; background: #fee2e2; }
+.pda-update-card { margin-top: 20rpx; padding: 14rpx 22rpx; border: 1rpx solid #d9e2ec; border-radius: 20rpx; background: #fff; }
 </style>
