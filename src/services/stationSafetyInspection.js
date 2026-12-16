@@ -14,6 +14,18 @@ export function getStationSafetyTemplateV1(params = {}) {
 	})
 }
 
+export function listStationSafetyPointsV1(params = {}) {
+	return call('listPointsV1', params)
+}
+
+export function saveStationSafetyPointV1(data) {
+	return call('savePointV1', data)
+}
+
+export function saveStationSafetyPointsBatchV1(points = []) {
+	return call('savePointsBatchV1', { points })
+}
+
 export function listStationSafetyInspectionsV1(params = {}) {
 	return call('listV1', params)
 }

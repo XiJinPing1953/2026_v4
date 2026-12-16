@@ -81,6 +81,12 @@
 			}
 		},
 		{
+			"path": "pages/station-safety-inspection/points",
+			"style": {
+				"navigationBarTitleText": "36点位与标牌管理"
+			}
+		},
+		{
 			"path": "pages/home-safety-inspection/home",
 			"style": {
 				"navigationBarTitleText": "入户随瓶安全巡检"

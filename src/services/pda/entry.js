@@ -26,6 +26,7 @@ const NATIVE_PAGE_PATHS = new Set([
 	'/pages/station-safety-inspection/detail',
 	'/pages/station-safety-inspection/hazards',
 	'/pages/station-safety-inspection/export',
+	'/pages/station-safety-inspection/points',
 	'/pages/home-safety-inspection/home',
 	'/pages/home-safety-inspection/form',
 	'/pages/home-safety-inspection/history',
