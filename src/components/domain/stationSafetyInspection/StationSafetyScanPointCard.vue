@@ -33,15 +33,15 @@
 		<view class="guide-box">
 			<view class="guide-box__head">
 				<text class="guide-box__title">检查示意图</text>
-				<text class="guide-box__hint">{{ guideUrls.length ? '点击图片可全屏放大对比' : '暂未上传示范图，请按下方要点与拍照指引检查' }}</text>
+				<text class="guide-box__hint">{{ guideUrls.length ? '点击图片可全屏放大对比' : hasRawGuides ? '正在加载标准示范图…' : '暂未上传示范图，请按下方要点与拍照指引检查' }}</text>
 			</view>
-			<view v-if="guideUrls.length" class="guide-gallery">
+			<view v-if="guideUrls.length" :class="['guide-gallery', guideUrls.length === 1 ? 'guide-gallery--single' : 'guide-gallery--multi']">
 				<image
 					v-for="(url, idx) in guideUrls"
 					:key="`${point.item_code}-guide-${idx}`"
-					class="guide-gallery__img"
+					:class="['guide-gallery__img', guideUrls.length === 1 ? 'guide-gallery__img--single' : '']"
 					:src="url"
-					mode="aspectFill"
+					:mode="guideUrls.length === 1 ? 'aspectFit' : 'aspectFill'"
 					@click="previewGuides(idx)"
 				/>
 			</view>
@@ -110,10 +110,12 @@ const props = defineProps({
 
 defineEmits(['close', 'select-result', 'update-photos', 'retry-photo', 'update-fallback-reason', 'update-not-running-reason', 'done-next'])
 
+const hasRawGuides = computed(() => Array.isArray(props.point?.guide_photo_file_ids) && props.point.guide_photo_file_ids.length > 0)
+
 const guideUrls = computed(() =>
 	(props.point?.guide_photo_file_ids || [])
-		.map((id) => props.guideUrlMap?.[id] || id)
-		.filter(Boolean)
+		.map((id) => props.guideUrlMap?.[id] || '')
+		.filter((url) => url && !String(url).startsWith('cloud://'))
 )
 
 const checklistTips = computed(() => Array.isArray(props.point?.checklist_tips) ? props.point.checklist_tips : [])
@@ -149,8 +151,10 @@ function previewGuides(index) {
 .guide-box__head { display: flex; justify-content: space-between; align-items: center; gap: 12rpx; }
 .guide-box__title { color: #102a43; font-size: 23rpx; font-weight: 800; }
 .guide-box__hint { color: #64748b; font-size: 20rpx; }
-.guide-gallery { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10rpx; margin-top: 12rpx; }
-.guide-gallery__img { width: 100%; height: 180rpx; border-radius: 12rpx; background: #e2e8f0; }
+.guide-gallery { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12rpx; margin-top: 12rpx; }
+.guide-gallery--single { grid-template-columns: 1fr; }
+.guide-gallery__img { width: 100%; height: 280rpx; border-radius: 12rpx; background: #e2e8f0; }
+.guide-gallery__img--single { height: 480rpx; background: #0f172a; }
 .tips-box { margin-top: 12rpx; }
 .tips-box__title { display: block; color: #334e68; font-size: 22rpx; font-weight: 800; margin-bottom: 6rpx; }
 .tips-box__line { display: block; color: #334155; font-size: 22rpx; line-height: 1.55; }

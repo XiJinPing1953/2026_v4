@@ -18,23 +18,22 @@
 					<button class="minor-button" type="button" @click="openSavedDaily">继续日管控</button>
 					<button class="minor-button" type="button" @click="openSavedRecord">查看已保存巡检单</button>
 				</view>
-			<view class="overview-card">
-				<view>
-					<text class="overview-card__label">固定厂站</text>
-					<text class="overview-card__value">{{ template.station.name }}</text>
-					<text class="overview-card__meta">{{ template.station.id }} · {{ totalItems }} 项检查</text>
-				</view>
-				<view v-if="isCurrentTemplate || editMode" class="review-card">
-					<text class="area-heading__title">巡检时间与天气（北京时间）</text>
-					<view class="datetime-grid">
-						<view class="field"><text class="field__label">开始日期</text><view class="picker-value">{{ startedDate || '原记录未填写' }}</view></view>
-						<view class="field"><text class="field__label">开始时间</text><view class="picker-value">{{ startedTime || '原记录未填写' }}</view></view>
+			<view class="overview-card overview-card--compact">
+				<view class="overview-card__top">
+					<view class="overview-card__station">
+						<text class="overview-card__value">{{ template.station.name || '无极县新拓能源开发有限公司' }}</text>
+						<text class="overview-card__meta">{{ template.station.id }} · {{ totalItems }} 项</text>
 					</view>
-					<text class="area-heading__hint">{{ editMode ? '保留原巡检时间，修改内容不会重新计时。' : '打开新巡检时自动开始计时，提交时自动记录结束时间，无需填写。' }}</text>
-					<label class="field"><text class="field__label">天气</text><input v-model="weather" class="input" maxlength="100" placeholder="填写现场实际天气" /></label>
+					<view :class="['progress-badge', { 'progress-badge--done': completedItems === totalItems }]">
+						{{ completedItems }}/{{ totalItems }}
+					</view>
 				</view>
-				<view :class="['progress-badge', { 'progress-badge--done': completedItems === totalItems }]">
-					{{ completedItems }}/{{ totalItems }}
+				<view v-if="isCurrentTemplate || editMode" class="overview-card__meta-row">
+					<view class="overview-time-pill">
+						<text class="overview-time-pill__label">开始</text>
+						<text class="overview-time-pill__val">{{ startedDate || '--' }} {{ startedTime || '--' }}</text>
+					</view>
+					<input v-model="weather" class="overview-weather-input" maxlength="100" placeholder="填写天气（如晴/多云）" />
 				</view>
 			</view>
 
@@ -1048,7 +1047,17 @@ async function load() {
 			const cached = readCachedPoints()
 			if (cached?.points) points.value = cached.points
 		}
-		void prefetchPointGuidePhotos(points.value).then((map) => { guideUrlMap.value = map || {} }).catch(() => {})
+		void prefetchPointGuidePhotos(points.value, {
+			onResolved: (map) => {
+				if (map && typeof map === 'object') {
+					guideUrlMap.value = { ...guideUrlMap.value, ...map }
+				}
+			}
+		}).then((map) => {
+			if (map && typeof map === 'object') {
+				guideUrlMap.value = { ...guideUrlMap.value, ...map }
+			}
+		}).catch(() => {})
 		if (!editMode.value && props.initialPointToken && points.value.length) {
 			handleQrScanned(`?pt=${encodeURIComponent(props.initialPointToken)}`, 'camera_scan')
 		}
@@ -1200,12 +1209,19 @@ defineExpose({ activate: activateScanner, deactivate: deactivateScanner })
 .form-stack, .review-stack { display: flex; flex-direction: column; gap: 20rpx; }
 .state-card, .overview-card, .area-heading, .item-card, .review-card { padding: 24rpx; border: 1rpx solid #d9e2ec; border-radius: 22rpx; background: #fff; box-shadow: 0 8rpx 20rpx rgba(15,23,42,.04); }
 .state-card--error { color: #b91c1c; }
-.overview-card { display: flex; align-items: center; justify-content: space-between; gap: 20rpx; }
+.overview-card { display: flex; flex-direction: column; gap: 14rpx; padding: 18rpx 20rpx; }
+.overview-card__top { display: flex; align-items: center; justify-content: space-between; gap: 16rpx; }
+.overview-card__station { flex: 1; min-width: 0; }
 .overview-card__label, .overview-card__value, .overview-card__meta { display: block; }
 .overview-card__label { color: #64748b; font-size: 21rpx; }
-.overview-card__value { margin-top: 6rpx; color: #102a43; font-size: 27rpx; font-weight: 800; }
-.overview-card__meta { margin-top: 6rpx; color: #64748b; font-size: 22rpx; }
-.progress-badge { flex: none; padding: 12rpx 18rpx; color: #9a3412; border-radius: 20rpx; background: #ffedd5; font-size: 25rpx; font-weight: 800; }
+.overview-card__value { color: #102a43; font-size: 26rpx; font-weight: 800; line-height: 1.3; }
+.overview-card__meta { margin-top: 2rpx; color: #64748b; font-size: 20rpx; }
+.overview-card__meta-row { display: flex; align-items: center; gap: 12rpx; flex-wrap: nowrap; }
+.overview-time-pill { flex: none; display: inline-flex; align-items: center; gap: 8rpx; padding: 8rpx 14rpx; border-radius: 12rpx; background: #f8fafc; border: 1rpx solid #e2e8f0; }
+.overview-time-pill__label { color: #64748b; font-size: 20rpx; }
+.overview-time-pill__val { color: #102a43; font-size: 22rpx; font-weight: 700; white-space: nowrap; }
+.overview-weather-input { flex: 1; min-width: 0; height: 56rpx; padding: 0 14rpx; border: 1rpx solid #cbd5e1; border-radius: 12rpx; background: #fff; color: #102a43; font-size: 22rpx; box-sizing: border-box; }
+.progress-badge { flex: none; padding: 8rpx 16rpx; color: #9a3412; border-radius: 18rpx; background: #ffedd5; font-size: 24rpx; font-weight: 800; }
 .progress-badge--done { color: #047857; background: #d1fae5; }
 .area-tabs { width: 100%; white-space: nowrap; }
 .area-tabs__row { display: inline-flex; gap: 12rpx; padding-bottom: 4rpx; }

@@ -154,7 +154,21 @@ function downloadAndSaveLocal(url) {
 	})
 }
 
-export async function prefetchPointGuidePhotos(points = []) {
+function toRenderableLocalPath(filePath) {
+	const raw = normalizeText(filePath)
+	if (!raw) return ''
+	if (/^(https?:|file:|data:|blob:)/i.test(raw)) return raw
+	if (typeof plus !== 'undefined' && plus.io && typeof plus.io.convertLocalFileSystemURL === 'function') {
+		try {
+			const nativePath = normalizeText(plus.io.convertLocalFileSystemURL(raw))
+			if (nativePath) return nativePath.startsWith('file://') ? nativePath : `file://${nativePath}`
+		} catch (_) {}
+	}
+	return raw
+}
+
+export async function prefetchPointGuidePhotos(points = [], options = {}) {
+	const onResolved = typeof options?.onResolved === 'function' ? options.onResolved : null
 	const ids = []
 	for (const point of Array.isArray(points) ? points : []) {
 		for (const fileId of point.guide_photo_file_ids || []) {
@@ -180,30 +194,45 @@ export async function prefetchPointGuidePhotos(points = []) {
 		return {}
 	}
 
+	// Step 1: immediately emit verified local cached files so offline/warm start is instant
+	const output = {}
+	if (isPdaAppMode()) {
+		for (const fileId of ids) {
+			const cachedPath = normalizeText(localMap[fileId])
+			if (cachedPath && await verifySavedFileExists(cachedPath)) {
+				output[fileId] = toRenderableLocalPath(cachedPath)
+			} else if (cachedPath) {
+				delete localMap[fileId]
+				mapChanged = true
+			}
+		}
+		if (Object.keys(output).length && onResolved) onResolved({ ...output })
+	}
+
+	// Step 2: resolve temporary HTTPS URLs and emit IMMEDIATELY so UI renders within ~300ms
 	const resolved = await resolveInspectionFileUrls(ids)
-	const output = { ...resolved }
+	for (const fileId of ids) {
+		const remoteUrl = normalizeText(resolved[fileId])
+		if (!output[fileId] && remoteUrl && !remoteUrl.startsWith('cloud://')) {
+			output[fileId] = remoteUrl
+		}
+	}
+	if (Object.keys(output).length && onResolved) onResolved({ ...output })
 
 	if (!isPdaAppMode()) {
 		if (mapChanged) writeGuideLocalFileMap(localMap)
 		return output
 	}
 
+	// Step 3: cache remaining remote images locally in the background without blocking initial display
 	for (const fileId of ids) {
-		const cachedPath = normalizeText(localMap[fileId])
-		if (cachedPath && await verifySavedFileExists(cachedPath)) {
-			output[fileId] = cachedPath
-			continue
-		}
-		if (cachedPath) {
-			delete localMap[fileId]
-			mapChanged = true
-		}
+		if (localMap[fileId]) continue
 		const remoteUrl = normalizeText(resolved[fileId])
 		if (!remoteUrl || remoteUrl.startsWith('cloud://')) continue
 		const savedPath = await downloadAndSaveLocal(remoteUrl)
 		if (savedPath) {
 			localMap[fileId] = savedPath
-			output[fileId] = savedPath
+			output[fileId] = toRenderableLocalPath(savedPath)
 			mapChanged = true
 		}
 	}
