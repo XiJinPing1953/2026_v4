@@ -200,7 +200,15 @@ function service(db, acl, buildUserDoc, hashPassword) {
     for (const [name, count] of activeCounts.entries()) {
       if (count > 1) warnings.push(name + '有同名启用档案，请按档案编号选择')
     }
-    return {revision:head?.detail?.revision || 0,rows,staff,warnings}
+    const headDetail = head?.detail || {}
+    return {
+      revision: headDetail.revision || 0,
+      rows,
+      staff,
+      warnings,
+      _headRecentHistory: Array.isArray(headDetail.recentHistory) ? headDetail.recentHistory : null,
+      _headMoreHistory: Boolean(headDetail.moreHistory)
+    }
   }
   function can(user,action) {
     return user?.is_active !== false && (acl.isSuperAdmin(user) || (user?.role !== 'safety_inspector' && user?.role_template !== 'safety_inspector' && acl.hasPagePermission(user,PAGE,'view') && acl.hasPagePermission(user,PAGE,action)))
@@ -219,11 +227,28 @@ function service(db, acl, buildUserDoc, hashPassword) {
       const history = await db.collection(TABLE).where(where).orderBy('created_at','desc').limit(21).get()
       return {history:history.data.slice(0,20).map(historyRow),moreHistory:history.data.length>20}
     }
-    const [current, history] = await Promise.all([
-      board({ includeCargo: true }),
-      db.collection(TABLE).where(where).orderBy('created_at','desc').limit(21).get()
-    ])
-    return {...current,history:history.data.slice(0,20).map(historyRow),moreHistory:history.data.length>20,
+    const current = await board({ includeCargo: true })
+    let historyList = current._headRecentHistory
+    let moreHistory = current._headMoreHistory
+    if (!historyList) {
+      if (current.revision === 0) {
+        historyList = []
+        moreHistory = false
+      } else {
+        const historyRes = await db.collection(TABLE).where(where).orderBy('created_at','desc').limit(21).get()
+        historyList = historyRes.data.slice(0,20).map(historyRow)
+        moreHistory = historyRes.data.length > 20
+        // 首次读到后把最近 20 条回填到 HEAD 单文档，后续打开调度页免扫 crm_operation_logs
+        await db.collection(TABLE)
+          .where({ _id: HEAD, 'detail.revision': current.revision })
+          .update({ detail: { revision: current.revision, recentHistory: historyList, moreHistory } })
+          .catch(() => {})
+      }
+    }
+    const { _headRecentHistory, _headMoreHistory, ...boardData } = current
+    void _headRecentHistory
+    void _headMoreHistory
+    return {...boardData,history:historyList,moreHistory,
       canSave:can(user,'update'),canProvision:acl.isSuperAdmin(user),
       canCargoBackfill:can(user,'update') || acl.hasPagePermission(user,'/pages/sale/edit','create')}
   }
@@ -298,8 +323,12 @@ function service(db, acl, buildUserDoc, hashPassword) {
       const common={user_id:user._id,username:user.username,role:user.role,request_id:data.batchId,created_at:now}
       const log={...common,_id:id,action:JOURNAL,detail:{revision,operator,mode,fingerprint,changes}}
       await tx.collection(TABLE).add(log)
-      if (head) await tx.collection(TABLE).doc(HEAD).update({detail:{revision},created_at:now})
-      else await tx.collection(TABLE).add({...common,_id:HEAD,action:'vehicle_dispatch_version',detail:{revision}})
+      const prevRecent = Array.isArray(head?.detail?.recentHistory) ? head.detail.recentHistory : null
+      const nextRecent = prevRecent ? [historyRow(log), ...prevRecent].slice(0, 20) : (revision === 1 ? [historyRow(log)] : null)
+      const nextMore = prevRecent ? (Boolean(head?.detail?.moreHistory) || prevRecent.length >= 20) : false
+      const headDetail = nextRecent ? { revision, recentHistory: nextRecent, moreHistory: nextMore } : { revision }
+      if (head) await tx.collection(TABLE).doc(HEAD).update({detail:headDetail,created_at:now})
+      else await tx.collection(TABLE).add({...common,_id:HEAD,action:'vehicle_dispatch_version',detail:headDetail})
       await tx.commit()
       return receipt(log)
     } catch (err) {
@@ -307,7 +336,7 @@ function service(db, acl, buildUserDoc, hashPassword) {
       const done=await read(db,TABLE,id)
       if (done) return receipt(done,fingerprint)
       if (Number.isInteger(err.code) && err.code>=400 && err.code<500 && err.code!==409) throw err
-      const latest=await board()
+      const latest=await board({ includeCargo: false })
       if (latest.revision!==state.revision) throw fail(409,'调度已由其他人保存',{changed:latest.rows.filter(r=>r.version!==data.versions?.[r.plate]).map(r=>r.plate)})
       throw err
     }
