@@ -84,15 +84,33 @@ function crewErrors(rows, assignments, staff) {
   }
   return errors
 }
+async function allRecentBottleSales(db, startDate) {
+  const rows = []
+  for (let offset = 0; ; offset += 100) {
+    const page = (await db.collection('crm_sale_records')
+      .where({ biz_mode: 'bottle', date: db.command.gte(startDate) })
+      .field({ date: true, car_no: true, vehicle_id: true, customer_name: true, out_items: true })
+      .orderBy('date', 'desc')
+      .skip(offset)
+      .limit(100)
+      .get()).data
+    if (!Array.isArray(page)) throw new Error('销售单未读完整')
+    rows.push(...page)
+    if (page.length < 100) return rows
+  }
+}
+
 function service(db, acl, buildUserDoc, hashPassword) {
   const read = async (source, table, id) => first(await (source === db ? source.collection(table).where({_id:id}).limit(1) : source.collection(table).doc(id)).get())
   const users = 'crm_users'
-  async function board() {
-    const [head, vehicles, people, accounts] = await Promise.all([
+  async function board({ includeCargo = true } = {}) {
+    const startDate = includeCargo ? new Date(Date.now() + 8 * 3600000 - 2 * 86400000).toISOString().slice(0, 10) : ''
+    const [head, vehicles, people, accounts, allRecentSales] = await Promise.all([
       read(db,TABLE,HEAD),
       all(db.collection('crm_vehicles').where({plate_no:db.command.in(FLEET.map(([plate])=>plate))}).field({plate_no:true,is_active:true})),
       all(db.collection('crm_delivery_men').where({is_active:true}).field({name:true,is_active:true})),
-      all(db.collection(users).field({username:true,role:true,role_template:true,is_active:true,mobile_sale_defaults:true,page_permissions:true}))
+      all(db.collection(users).field({username:true,role:true,role_template:true,is_active:true,mobile_sale_defaults:true,page_permissions:true})),
+      includeCargo ? allRecentBottleSales(db, startDate) : Promise.resolve([])
     ])
     const rank = name => {
       const idx = NAMES.indexOf(name)
@@ -102,68 +120,75 @@ function service(db, acl, buildUserDoc, hashPassword) {
       .map(p=>({_id:p._id,name:p.name,is_active:p.is_active===true}))
       .sort((a,b)=>rank(a.name)-rank(b.name) || String(a.name || '').localeCompare(String(b.name || ''), 'zh-CN') || a._id.localeCompare(b._id))
     const rows = FLEET.map(([plate,preferred])=>compileRow(plate,preferred,vehicles,accounts,staff,acl))
-    const vehicleIds = rows.map(r => r.vehicleId).filter(Boolean)
-    const cargoHeads = vehicleIds.length
-      ? ((await db.collection('crm_vehicle_cargo_heads').where({ _id: db.command.in(vehicleIds) }).field({ revision: true, bottles: true }).limit(20).get()).data || [])
-      : []
-    const cargoMap = new Map(cargoHeads.map(h => [h._id, h]))
-    for (const row of rows) {
-      const h = row.vehicleId ? cargoMap.get(row.vehicleId) : null
-      const bottles = Array.isArray(h?.bottles) ? h.bottles : []
-      const full = bottles.filter(b => (b.kind || 'full') === 'full').length
-      const empty = bottles.length - full
-      // 仅用于展示车上在途概览，不参与 row.version 并发冲突计算
-      row.cargo = { total: bottles.length, full, empty, revision: Number(h?.revision || 0) }
-      row.missingLoads = []
-    }
-    // 近 3 日（含今天）五车瓶装出瓶销售单漏扫装车提醒（仅只读展示，不参与 row.version）
-    const startDate = new Date(Date.now() + 8 * 3600000 - 2 * 86400000).toISOString().slice(0, 10)
-    const normPlate = v => String(v ?? '').trim().toUpperCase().replace(/\s+/g, '')
-    const normBottle = v => String(v ?? '').trim().toUpperCase().replace(/\s+/g, '')
-    const rowByVehicleId = new Map(rows.filter(r => r.vehicleId).map(r => [r.vehicleId, r]))
-    const rowByPlate = new Map(rows.map(r => [normPlate(r.plate), r]))
-    const recentSales = (await all(
-      db.collection('crm_sale_records')
-        .where({ date: db.command.gte(startDate), biz_mode: 'bottle' })
-        .field({ date: true, car_no: true, vehicle_id: true, customer_name: true, out_items: true })
-    )).filter(s => {
-      if (!Array.isArray(s.out_items) || !s.out_items.length) return false
-      return rowByVehicleId.has(s.vehicle_id) || rowByPlate.has(normPlate(s.car_no))
-    })
-    if (recentSales.length) {
+    if (includeCargo) {
+      const vehicleIds = rows.map(r => r.vehicleId).filter(Boolean)
+      const normPlate = v => String(v ?? '').trim().toUpperCase().replace(/\s+/g, '')
+      const normBottle = v => String(v ?? '').trim().toUpperCase().replace(/\s+/g, '')
+      const rowByVehicleId = new Map(rows.filter(r => r.vehicleId).map(r => [r.vehicleId, r]))
+      const rowByPlate = new Map(rows.map(r => [normPlate(r.plate), r]))
+      const recentSales = allRecentSales.filter(s => {
+        if (!Array.isArray(s.out_items) || !s.out_items.length) return false
+        return rowByVehicleId.has(s.vehicle_id) || rowByPlate.has(normPlate(s.car_no))
+      })
       const saleIds = recentSales.map(s => s._id)
-      const postedBySale = new Map()
-      for (let i = 0; i < saleIds.length; i += 40) {
-        const chunk = saleIds.slice(i, i + 40)
-        const batches = (await db.collection('crm_vehicle_cargo_batches')
-          .where({ saleId: db.command.in(chunk), direction: 'sale_out' })
-          .field({ saleId: true, bottles: true })
-          .limit(100)
-          .get()).data || []
-        for (const b of batches) {
-          const set = postedBySale.get(b.saleId) || new Set()
-          for (const item of b.bottles || []) set.add(normBottle(item.no))
-          postedBySale.set(b.saleId, set)
-        }
-      }
-      for (const s of recentSales) {
-        const target = rowByVehicleId.get(s.vehicle_id) || rowByPlate.get(normPlate(s.car_no))
-        if (!target) continue
-        const posted = postedBySale.get(s._id) || new Set()
-        const outNos = (s.out_items || []).map(item => normBottle(item.bottle_no)).filter(Boolean)
-        const missingNos = outNos.filter(no => !posted.has(no))
-        if (missingNos.length) {
-          target.missingLoads.push({
-            saleId: s._id,
-            date: s.date,
-            customerName: s.customer_name || '',
-            outCount: outNos.length,
-            missingNos
-          })
-        }
-      }
+      const batchChunks = []
+      for (let i = 0; i < saleIds.length; i += 40) batchChunks.push(saleIds.slice(i, i + 40))
+
+      const [cargoHeads, ...batchPages] = await Promise.all([
+        vehicleIds.length
+          ? db.collection('crm_vehicle_cargo_heads').where({ _id: db.command.in(vehicleIds) }).field({ revision: true, bottles: true }).limit(20).get().then(r => r.data || [])
+          : Promise.resolve([]),
+        ...batchChunks.map(chunk =>
+          vehicleIds.length
+            ? db.collection('crm_vehicle_cargo_batches')
+                .where({ vehicleId: db.command.in(vehicleIds), saleId: db.command.in(chunk), direction: 'sale_out' })
+                .field({ saleId: true, bottles: true })
+                .limit(100)
+                .get()
+                .then(r => r.data || [])
+            : Promise.resolve([])
+        )
+      ])
+
+      const cargoMap = new Map(cargoHeads.map(h => [h._id, h]))
       for (const row of rows) {
-        row.missingLoads.sort((a, b) => String(b.date).localeCompare(String(a.date)))
+        const h = row.vehicleId ? cargoMap.get(row.vehicleId) : null
+        const bottles = Array.isArray(h?.bottles) ? h.bottles : []
+        const full = bottles.filter(b => (b.kind || 'full') === 'full').length
+        const empty = bottles.length - full
+        // 仅用于展示车上在途概览，不参与 row.version 并发冲突计算
+        row.cargo = { total: bottles.length, full, empty, revision: Number(h?.revision || 0) }
+        row.missingLoads = []
+      }
+
+      if (recentSales.length) {
+        const postedBySale = new Map()
+        for (const batches of batchPages) {
+          for (const b of batches) {
+            const set = postedBySale.get(b.saleId) || new Set()
+            for (const item of b.bottles || []) set.add(normBottle(item.no))
+            postedBySale.set(b.saleId, set)
+          }
+        }
+        for (const s of recentSales) {
+          const target = rowByVehicleId.get(s.vehicle_id) || rowByPlate.get(normPlate(s.car_no))
+          if (!target) continue
+          const posted = postedBySale.get(s._id) || new Set()
+          const outNos = (s.out_items || []).map(item => normBottle(item.bottle_no)).filter(Boolean)
+          const missingNos = outNos.filter(no => !posted.has(no))
+          if (missingNos.length) {
+            target.missingLoads.push({
+              saleId: s._id,
+              date: s.date,
+              customerName: s.customer_name || '',
+              outCount: outNos.length,
+              missingNos
+            })
+          }
+        }
+        for (const row of rows) {
+          row.missingLoads.sort((a, b) => String(b.date).localeCompare(String(a.date)))
+        }
       }
     }
     const activeCounts = new Map()
@@ -189,9 +214,15 @@ function service(db, acl, buildUserDoc, hashPassword) {
   }
   async function snapshot(user, before) {
     const where = {action:JOURNAL}
-    if (before) where['detail.revision'] = db.command.lt(Number(before))
-    const current = await board()
-    const history = await db.collection(TABLE).where(where).orderBy('created_at','desc').limit(21).get()
+    if (before) {
+      where['detail.revision'] = db.command.lt(Number(before))
+      const history = await db.collection(TABLE).where(where).orderBy('created_at','desc').limit(21).get()
+      return {history:history.data.slice(0,20).map(historyRow),moreHistory:history.data.length>20}
+    }
+    const [current, history] = await Promise.all([
+      board({ includeCargo: true }),
+      db.collection(TABLE).where(where).orderBy('created_at','desc').limit(21).get()
+    ])
     return {...current,history:history.data.slice(0,20).map(historyRow),moreHistory:history.data.length>20,
       canSave:can(user,'update'),canProvision:acl.isSuperAdmin(user),
       canCargoBackfill:can(user,'update') || acl.hasPagePermission(user,'/pages/sale/edit','create')}
@@ -208,7 +239,7 @@ function service(db, acl, buildUserDoc, hashPassword) {
     const fingerprint=digest([mode,data.revision,FLEET.map(([p])=>data.versions?.[p]),provision ? null : assignments])
     const previous=await read(db,TABLE,id)
     if (previous) return receipt(previous,fingerprint)
-    const state=await board()
+    const state=await board({ includeCargo: false })
     const changed=state.rows.filter(r=>r.version!==data.versions?.[r.plate]).map(r=>r.plate)
     if (state.revision!==data.revision || changed.length) {
       const done=await read(db,TABLE,id)

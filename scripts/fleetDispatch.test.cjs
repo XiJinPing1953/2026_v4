@@ -125,7 +125,7 @@ test('fleetBoardV1 flags recent 3-day bottle sales missing sale_out and ignores 
     { _id: 's-old', date: oldDate, biz_mode: 'bottle', car_no: FLEET[2][0], vehicle_id: 'v2', customer_name: '旧客户', out_items: [{ bottle_no: '201' }] }
   ]
   h.tables.crm_vehicle_cargo_batches = [
-    { _id: 'b-ok', saleId: 's-ok', direction: 'sale_out', bottles: [{ id: 'x', no: '101', kind: 'full' }] }
+    { _id: 'b-ok', vehicleId: 'v0', saleId: 's-ok', direction: 'sale_out', bottles: [{ id: 'x', no: '101', kind: 'full' }] }
   ]
   const b = await h.board()
   const row0 = b.rows.find(r => r.plate === FLEET[0][0])
