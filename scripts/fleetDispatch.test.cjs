@@ -136,3 +136,24 @@ test('fleetBoardV1 flags recent 3-day bottle sales missing sale_out and ignores 
   assert.deepEqual(row1.missingLoads[0].missingNos, ['307', '303'])
   assert.equal(row2.missingLoads.length, 0)
 })
+
+test('newly added active delivery staff appear in fleetBoardV1 and can be assigned in fleetSaveV1', async () => {
+  const h = fixture()
+  h.tables.crm_delivery_men.push(
+    { _id: 'p-new-active', name: '李增江', is_active: true },
+    { _id: 'p-new-inactive', name: '离职人员', is_active: false }
+  )
+  await h.run(h.admin, 'fleetProvisionV1', h.packet(await h.board(), '150'))
+  const b = await h.board()
+  assert.ok(b.staff.some(s => s._id === 'p-new-active' && s.name === '李增江'))
+  assert.equal(b.staff.some(s => s._id === 'p-new-inactive'), false)
+  const p = h.packet(b, '151')
+  const plate = FLEET[0][0]
+  p.assignments[plate] = ['p-new-active', 'p8']
+  const saved = await h.run(h.editor, 'fleetSaveV1', p)
+  assert.equal(saved.code, 0, JSON.stringify(saved))
+  const after = await h.board()
+  const row = after.rows.find(r => r.plate === plate)
+  assert.deepEqual(row.assigned, ['p-new-active', 'p8'])
+  assert.deepEqual(row.assignedNames, ['李增江', NAMES[8]])
+})

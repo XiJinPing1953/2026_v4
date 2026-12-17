@@ -91,10 +91,16 @@ function service(db, acl, buildUserDoc, hashPassword) {
     const [head, vehicles, people, accounts] = await Promise.all([
       read(db,TABLE,HEAD),
       all(db.collection('crm_vehicles').where({plate_no:db.command.in(FLEET.map(([plate])=>plate))}).field({plate_no:true,is_active:true})),
-      all(db.collection('crm_delivery_men').where({name:db.command.in(NAMES)}).field({name:true,is_active:true})),
+      all(db.collection('crm_delivery_men').where({is_active:true}).field({name:true,is_active:true})),
       all(db.collection(users).field({username:true,role:true,role_template:true,is_active:true,mobile_sale_defaults:true,page_permissions:true}))
     ])
-    const staff = people.map(p=>({_id:p._id,name:p.name,is_active:p.is_active===true})).sort((a,b)=>NAMES.indexOf(a.name)-NAMES.indexOf(b.name) || a._id.localeCompare(b._id))
+    const rank = name => {
+      const idx = NAMES.indexOf(name)
+      return idx === -1 ? NAMES.length : idx
+    }
+    const staff = people
+      .map(p=>({_id:p._id,name:p.name,is_active:p.is_active===true}))
+      .sort((a,b)=>rank(a.name)-rank(b.name) || String(a.name || '').localeCompare(String(b.name || ''), 'zh-CN') || a._id.localeCompare(b._id))
     const rows = FLEET.map(([plate,preferred])=>compileRow(plate,preferred,vehicles,accounts,staff,acl))
     const vehicleIds = rows.map(r => r.vehicleId).filter(Boolean)
     const cargoHeads = vehicleIds.length
@@ -160,10 +166,15 @@ function service(db, acl, buildUserDoc, hashPassword) {
         row.missingLoads.sort((a, b) => String(b.date).localeCompare(String(a.date)))
       }
     }
-    const warnings = NAMES.flatMap(name=>{
-      const count = staff.filter(s=>s.name===name && s.is_active).length
-      return count===1 ? [] : [name + (count ? '有同名启用档案，请按档案编号选择' : '缺少启用档案')]
-    })
+    const activeCounts = new Map()
+    for (const s of staff) {
+      if (!s.is_active) continue
+      activeCounts.set(s.name, (activeCounts.get(s.name) || 0) + 1)
+    }
+    const warnings = []
+    for (const [name, count] of activeCounts.entries()) {
+      if (count > 1) warnings.push(name + '有同名启用档案，请按档案编号选择')
+    }
     return {revision:head?.detail?.revision || 0,rows,staff,warnings}
   }
   function can(user,action) {
@@ -236,7 +247,7 @@ function service(db, acl, buildUserDoc, hashPassword) {
           for (const personId of ids) {
             if (!personId) { people.push('');continue }
             const person=await read(tx,'crm_delivery_men',personId)
-            if (!person?.is_active || !NAMES.includes(person.name)) throw fail(409,row.plate+' 人员档案已变化')
+            if (!person?.is_active) throw fail(409,row.plate+' 人员档案已变化')
             people.push(person.name)
           }
           next={...next,delivery1_id:ids[0],delivery2_id:ids[1],delivery1:people[0],delivery2:people[1]}
