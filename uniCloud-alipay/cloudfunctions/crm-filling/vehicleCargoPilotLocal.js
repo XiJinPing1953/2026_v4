@@ -46,7 +46,7 @@ async function select(db, user, input) {
 
 // Sales and their bottle references commit together, before customer and movement projections.
 // Read the same primary-key ranges used by saleBottleIndex. Every new sale has these links.
-async function recentSaleForBottle(tx, command, number, since, excluding) {
+async function recentSaleForBottle(tx, command, number, since, excluding, byBusinessDay = false) {
   const prefix = createHash('sha256').update(number).digest('hex').slice(0, 32)
   let cursor = prefix, newest = null
   for (;;) {
@@ -65,19 +65,30 @@ async function recentSaleForBottle(tx, command, number, since, excluding) {
       const keys = ids.map(id => ({ _id: id }))
       const where = keys.length === 1 ? keys[0] : command.or(keys)
       const rows = (await tx.collection('crm_sale_records').where(where).field({
-        _id: true, created_at: true, updated_at: true, pda_append_revision: true, customer_id: true, delivery_customer_id: true,
+        _id: true, date: true, created_at: true, updated_at: true, pda_append_revision: true, customer_id: true, delivery_customer_id: true,
         out_items: true, back_items: true
       }).limit(ids.length).get()).data
       const found = new Set((rows || []).map(row => row._id))
       if (found.size !== ids.length || ids.some(id => !found.has(id))) throw Error('销售原单暂未读全，请稍后核对')
       for (const sale of rows) {
-        const at = Number(sale.pda_append_revision ? sale.updated_at : sale.created_at)
-        if (!(at >= since) || (newest && at < newest.at)) continue
-        const out = sale.out_items?.some(item => no(item.bottle_no) === number)
-        const back = sale.back_items?.some(item => no(item.bottle_no) === number)
+        const out = sale.out_items?.find(item => no(item.bottle_no) === number)
+        const back = sale.back_items?.find(item => no(item.bottle_no) === number)
         if (!out && !back) continue
-        if (newest?.at === at || (out && back)) refuse(number + ' 同时有多笔销售依据，请先核对')
-        newest = { at, back: !!back, customerId: customer(sale) }
+        const item = out || back
+        let at = Number(item.added_at || sale.created_at)
+        if (!item.added_at && sale.pda_append_revision) {
+          const batches = (await tx.collection(BATCHES).where({ saleId: sale._id, direction: out ? 'sale_out' : 'sale_back' }).limit(100).get()).data
+          const events = batches.filter(b => b.bottles?.some(x => x.id === item.bottle_id && no(x.no) === number))
+          if (events.length === 1 && batches.length < 100) at = Number(events[0].at)
+          else if (sale.updated_at >= since) refuse(number + ' 历史补录时间不明，请先核对')
+        }
+        if (!(at >= since)) continue
+        // A prior day's return can be entered after the next delivery. Only customer
+        // returns follow business days. Station and weighing boundaries use real time.
+        const day = byBusinessDay ? (sale.date || new Date(at + 8 * 3600000).toISOString().slice(0, 10)) : ''
+        if (newest && (day < newest.day || (day === newest.day && at < newest.at))) continue
+        if ((newest?.day === day && newest.at === at) || (out && back)) refuse(number + ' 同时有多笔销售依据，请先核对')
+        newest = { day, at, back: !!back, customerId: customer(sale) }
       }
     }
   }
@@ -90,7 +101,7 @@ async function stationRow(tx, command, direction, row, archive, onboard, trial) 
     const mark = { at: Date.now(), receivedFrom: onboard.saleId || '' }
     if (await one(tx, CONTROL, key)) await tx.collection(CONTROL).doc(key).update(mark)
     else await tx.collection(CONTROL).add({ _id: key, ...mark })
-    return { ...row, kind: 'empty' }
+    return { ...row, kind: 'empty', ...(onboard.saleId && { saleId: onboard.saleId }) }
   }
   if (archive.current_customer_id || archive.status === 'at_customer') refuse(row.no + ' 仍在客户处，请走销售回瓶')
   const latest = (await tx.collection('crm_bottle_movements').where({
@@ -111,12 +122,19 @@ async function stationRow(tx, command, direction, row, archive, onboard, trial) 
 }
 
 async function guardFilling(tx, command, row) {
-  if (!(await scope(tx)).vehicleId) return
   const number = no(row.bottle_no)
   const values = /^\d+$/.test(number) ? [number, Number(number)] : [number]
+  let needed = Boolean((await scope(tx)).vehicleId)
+  if (!needed) {
+    const deferred = (await tx.collection('crm_bottle_movements')
+      .where({ bottle_no: command.in(values), type: 'back', deferred_back_weigh: true })
+      .limit(20).get()).data || []
+    needed = deferred.some(item => !item.station_back_weighed_at)
+  }
+  if (!needed) return
   const archives = (await tx.collection('crm_bottles').where({ bottle_no: command.in(values) }).limit(2).get()).data
   for (const archive of archives) {
-    // Station loading and formal sales use the same bottle document for transaction conflicts.
+    // Station loading, formal sales and deferred weighing use the same bottle document for transaction conflicts.
     await tx.collection('crm_bottles').doc(archive._id).update({ updated_at: Math.max(Date.now(), Number(archive.updated_at || 0) + 1) })
   }
 }
@@ -163,6 +181,7 @@ async function applySale(tx, command, before, after, saleId, onForeignReturn, fr
       customer(before) !== customer(after) || (before.pilot_return_origins?.length && before.customer_id !== after.customer_id) || before.biz_mode !== after.biz_mode || before.date !== after.date)) refuse('已有车辆流水的销售单不能变更车辆、客户、业务类型或日期')
   if (after.biz_mode !== 'bottle' || !(after.out_items?.length || after.back_items?.length || source)) return
   const tracking = await saleScope(tx, after)
+  if (!before && after.mobile_back_weight_deferred) after.cargo_tracked_on_create = !!tracking
   if (!source && !tracking) return
   // Preserve the historical scope of orders saved before shared web/phone posting.
   // A web edit of an old phone order still protects previously posted bottles.
@@ -189,7 +208,7 @@ async function applySale(tx, command, before, after, saleId, onForeignReturn, fr
   if ((after.vehicle_id && after.vehicle_id !== tracking.vehicleId) || (after.car_no && no(after.car_no) !== no(tracking.plate))) refuse('车辆档案与车牌不一致')
   const startDay = new Date(tracking.changedAt + 8 * 3600000).toISOString().slice(0, 10)
   if (!after.date || after.date < startDay) {
-    if (tracking.stationPilot) refuse('销售日期早于本次试点开始日，请核对本趟单据')
+    if (tracking.stationPilot || after.mobile_back_weight_deferred) refuse('销售日期早于本次试点开始日，请核对本趟单据')
     return
   }
   const vehicle = await one(tx, 'crm_vehicles', tracking.vehicleId)
@@ -226,7 +245,7 @@ async function applySale(tx, command, before, after, saleId, onForeignReturn, fr
         if (!owner || !customer(after) || (owner !== customer(after) && !await onForeignReturn?.(owner, bottle))) {
           refuse(number + ' 不在本单送达客户名下')
         }
-        const latest = await recentSaleForBottle(tx, command, number, tracking.changedAt, saleId)
+        const latest = await recentSaleForBottle(tx, command, number, tracking.changedAt, saleId, true)
         if (latest && (latest.back || latest.customerId !== owner)) refuse(number + ' 最新正式销售单与本次客户回瓶不符')
         const lastUnload = await one(tx, CONTROL, 'unload-' + bottle._id)
         if (lastUnload) {
@@ -236,7 +255,10 @@ async function applySale(tx, command, before, after, saleId, onForeignReturn, fr
           if (!latestOut || latestOut.created_at <= lastUnload.at) refuse(number + ' 上轮已卸车，尚无新的客户出瓶记录')
         }
         // Sales are authoritative. Leave an unmatched truck entry for the station to reconcile.
-        if (claim || aboard.has(bottle._id)) continue
+        if (claim || aboard.has(bottle._id)) {
+          if (entry.deferred_back_weigh) refuse(number + ' 车上占位冲突，请先核对')
+          continue
+        }
         const row = { id: bottle._id, no: number, kind: 'empty', saleId }
         await tx.collection(CLAIMS).add({ _id: row.id, no: number, vehicleId: vehicle._id, kind: 'empty',
           ...(tracking.stationPilot ? { pilotRevision: tracking.revision } : {}) })
@@ -264,4 +286,4 @@ async function applySale(tx, command, before, after, saleId, onForeignReturn, fr
   }
 }
 
-module.exports = { matches, scope, select, stationRow, guardFilling, guardRemove, applySale }
+module.exports = { recentSaleForBottle, matches, scope, select, stationRow, guardFilling, guardRemove, applySale }
