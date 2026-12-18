@@ -6,9 +6,63 @@ const { updateSaleRefs } = require('./saleBottleIndexLocal')
 const { touchBottleSources } = require('./bottleSourceGuardLocal')
 const { context: webSaveContext } = require('./webSaleSave')
 const numbers = doc => ['out_items', 'back_items', 'agent_sale_items'].flatMap(field => (doc?.[field] || []).map(row => row.bottle_no))
+const normBottleNo = value => String(value ?? '').trim().toUpperCase().replace(/\s+/g, '')
+
+async function assertNoSameDayCustomerDuplicateOut(database, before, after) {
+	if (!after || after.biz_mode !== 'bottle') return
+	const saleDate = String(after.date || '').trim()
+	const deliveryCustomerId = String(after.delivery_customer_id || after.customer_id || '').trim()
+	if (!saleDate || !deliveryCustomerId) return
+	const beforeOutSet = new Set((before?.out_items || []).map(row => normBottleNo(row?.bottle_no)).filter(Boolean))
+	const addedOutNos = [...new Set(
+		(after.out_items || [])
+			.map(row => normBottleNo(row?.bottle_no))
+			.filter(no => no && !beforeOutSet.has(no))
+	)]
+	if (!addedOutNos.length) return
+
+	const queryField = (after.delivery_customer_id && after.delivery_customer_id !== after.customer_id)
+		? 'delivery_customer_id'
+		: 'customer_id'
+	const res = await database.collection('crm_sale_records')
+		.where({ [queryField]: deliveryCustomerId, date: saleDate })
+		.field({ _id: true, biz_mode: true, customer_id: true, delivery_customer_id: true, created_at: true, out_items: true, back_items: true })
+		.limit(50)
+		.get()
+	const currentId = String(before?._id || after._id || '')
+	const peers = (Array.isArray(res?.data) ? res.data : [])
+		.filter(row =>
+			String(row?._id || '') !== currentId
+			&& row?.biz_mode === 'bottle'
+			&& String(row?.delivery_customer_id || row?.customer_id || '').trim() === deliveryCustomerId
+		)
+		.sort((a, b) => Number(a.created_at || 0) - Number(b.created_at || 0))
+	if (!peers.length) return
+
+	const addedSet = new Set(addedOutNos)
+	const latestState = new Map()
+	for (const sale of peers) {
+		for (const item of sale.out_items || []) {
+			const no = normBottleNo(item?.bottle_no)
+			if (addedSet.has(no)) latestState.set(no, 'out')
+		}
+		for (const item of sale.back_items || []) {
+			const no = normBottleNo(item?.bottle_no)
+			if (addedSet.has(no)) latestState.set(no, 'back')
+		}
+	}
+	const duplicated = addedOutNos.filter(no => latestState.get(no) === 'out')
+	if (duplicated.length) {
+		throw Object.assign(
+			new Error(`${duplicated.join('、')} 号瓶今天已出瓶给该客户且尚未回瓶，不能重复出瓶（请核对是否重复开单）`),
+			{ code: 422, cargoCode: 422, permanent: true }
+		)
+	}
+}
 
 async function guardSaleSource(database, command, before, after) {
 	await touchBottleSources(database, command, [...numbers(before), ...numbers(after)])
+	await assertNoSameDayCustomerDuplicateOut(database, before, after)
 }
 
 // Only the source write belongs here; existing accounting/flow follow-up keeps

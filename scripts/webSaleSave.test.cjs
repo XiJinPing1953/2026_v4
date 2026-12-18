@@ -525,3 +525,57 @@ test('backdated physical sale and a standalone deposit respect later physical mo
   assert.equal(h.tables.crm_bottles[0].current_customer_id, 'other')
   assert.equal(h.tables.crm_bottles.find(row => row.bottle_no === 'OPENING').current_customer_id, 'customer-1')
 })
+
+test('guardSaleSource hard-blocks same-day duplicate out bottle to the same customer unless returned in between', async () => {
+  const { guardSaleSource } = require('../uniCloud-alipay/cloudfunctions/crm-sale/saleSourceWrite')
+  const h = make()
+  h.tables.crm_bottles.push({ _id: 'b-155', bottle_no: '155', status: 'at_customer', current_customer_id: 'customer-1', tare_weight: 117 })
+  h.tables.crm_sale_records.push({
+    _id: 'sale-first-0822',
+    date: '2026-12-18',
+    biz_mode: 'bottle',
+    customer_id: 'customer-1',
+    delivery_customer_id: 'customer-1',
+    created_at: 1000,
+    out_items: [{ bottle_id: 'b-155', bottle_no: '155', net: 70.5 }],
+    back_items: []
+  })
+  // 1. 同日同客户同瓶 155 未回瓶再次出瓶 -> 422 硬拦截
+  await assert.rejects(
+    () => guardSaleSource(h.db, h.db.command, null, {
+      _id: 'sale-dup-0832',
+      date: '2026-12-18',
+      biz_mode: 'bottle',
+      customer_id: 'customer-1',
+      delivery_customer_id: 'customer-1',
+      out_items: [{ bottle_id: 'b-155', bottle_no: '155', net: 71 }],
+      back_items: []
+    }),
+    err => err.code === 422 && err.cargoCode === 422 && err.message.includes('155') && err.message.includes('不能重复出瓶')
+  )
+  // 2. 编辑已有单据本身（out_items 未新增 155）-> 允许
+  await guardSaleSource(h.db, h.db.command, h.tables.crm_sale_records[0], {
+    ...h.tables.crm_sale_records[0],
+    remark: '仅改备注'
+  })
+  // 3. 若当天已回瓶 155 -> 允许再次出瓶
+  h.tables.crm_sale_records.push({
+    _id: 'sale-return-1000',
+    date: '2026-12-18',
+    biz_mode: 'bottle',
+    customer_id: 'customer-1',
+    delivery_customer_id: 'customer-1',
+    created_at: 2000,
+    out_items: [],
+    back_items: [{ bottle_id: 'b-155', bottle_no: '155', net: 1 }]
+  })
+  await guardSaleSource(h.db, h.db.command, null, {
+    _id: 'sale-reout-1100',
+    date: '2026-12-18',
+    biz_mode: 'bottle',
+    customer_id: 'customer-1',
+    delivery_customer_id: 'customer-1',
+    out_items: [{ bottle_id: 'b-155', bottle_no: '155', net: 71 }],
+    back_items: []
+  })
+})
