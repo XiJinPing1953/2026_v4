@@ -429,3 +429,28 @@ test('station filling touches the same archive as deferred weighing only when pe
  await pilot.guardFilling(h.db,h.db.command,{bottle_no:'10'})
  assert.equal(bottleDoc().updated_at||0,touched)
 })
+
+test('销售回瓶按业务日识别跨日补录，同日仍拦截重复回瓶', async () => {
+  const pilot = require('../uniCloud-alipay/cloudfunctions/crm-sale/vehicleCargoPilotLocal')
+  const prefix = require('node:crypto').createHash('sha256').update('12').digest('hex').slice(0, 32)
+  for (const sameDay of [false, true]) {
+    const h = fixture()
+    h.table('crm_vehicle_cargo_pilot').push({ _id:'fleet-A', vehicleId:'A', plate:'车A', changedAt:1, revision:1 })
+    h.table('crm_bottles').find(b => b._id === 'b12').current_customer_id = 'next'
+    const item = { bottle_no:'12', bottle_id:'b12' }
+    const sales = [
+      { _id:'out', customer_id:'next', date:'2026-12-14', created_at:10, out_items:[item] },
+      { _id:'back', customer_id:sameDay ? 'next' : 'prev', date:sameDay ? '2026-12-14' : '2026-12-13', created_at:20, back_items:[item] }
+    ]
+    for (const sale of sales) {
+      h.table('crm_sale_records').push(sale)
+      h.table('crm_sale_bottle_refs').push({ _id:prefix + (sale._id === 'out' ? 'a' : 'b'), bottle_no:'12', sale_id:sale._id })
+    }
+    const attempt = pilot.applySale(h.db, h.db.command, null, { biz_mode:'bottle', vehicle_id:'A',
+      customer_id:'next', date:'2026-12-18', back_items:[item], created_by:'A' }, 'return')
+    if (sameDay) await assert.rejects(attempt, /最新正式销售单/)
+    else await attempt
+    assert.equal(h.table(claims).length, sameDay ? 0 : 1)
+    assert.equal((await pilot.recentSaleForBottle(h.db,h.db.command,'12',1)).at,20)
+  }
+})
