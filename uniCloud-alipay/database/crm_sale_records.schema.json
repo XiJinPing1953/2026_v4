@@ -17,7 +17,12 @@
     "source"
   ],
   "properties": {
+    "pda_append_revision": { "bsonType": "int", "description": "PDA 原单补录次数" },
     "web_save_operation_key": { "bsonType": "string", "description": "Permanent web save receipt committed with source" },
+    "mobile_back_weight_deferred": {"bsonType": "bool"},
+    "mobile_hide_price_on_receipt": {"bsonType": "bool"},
+    "cargo_tracked_on_create": {"bsonType": "bool"},
+    "deferred_back_revision": {"bsonType": "int"},
     "_id": {
       "bsonType": "string"
     },
@@ -172,6 +177,7 @@
           "address": {
             "bsonType": "string"
           },
+          "added_at": {"bsonType": "number"},
           "weight_source": {
             "bsonType": "string"
           },
@@ -274,6 +280,22 @@
               "null"
             ]
           },
+          "station_back_gross": {"bsonType": "number"},
+          "station_back_net": {"bsonType": "number"},
+          "station_back_sampled_at": {"bsonType": "number"},
+          "station_back_weighed_at": {"bsonType": "number"},
+          "added_at": {"bsonType": "number"},
+          "deferred_back_weigh": {"bsonType": "bool"},
+          "station_back_auto_unloaded": {"bsonType": "bool"},
+          "station_back_weigh_status": {"bsonType": "string"},
+          "station_back_weighed_by": {"bsonType": "string"},
+          "station_back_weighed_by_name": {"bsonType": "string"},
+          "station_back_weight_source": {"bsonType": "string"},
+          "station_back_scale_device_id": {"bsonType": "string"},
+          "station_back_scale_session_id": {"bsonType": "string"},
+          "station_back_operation_id": {"bsonType": "string"},
+          "station_back_unload_note": {"bsonType": "string"},
+          "station_back_scale_stable_seq": {"bsonType": "int"},
           "weight_source": {
             "bsonType": "string"
           },

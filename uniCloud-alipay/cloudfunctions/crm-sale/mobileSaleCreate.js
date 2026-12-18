@@ -70,7 +70,7 @@ function rows(raw, direction) {
       const value = row[field] ?? row[alias]
       // Old native label drafts carry a BLE sequence placeholder of zero.
       // Labels use their verified filling proof, never a fabricated BLE sample.
-      if (field === 'scale_stable_seq' && result.weight_source === 'filling_reweigh' && Number(value) === 0) continue
+      if (field === 'scale_stable_seq' && ['filling_reweigh','deferred_back_scan'].includes(result.weight_source) && Number(value) === 0) continue
       if (value != null) result[field] = number(value, '称重采集时间或序号')
     }
     return result
@@ -79,8 +79,11 @@ function rows(raw, direction) {
 function normalizePayload(raw = {}) {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) fail('销售内容无效')
   const base = raw.base || {}
-  for (const [field, expected] of [['bizMode', 'bottle'], ['priceUnit', 'kg'], ['settlementMode', 'sale'], ['paymentStatus', 'unpaid'], ['paymentMethod', 'on_account']]) {
-    if (base[field] !== expected) fail('手机销售仅支持瓶装 kg 挂账')
+  const flow = base.priceUnit === 'm3' && base.settlementMode === 'customer_flow'
+  if (base.bizMode !== 'bottle' || base.paymentMethod !== 'on_account' ||
+      !(flow ? ['unpaid','paid'].includes(base.paymentStatus) : base.priceUnit === 'kg' && base.settlementMode === 'sale' && base.paymentStatus === 'unpaid')) fail('手机销售仅支持瓶装 kg 挂账或流量结算')
+  for (const key of ['mobileBackWeightDeferred','mobileHidePriceOnReceipt']) {
+    if (base[key] !== undefined && typeof base[key] !== 'boolean') fail('手机销售选项无效')
   }
   if (Number(base.amountReceived) !== 0 || Number(base.roundingAmount || 0) !== 0 || base.applyOffsetCredit || base.offsetEnabled || (raw.agentSaleRows || []).length) fail('手机销售不支持收款、抹零或抵扣设置')
   const date = text(base.date)
@@ -95,8 +98,10 @@ function normalizePayload(raw = {}) {
     ...(base.settlementCustomerId != null ? { settlementCustomerId: text(base.settlementCustomerId) } : {}),
     ...(base.vehicleTicket ? { vehicleTicket: operationId(base.vehicleTicket) } : {}),
     delivery2: text(base.delivery2), vehicleId: text(base.vehicleId), carNo: text(base.carNo), remark: text(base.remark),
-    bizMode: 'bottle', priceUnit: 'kg', settlementMode: 'sale', unitPrice: number(base.unitPrice, '单价'),
-    paymentStatus: 'unpaid', paymentMethod: 'on_account', amountReceived: 0, roundingAmount: 0, applyOffsetCredit: false, offsetEnabled: false,
+    bizMode: 'bottle', priceUnit: base.priceUnit, settlementMode: base.settlementMode, unitPrice: number(base.unitPrice, '单价', { zero: flow }),
+    ...(base.mobileBackWeightDeferred ? { mobileBackWeightDeferred: true } : {}),
+    ...(base.mobileHidePriceOnReceipt ? { mobileHidePriceOnReceipt: true } : {}),
+    paymentStatus: flow ? 'paid' : 'unpaid', paymentMethod: 'on_account', amountReceived: 0, roundingAmount: 0, applyOffsetCredit: false, offsetEnabled: false,
     paymentNote: '', ticketImage: '', ticketImages: [] }, outRows, backRows, depositRows, agentSaleRows: [],
     ignore_bottle_flow_warning: raw.ignore_bottle_flow_warning === true, source: SOURCE }
 }
@@ -310,6 +315,42 @@ function createService({ db, createSale, verifyFillingLabel, resolveCustomerRefs
         data: { operation_id: text(data.operation_id), source_saved: null, processing_state: 'unknown' } }
     }
   }
+  async function verifyRows(payload, token) {
+    if (payload.base.priceUnit === 'm3' && payload.outRows.some(row => row.weight_source !== 'filling_reweigh')) fail('流量单出瓶须扫描灌装复秤码')
+    const deferred = payload.base?.mobileBackWeightDeferred === true
+    for (const row of payload.backRows) {
+      if (deferred !== (row.weight_source === 'deferred_back_scan')) fail('回瓶称重方式与原单或客户配置不符')
+      if (deferred && (!(row.tare > 0) || row.tare !== row.gross || row.net !== 0)) fail('延期回瓶必须按皮重登记，结算净重为零')
+    }
+    for (const row of [...payload.outRows, ...payload.backRows]) {
+      if (deferred && payload.backRows.includes(row)) continue
+      if (row.weight_source === 'deferred_back_scan') fail('仅延期回瓶允许扫码免称')
+      if (row.weight_source === 'filling_reweigh') continue
+      if (!['web_ble', 'ble_scale'].includes(row.weight_source) || !row.scale_session_id
+        || !(row.weight_sampled_at > 0) || !Number.isSafeInteger(row.scale_stable_seq) || row.scale_stable_seq <= 0) {
+        fail(`钢瓶 ${row.bottle_no} 缺少有效称重来源或采集依据，请重新称重`)
+      }
+    }
+    await assertBottles(payload)
+    const labelChecks = []
+    for (const row of payload.outRows.filter(row => row.weight_source === 'filling_reweigh')) {
+      if (!verifyFillingLabel) fail('充装标签核对服务不可用',503,'FILLING_LABEL_INVALID')
+      const response = await verifyFillingLabel({ token:row.filling_label_token, bottle_no:row.bottle_no, tare_weight:row.tare, gross_weight:row.gross, net_weight:row.net }, token)
+      if (response?.result?.code !== 0) fail(response?.result?.msg || '充装标签无法核对，请重新称重', 409, 'FILLING_LABEL_INVALID')
+      labelChecks.push(response.result.data)
+    }
+    return labelChecks
+  }
+  async function lockLabelProofs(tx, labelChecks) {
+    for (const proof of labelChecks) {
+      const source = first(await tx.collection('crm_fillings').doc(proof.filling_id).get())
+      if (!source || source.operation_id !== proof.operation_id || Number(source.source_version || 0) !== proof.source_version) fail('充装记录已变化，请重新扫码或称重',409,'FILLING_LABEL_INVALID')
+      const newer = first(await tx.collection('crm_fillings').where({ bottle_no:proof.bottle_no, created_at:db.command.gt(source.created_at) }).limit(1).get())
+      if (newer) fail('这只瓶已有新的充装，请重新扫码或称重',409,'FILLING_LABEL_INVALID')
+      proof.filling_time = fillingPrintTime(source)
+    }
+    return labelChecks.map(proof => ({ filling_time:proof.filling_time, filling_id:proof.filling_id, operation_id:proof.operation_id, source_version:proof.source_version, label_token:proof.label_token, bottle_no:proof.bottle_no, tare_weight:proof.tare_weight, gross_weight:proof.gross_weight, net_weight:proof.net_weight }))
+  }
   async function create(user, data, requestId, token) {
     let id = text(data.operation_id), operation = null, saved = false, uncertain = true, capability = null
     try {
@@ -328,26 +369,12 @@ function createService({ db, createSale, verifyFillingLabel, resolveCustomerRefs
       const outgoing = new Set(payload.outRows.map(row => row.bottle_no))
       const repeated = payload.backRows.find(row => outgoing.has(row.bottle_no))
       if (repeated) fail(`${repeated.bottle_no} 号瓶不能在同一销售单既出又回`)
-      for (const row of [...payload.outRows, ...payload.backRows]) {
-        if (row.weight_source === 'filling_reweigh') continue
-        if (!['web_ble', 'ble_scale'].includes(row.weight_source) || !row.scale_session_id
-          || !(row.weight_sampled_at > 0) || !Number.isSafeInteger(row.scale_stable_seq) || row.scale_stable_seq <= 0) {
-          fail(`钢瓶 ${row.bottle_no} 缺少有效称重来源或采集依据，请重新称重`)
-        }
-      }
-      await assertBottles(payload)
+      const labelChecks = await verifyRows(payload, token)
       const masterSignature = await masters.capture(user, payload, id)
-      const labelChecks = []
-      for (const row of payload.outRows.filter(row => row.weight_source === 'filling_reweigh')) {
-        if (!verifyFillingLabel) fail('充装标签核对服务不可用',503,'FILLING_LABEL_INVALID')
-        const response = await verifyFillingLabel({ token:row.filling_label_token, bottle_no:row.bottle_no, tare_weight:row.tare, gross_weight:row.gross, net_weight:row.net }, token)
-        if (response?.result?.code !== 0) fail(response?.result?.msg || '充装标签无法核对，请重新称重', 409, 'FILLING_LABEL_INVALID')
-        labelChecks.push(response.result.data)
-      }
       const result = await createSale(user, payload, requestId, token, { mobile: true, getSideEffectCapability: () => capability, insertSource: async (doc, pickupPreview) => {
         if (typeof db.startTransaction !== 'function') fail('当前数据库不支持事务，销售尚未保存', 503, 'MOBILE_SALE_TRANSACTION_UNAVAILABLE')
         const now = Date.now(), tx = await db.startTransaction()
-        
+
         const saleId = payload.base.vehicleTicket ? keyFor(user, payload.base.vehicleTicket) : key
         const effectToken = newToken()
         operation = { _id: key, operation_id: id, payload_digest: fingerprint, sale_id: saleId, created_by: text(user._id),
@@ -358,14 +385,15 @@ function createService({ db, createSale, verifyFillingLabel, resolveCustomerRefs
           await masters.lock(tx, user, payload, masterSignature, doc, id)
           await assertBottles(payload, tx)
           await guardSaleSource(tx, db.command, null, doc)
-          for (const proof of labelChecks) {
-            const source = first(await tx.collection('crm_fillings').doc(proof.filling_id).get())
-            if (!source || source.operation_id !== proof.operation_id || Number(source.source_version || 0) !== proof.source_version) fail('充装记录已变化，请重新扫码或称重',409,'FILLING_LABEL_INVALID')
-            const newer = first(await tx.collection('crm_fillings').where({ bottle_no:proof.bottle_no, created_at:db.command.gt(source.created_at) }).limit(1).get())
-            if (newer) fail('这只瓶已有新的充装，请重新扫码或称重',409,'FILLING_LABEL_INVALID')
-            proof.filling_time = fillingPrintTime(source)
+          const proofs = await lockLabelProofs(tx, labelChecks)
+          if (proofs.length) doc.mobile_filling_label_sources = proofs
+          for (const row of [...doc.out_items, ...doc.back_items]) row.added_at = now
+          if (payload.base.mobileHidePriceOnReceipt) doc.mobile_hide_price_on_receipt = true
+          if (payload.base.mobileBackWeightDeferred) {
+            doc.mobile_back_weight_deferred = true
+            doc.deferred_back_revision = 0
+            for (const row of doc.back_items) Object.assign(row, { deferred_back_weigh: true, station_back_weigh_status: 'pending', added_at: now })
           }
-          if (labelChecks.length) doc.mobile_filling_label_sources = labelChecks.map(proof => ({ filling_time:proof.filling_time, filling_id:proof.filling_id, operation_id:proof.operation_id, source_version:proof.source_version, label_token:proof.label_token, bottle_no:proof.bottle_no, tare_weight:proof.tare_weight, gross_weight:proof.gross_weight, net_weight:proof.net_weight }))
           await applyPickupSale(tx, db.command, null, doc, saleId, user, payload.backRows, resolveCustomerRefs, pickupPreview)
           await tx.collection(OPERATIONS).add(operation)
           await tx.collection(SALES).add(doc)
@@ -418,6 +446,6 @@ function createService({ db, createSale, verifyFillingLabel, resolveCustomerRefs
         warnings: [...new Set([...warnings, '处理回执未完整确认，请查询原操作，勿重复录入'])] } }
     }
   }
-  return { create, getResult, closeMissing, review, guardMutation }
+  return { create, getResult, closeMissing, review, guardMutation, verifyRows, assertBottles, lockLabelProofs }
 }
-module.exports = { createService, processingGuard, normalizePayload, keyFor, OPERATIONS, SOURCE }
+module.exports = { createService, processingGuard, normalizePayload, normalizeRows: rows, keyFor, OPERATIONS, SOURCE }

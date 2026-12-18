@@ -1,0 +1,55 @@
+[
+  {
+    "IndexName": "back_weigh_sale",
+    "MgoKeySchema": {
+      "MgoIndexKeys": [
+        {
+          "Name": "sale_id",
+          "Direction": "1",
+          "Type": "varchar"
+        },
+        {
+          "Name": "created_by",
+          "Direction": "1",
+          "Type": "varchar"
+        },
+        {
+          "Name": "operation_id",
+          "Direction": "1",
+          "Type": "varchar"
+        }
+      ],
+      "MgoIsUnique": false,
+      "MgoIsSparse": false
+    }
+  },
+  {
+    "IndexName": "back_weigh_pending",
+    "MgoKeySchema": {
+      "MgoIndexKeys": [
+        {
+          "Name": "kind",
+          "Direction": "1",
+          "Type": "varchar"
+        },
+        {
+          "Name": "movement_sync_state",
+          "Direction": "1",
+          "Type": "varchar"
+        },
+        {
+          "Name": "start_loss_sync_state",
+          "Direction": "1",
+          "Type": "varchar"
+        },
+        {
+          "Name": "lease_expires_at",
+          "Direction": "1",
+          "Type": "double"
+        }
+      ],
+      "MgoIsUnique": false,
+      "MgoIsSparse": false
+    }
+  }
+]

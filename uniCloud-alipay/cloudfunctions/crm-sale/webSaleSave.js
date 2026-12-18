@@ -8,7 +8,7 @@ const hash = v => crypto.createHash('sha256').update(JSON.stringify(stable(v))).
 const first = r => Array.isArray(r?.data) ? r.data[0] : r?.data
 const keyFor = (user, id) => hash([VERSION, user._id, id]).slice(0, 24)
 const validId = id => typeof id === 'string' && /^[a-zA-Z0-9_-]{12,100}$/.test(id)
-const actions = new Set(['createV2', 'updateV2', 'updateSettlementV1'])
+const actions = new Set(['createV2', 'updateV2', 'updateSettlementV1', 'appendMobileV1'])
 const pending = op => op && op.status !== 'complete'
 // Consecutive technical failures before automation stops and the job waits for an
 // explicit superadmin resume (~6 h with the 15 min backoff). Progress resets it.
@@ -47,6 +47,7 @@ function createService({ db, handlers, steps, authorize, actor, now = Date.now }
     async function lookup() {
       const op = await one(TABLE, key)
       if (!op) return null
+      if (op.payload_digest !== digest && data.save_action === 'appendMobileV1') return { code: 409, error_code: 'MOBILE_SALE_OPERATION_CONFLICT', msg: '原补录操作号已用于其他内容', data: { operation_id: id, source_saved: null } }
       if (op.payload_digest !== digest) return { code: 409, error_code: 'SALE_OPERATION_CONFLICT', msg: '原操作已绑定其他内容，请先查询原保存结果', data: { operation_id: id, source_saved: op.status === 'rejected' ? null : true, sale_id: op.sale_id } }
       return operationResult(op)
     }
@@ -67,7 +68,7 @@ function createService({ db, handlers, steps, authorize, actor, now = Date.now }
       await tx.collection(TABLE).add(op)
       await tx.collection('crm_operation_logs').add({ _id: hash(['web-sale-audit', key]).slice(0, 24),
         user_id: user._id, username: user.username || '', role: user.role || '',
-        action: { createV2: 'sale_create_v2', updateV2: 'sale_update_v2', updateSettlementV1: 'sale_update_settlement_v1' }[data.save_action],
+        action: { createV2: 'sale_create_v2', updateV2: 'sale_update_v2', updateSettlementV1: 'sale_update_settlement_v1', appendMobileV1: 'pda_sale_append' }[data.save_action],
         detail: { id: saleId, customer_id: after.customer_id, operation_id: id, protocol: VERSION, followup_status: 'pending' },
         request_id: requestId, created_at: op.created_at })
       state.operation = op
@@ -97,16 +98,16 @@ function createService({ db, handlers, steps, authorize, actor, now = Date.now }
           try { return await lookup() || unknown(id) } catch (_) { return unknown(id) }
         }
       }
-      if (state.attempted) return unknown(id)
+      if (state.attempted && (data.save_action !== 'appendMobileV1' || state.commitAttempted || ![400,403,409,422].includes(error.code))) return unknown(id)
       return { code: typeof error.code === 'number' ? error.code : 503, error_code: error.error_code || 'SALE_NOT_SAVED',
-        msg: error.code === 409 ? error.message : '本次尚未保存，请保留原操作重试', data: { operation_id: id, source_saved: false, protocol: VERSION } }
+        msg: [400,403,409,422].includes(error.code) ? error.message : '本次尚未保存，请保留原操作重试', data: { operation_id: id, source_saved: false, protocol: VERSION } }
     }
   }
-  async function getResult(user, data) {
+  async function getResult(user, data, requiredAction = '') {
     if (!validId(data.operation_id)) return { code: 400, msg: '操作号无效' }
     try {
       const op = await one(TABLE, keyFor(user, data.operation_id))
-      if (!op) return { code: 404, error_code: 'SALE_OPERATION_NOT_FOUND', msg: '尚未查到原操作，可按原操作号继续提交', data: { source_saved: null, operation_id: data.operation_id, protocol: VERSION } }
+      if (!op || (requiredAction && requiredAction !== op.save_action)) return { code: 404, error_code: 'SALE_OPERATION_NOT_FOUND', msg: '尚未查到原操作，可按原操作号继续提交', data: { source_saved: null, operation_id: data.operation_id, protocol: VERSION } }
       return operationResult(op)
     } catch (_) { return unknown(data.operation_id) }
   }

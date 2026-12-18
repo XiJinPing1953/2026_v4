@@ -143,7 +143,7 @@
 								<text class="col-num">{{ row.gross }}</text>
 								<text class="col-num">{{ row.tare }}</text>
 								<text class="col-num">{{ row.net }}</text>
-								<text class="col-location">定位：{{ row.location_text }}</text>
+								<text class="col-location">定位：{{ row.location_text }}<text v-if="row.station"> · {{ row.station }}</text></text>
 							</view>
 						</view>
 					</view>
@@ -167,7 +167,7 @@
 								<text class="col-num">{{ row.gross }}</text>
 								<text class="col-num">{{ row.tare }}</text>
 								<text class="col-num">{{ row.net }}</text>
-								<text class="col-location">定位：{{ row.location_text }}</text>
+								<text class="col-location">定位：{{ row.location_text }}<text v-if="row.station"> · {{ row.station }}</text></text>
 							</view>
 						</view>
 					</view>
@@ -785,6 +785,15 @@ function buildOutstandingScenario(shouldReceive, amountReceived) {
 	return { label: '结清', amount: 0, kind: 'success', tip: '当前无应收应退。' }
 }
 
+function stationSummary(row) {
+	if (!row?.deferred_back_weigh) return ''
+	if (row.station_back_weigh_status !== 'completed') return '待回站补称'
+	const unload = row.station_back_auto_unloaded ? '已自动卸车' :
+		row.station_back_unload_note === 'already_unloaded_for_sale' ? '早前已卸车' : '车辆未跟踪'
+	return '回站实测毛重 ' + row.station_back_gross + ' kg，净重 ' + row.station_back_net + ' kg · ' +
+		unload + ' · ' + (row.station_back_weighed_by_name || '') + ' · ' + new Date(row.station_back_sampled_at).toLocaleString()
+}
+
 function normalizeBottleRows(rows, saleDoc = null) {
 	const source = Array.isArray(rows) ? rows : []
 	return source
@@ -795,6 +804,7 @@ function normalizeBottleRows(rows, saleDoc = null) {
 			gross: toNumber(row?.gross ?? row?.gross_weight, 0),
 			tare: toNumber(row?.tare ?? row?.tare_weight, 0),
 			net: toNumber(row?.net ?? row?.net_weight, 0),
+			station: stationSummary(row),
 			location_text: formatSaleRowLocationText(row?.scan_location || row?.scanLocation, saleDoc)
 		}))
 		.filter((row) => row.bottle_no && row.bottle_no !== '-')

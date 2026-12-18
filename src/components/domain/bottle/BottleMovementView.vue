@@ -86,6 +86,7 @@
 						<template #meta>
 								<view class="meta-tags">
 									<AppTag kind="soft">{{ sourceText(item.source_type) }}</AppTag>
+									<text v-if="item.station_back_gross != null" class="meta-text">回站实测毛重 {{ item.station_back_gross }} kg · 净重 {{ item.station_back_net }} kg</text>
 									<text v-if="item.net_weight != null" class="meta-text">净重 {{ item.net_weight }} kg</text>
 									<text v-if="buildLossWeightText(item)" class="meta-text">{{ buildLossWeightText(item) }}</text>
 									<text v-if="item.note" class="meta-text">{{ item.note }}</text>

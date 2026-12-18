@@ -15,6 +15,12 @@
     "created_by"
   ],
   "properties": {
+    "station_back_gross": {"bsonType": "number"},
+    "station_back_net": {"bsonType": "number"},
+    "station_back_sampled_at": {"bsonType": "number"},
+    "station_back_weighed_at": {"bsonType": "number"},
+    "bottle_added_at": {"bsonType": "number"},
+    "deferred_back_weigh": {"bsonType": "bool"},
     "_id": {
       "bsonType": "string"
     },

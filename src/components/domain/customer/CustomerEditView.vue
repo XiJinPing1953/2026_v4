@@ -114,6 +114,17 @@
 					</view>
 				</AppSection>
 
+				<AppSection title="手机销售">
+					<view class="form-grid">
+						<view class="form-item" v-for="option in mobileOptions" :key="option.key">
+							<picker class="picker-full" mode="selector" :range="mobileLabels"
+								:value="mobileValues.indexOf(form[option.key])" @change="form[option.key] = mobileValues[$event.detail.value]">
+								<AppInput :model-value="mobileLabels[mobileValues.indexOf(form[option.key])]" :label="option.label" disabled size="sm" />
+							</picker>
+						</view>
+					</view>
+				</AppSection>
+
 				<AppSection title="状态管理">
 					<view class="form-grid">
 						<view class="form-item">
@@ -158,7 +169,15 @@ const activeOptions = [
 	{ label: '已停用', value: false }
 ]
 
+const mobileOptions = [
+	{ key: 'mobile_back_weight_deferred', label: '回瓶只扫码，回站补称' },
+	{ key: 'mobile_hide_price_on_receipt', label: '两联小票隐藏单价和金额' }
+]
+const mobileValues = [null, true, false]
+const mobileLabels = computed(() => [form.settlement_customer_id ? '继承主户' : '默认关闭', '明确开启', '明确关闭'])
 const form = reactive({
+	mobile_back_weight_deferred: null,
+	mobile_hide_price_on_receipt: null,
 	name: '',
 	short_name: '',
 	contact: '',
@@ -244,6 +263,7 @@ async function loadRecord(id) {
 	form.settlement_customer_id = doc.settlement_customer_id || ''
 	form.settlement_customer_name = doc.settlement_customer_name || ''
 	form.default_unit_price = doc.default_unit_price == null ? '' : String(doc.default_unit_price)
+	for (const { key } of mobileOptions) form[key] = doc[key] ?? null
 	form.default_price_unit = doc.default_price_unit || 'kg'
 }
 

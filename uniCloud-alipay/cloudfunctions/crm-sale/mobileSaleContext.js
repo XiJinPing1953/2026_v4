@@ -25,6 +25,7 @@ function createMobileSaleContext({ db, resolveCustomerRefs, resolvePricing, hasP
       else {
         const price = resolvePricing(refs)
         data.customer = {
+          ...require('./mobileSaleTermsLocal').options(refs),
           _id: customerId, name: refs.deliveryCustomer.name,
           effective_settlement_customer_id: refs.billingCustomer._id, effective_settlement_customer_name: refs.billingCustomer.name,
           default_price_unit: price.priceUnit, default_unit_price: price.unitPrice, is_active: true

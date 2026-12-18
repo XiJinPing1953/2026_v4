@@ -62,6 +62,9 @@ async function harness(t, options = {}) {
 		resolvePdaBottleByQrCode: options.resolveQr || (async no => ({ code: 0, data: bottle(no) })),
 		previewPdaDepositRows: async () => ({ code: 0, data: { depositRows: [], baseCount: 0, raw: '' } }),
 		getPdaBottleScanLocation: options.getLocation || (async opts => ({ status: 'failed', source: opts?.source, capturedAt: opts?.capturedAt })),
+		getPdaSale: options.getSale || (async () => ({code:404})),
+		submitMobileAppend: async (id,payload) => { requests.push({ id, payload, append:true }); return options.append(id,payload) },
+		getMobileAppendResult: options.appendResult || (async () => ({code:404,error_code:'SALE_OPERATION_NOT_FOUND',data:{source_saved:null}})),
 		createMobileSale: async (id, payload) => { requests.push({ id, payload }); return options.send ? options.send(id, payload) : { code: 0, data: { operation_id: id, source_saved: true, processing_state: 'completed', sale_id: 's1' } } },
 		closeMissingMobileSale: options.closeMissing || (async id => ({ code:409, error_code:'MOBILE_SALE_CLOSED_UNSAVED',data:{source_saved:false,operation_id:id} })),
 		getMobileSaleCreateResult: options.query || (async id => ({ code: 0, data: { operation_id: id, source_saved: true, processing_state: 'completed', sale_id: 's1' } })),
@@ -171,20 +174,21 @@ test('submit uses latest settlement and price and keeps the captured truck and w
 	assert.equal(payload.outRows[0].net, 20)
 })
 
-test('PDA continuous weighing waits through swing, corrects current weight and freezes previous bottle', async t => {
+test('PDA continuous weighing locks the first accepted weight before the next scan', async t => {
 	const h = await harness(t); await h.start(); await h.scan('101')
 	h.frames(4); assert.equal(h.panel.current.value.gross, '')
 	h.frames(120, 1000); h.frames(121, 1000); assert.equal(h.panel.current.value.gross, '')
 	h.frames(120.5); assert.equal(h.panel.current.value.gross, '120.5')
-	h.frames(120); assert.equal(h.panel.current.value.gross, '120.0')
-	h.frames(4); assert.equal(h.panel.current.value.gross, '120.0')
+	const locked = JSON.stringify(h.panel.current.value)
+	h.frames(120); h.frames(4); h.frames(180)
+	assert.equal(JSON.stringify(h.panel.current.value), locked)
 	const previousSession = h.session()
 	await h.scan('102'); h.frames(180, 3200, previousSession)
-	assert.equal(h.panel.outRows.value[0].gross, '120.0'); assert.equal(h.panel.current.value.gross, '')
+	assert.equal(h.panel.outRows.value[0].gross, '120.5'); assert.equal(h.panel.current.value.gross, '')
 	h.frames(130); assert.equal(h.panel.current.value.gross, '130.0')
 	assert.equal(h.panel.outRows.value.length, 2); assert.equal(h.confirmations.length, 0)
 	await h.scan('101'); h.frames(140)
-	assert.equal(h.panel.outRows.value.length, 2); assert.equal(h.panel.current.value.gross, '120.0')
+	assert.equal(h.panel.outRows.value.length, 2); assert.equal(h.panel.current.value.gross, '120.5')
 })
 
 test('unfinished bottle blocks next scan and forward step without dropping content; explicit deletion confirms', async t => {
@@ -195,10 +199,12 @@ test('unfinished bottle blocks next scan and forward step without dropping conte
 	assert.equal(await h.panel.go(3), true); assert.equal(await h.panel.go(4), false)
 })
 
-test('rescanning the current weighed bottle keeps automatic small corrections active', async t => {
+test('rescanning a locked bottle preserves the original sample', async t => {
 	const h = await harness(t); await h.start(); await h.scan('101'); h.frames(120)
 	await h.scan('101'); h.frames(120.5)
-	assert.equal(h.panel.current.value.gross, '120.5'); assert.equal(h.panel.outRows.value.length, 1)
+	await h.panel.disconnect()
+	assert.equal(await h.scan('101'), true)
+	assert.equal(h.panel.current.value.gross, '120.0'); assert.equal(h.panel.outRows.value.length, 1)
 })
 
 test('manual disconnect blocks connect until stopping finishes', async t => {
@@ -302,7 +308,7 @@ test('low out weight and a fifteen-minute data silence recover without another s
  h.pause(4000); h.frames(4)
  assert.equal(h.panel.current.value.gross, '120.0')
  h.frames(119.5)
- assert.equal(h.panel.current.value.gross, '119.5')
+ assert.equal(h.panel.current.value.gross, '120.0')
  assert.equal(h.confirmations.length, 0)
 })
 
@@ -853,4 +859,138 @@ test('starting an order after an office rebind picks up its new truck and price 
  assert.equal(await h.panel.go(2), true)
  assert.equal(h.panel.sale.form.value.vehicleNo, truck)
  assert.equal(h.panel.sale.form.value.unitPrice, '16')
+})
+
+test('PDA append recovers the same operation and weight after restart; uses the original customer price', async t => {
+ const source={_id:'original',date:'2026-11-28',vehicle_id:'vehicle-test',car_no:'TEST',unit_price:5,customer_id:customer._id,
+  customer_name:customer.name,out_items:[{bottle_no:'101',net:60,tare:100,gross:160}],back_items:[],append_info:{version:'a'.repeat(64)}}
+ const options={getSale:async()=>({code:0,data:source}),append:async()=>({code:503,data:{source_saved:null}})}
+ const h=await harness(t,options)
+ assert.equal(await h.panel.startAppend('original'),true,h.panel.error.value)
+ assert.equal(await h.panel.go(1),false)
+ await h.panel.connect();await h.panel.go(3)
+ assert.equal(await h.panel.chooseBottle('101',false),false)
+ assert.equal(await h.panel.chooseBottle('202',false),true)
+ h.frames(110);h.frames(130)
+ assert.equal(h.panel.current.value.net,'10.0')
+ assert.equal(await h.panel.go(4),true);assert.equal(h.panel.sale.form.value.unitPrice,'5')
+ await h.panel.save()
+ assert.equal(h.requests[0].append,true)
+ assert.deepEqual(Object.keys(h.requests[0].payload).sort(),['backRows','base_version','outRows','sale_id'])
+ assert.equal(h.requests[0].payload.backRows[0].net,10)
+ await h.panel.deactivate()
+ const recovered=await harness(t,{...options,storage:h.storage,append:async id=>({code:0,data:{operation_id:id,sale_id:'original',source_saved:true,processing_state:'complete'}})})
+ await recovered.panel.sale.recoverSubmission()
+ assert.equal(recovered.requests.length,1)
+ assert.equal(recovered.requests[0].id,h.requests[0].id)
+ assert.equal(JSON.stringify(recovered.requests[0].payload),JSON.stringify(h.requests[0].payload))
+ assert.equal(recovered.panel.sale.receipt.value.saleId,'original')
+})
+
+test('two consecutive bottles of equal weight get separate fresh samples through scan and manual input',async t=>{
+ for(const direction of [2,3]){
+  const h=await harness(t);await h.start(direction);await h.scan('101');h.frames(120)
+  const first=h.panel.current.value.weightSampledAt
+  h.frames(150)
+  assert.equal(h.panel.current.value.gross,'120.0')
+  await h.panel.chooseBottle('102',false);h.frames(120,1000)
+  assert.equal(h.panel.current.value.gross,'')
+  h.frames(120,2200)
+  assert.equal(h.panel.current.value.gross,'120.0')
+  assert.ok(h.panel.current.value.weightSampledAt>first)
+ }
+})
+
+for (const flow of [false,true]) test('special mobile scan without a scale preserves zero return and original pricing '+(flow?'m3':'kg'),async t=>{
+ const site={...customer,default_price_unit:flow?'m3':'kg',default_unit_price:flow?0:8,mobile_back_weight_deferred:true,mobile_hide_price_on_receipt:true}
+ const h=await harness(t,{printing:true,watchContext:async (id,v)=>v?new Promise(()=>{}):({code:0,data:{customerId:id,customer:id?site:null,bound:false,version:'v1'}})})
+ h.panel.selectCustomer(site)
+ await h.panel.go(2);await h.panel.go(3);await h.scan('105')
+ const row=h.panel.backRows.value[0]
+ assert.equal(row?.weightSource,'deferred_back_scan',h.panel.error.value)
+ assert.equal(Number(row.net),0)
+ await h.panel.go(4);await h.panel.save()
+ assert.equal(h.requests.length,1,h.panel.error.value)
+ const {base,backRows}=h.requests[0].payload
+ assert.equal(base.mobileBackWeightDeferred,true)
+ assert.equal(base.mobileHidePriceOnReceipt,true)
+ assert.equal(backRows[0].weight_source,'deferred_back_scan')
+ assert.equal(base.settlementMode,flow?'customer_flow':'sale')
+ assert.equal(base.priceUnit,flow?'m3':'kg')
+ if(flow) {assert.equal(h.printReads.length,0);assert.equal(h.printNative.sends.length,0)}
+})
+
+
+test('special flow restores a lost sale response without an automatic print',async t=>{
+ const site={...customer,default_price_unit:'m3',default_unit_price:0,mobile_back_weight_deferred:true}
+ const options={printing:true,watchContext:async (id,v)=>v?new Promise(()=>{}):({code:0,data:{customerId:id,customer:id?site:null,bound:false,version:'1'}}),
+  send:async id=>({code:503,data:{operation_id:id,source_saved:null}})}
+ const h=await harness(t,options)
+ h.panel.selectCustomer(site);await h.panel.go(2);await h.panel.go(3);await h.scan('105');await h.panel.go(4);await h.panel.save()
+ assert.equal(h.requests.length,1)
+ await h.panel.deactivate()
+ const restored=await harness(t,{...options,storage:h.storage})
+ await restored.panel.sale.recoverSubmission()
+ assert.equal(restored.panel.sale.receipt.value?.sourceSaved,true)
+ assert.equal(restored.panel.sale.form.value.settlementMode,'customer_flow')
+ assert.equal(restored.printReads.length,0)
+ assert.equal(restored.requests.length,0)
+})
+test('deferred append restores the original switches and scans without a scale',async t=>{
+ const source={_id:'original',date:'2026-12-17',vehicle_id:'vehicle-test',car_no:'TEST',unit_price:5,customer_id:customer._id,
+  mobile_back_weight_deferred:true,mobile_hide_price_on_receipt:true,customer_name:customer.name,out_items:[],back_items:[],append_info:{version:'b'.repeat(64)}}
+ const h=await harness(t,{getSale:async()=>({code:0,data:source}),append:async id=>({code:0,data:{operation_id:id,sale_id:source._id,source_saved:true,processing_state:'complete'}})})
+ assert.equal(await h.panel.startAppend(source._id),true,h.panel.error.value)
+ assert.equal(h.panel.sale.form.value.mobileHidePriceOnReceipt,true)
+ await h.panel.go(3);await h.scan('202');await h.panel.go(4);await h.panel.save()
+ assert.equal(h.requests[0]?.payload.backRows[0].weight_source,'deferred_back_scan',h.panel.error.value)
+})
+
+
+test('station screen freezes the stable BLE batch before network I/O, resumes after restart and never weighs twice',async()=>{
+ const source=fs.readFileSync('src/components/domain/pda/PdaDeferredBackWeighView.vue','utf8')
+  .split('<script setup>')[1].split('</script>')[0].replace(/^import .*$/gm,'')
+ const storage=new Map(), row={bottle_id:'b1',bottle_no:'1',tare:117,deferred_back_weigh:true,station_back_weigh_status:'pending'}
+ let payload, now=Date.now(), calls=0, queries=0, frame, cleanup
+ const mount=()=>{
+  let mounted
+  const clock=class extends Date {static now(){return now}}
+  const api=vm.runInNewContext(source+'\n;({select,submit,notice,operation,count})',{
+   ...core,...vue,Date:clock,createAutoReweighWeight:load('src/services/pda/autoReturnWeight.js',['createAutoReweighWeight'],{Date:clock}).createAutoReweighWeight,
+   setTimeout:()=>1,clearTimeout(){},getUser:()=>({_id:'driver'}),
+   defineProps:()=>({sale:{_id:'sale',back_items:[row]}}),defineEmits:()=>()=>{},
+   onMounted:cb=>{mounted=cb},onBeforeUnmount:cb=>{cleanup=cb},
+   uni:{getStorageSync:key=>storage.get(key),setStorageSync:(k,v)=>storage.set(k,v),removeStorageSync:key=>storage.delete(key)},
+   createPdaBleScaleSession:options=>{
+    frame=options.onWeightFrame
+    return {onSnapshot(cb){cb({is_connected:true});return ()=>{}},beginMeasurement:()=>'session',stop(){}}
+   },
+   recordDeferredBackWeights:async batch=>{
+    calls++;payload=batch
+    assert.equal([...storage.values()][0].operation_id,batch.operation_id)
+    throw Error('lost response')
+   },
+   reconcileDeferredBackWeigh:async data=>{
+    queries++
+    assert.equal(data.operation_id,payload.operation_id)
+    return {code:0,data:{weigh_saved:true,followup_state:'completed',unloaded_count:1}}
+   }
+  })
+  mounted()
+  return api
+ }
+ const page=mount()
+ page.select(row)
+ const feed=gross=>{for(let i=0;i<32;i++)frame({sampled_at:now+=100,display_kg:gross,device_id:'d',session_id:'session'})}
+ feed(58);assert.equal(page.count.value,0)
+ feed(122.5);assert.equal(page.count.value,1)
+ await page.submit()
+ assert.equal(payload.items[0].net,5.5)
+ assert.equal(storage.size,1);cleanup()
+ row.station_back_weigh_status='completed'
+ const restored=mount()
+ await new Promise(resolve=>setImmediate(resolve))
+ assert.match(restored.notice.value,/已保存/)
+ assert.equal(calls,1);assert.equal(queries,1);assert.equal(storage.size,0)
+ cleanup()
 })

@@ -18,8 +18,18 @@ function createGuard({ db, resolveCustomerRefs, resolvePricing, isAdmin, checkTi
     // Preserve historical archive semantics: only explicit false disables a customer.
     if (!activeSaleCustomerChain(refs.chain)) changed('客户或结算客户已停用，请重新选择客户')
     const pricing = resolvePricing(refs)
-    if (pricing.priceUnit !== 'kg' || !(pricing.unitPrice > 0) || pricing.unitPrice !== payload.base.unitPrice) {
-      changed('客户单价已更新', 'MOBILE_SALE_PRICING_CHANGED')
+    const options = require('./mobileSaleTermsLocal').options(refs)
+    const base = payload.base
+    if (options.mobile_back_weight_deferred && (!text(base.vehicleId) || !text(base.carNo))) changed('回站补称需先选择有效车辆')
+    if (pricing.priceUnit !== base.priceUnit || pricing.unitPrice !== base.unitPrice ||
+        (pricing.priceUnit === 'kg' ? !(pricing.unitPrice > 0) || base.settlementMode !== 'sale'
+          : pricing.priceUnit !== 'm3' || base.settlementMode !== 'customer_flow') ||
+        options.mobile_back_weight_deferred !== !!base.mobileBackWeightDeferred ||
+        options.mobile_hide_price_on_receipt !== !!base.mobileHidePriceOnReceipt) {
+      changed('客户计价或手机销售设置已更新，请重新核对', 'MOBILE_SALE_PRICING_CHANGED')
+    }
+    if (pricing.priceUnit === 'm3' && process.env.MOBILE_M3_SALE_ENABLED !== 'true') {
+      changed('手机流量制单暂未开放，请联系办公室', 'MOBILE_FLOW_PAUSED')
     }
     if (!payload.base.settlementCustomerId || payload.base.settlementCustomerId !== text(refs.billingCustomer._id)) {
       changed('客户结算归属已更新', 'MOBILE_SALE_PRICING_CHANGED')
@@ -47,7 +57,7 @@ function createGuard({ db, resolveCustomerRefs, resolvePricing, isAdmin, checkTi
     if (scope && ticket && (recover || ticket !== operationId)) await checkTicketReceipt(database, user, payload)
     return { refs, currentUser, scope, signature: JSON.stringify({
       customers: refs.chain.map(row => [text(row._id), text(row.settlement_customer_id), row.is_active !== false]),
-      pricing, vehicle: scope, vehicleId: scope ? text(currentUser.mobile_sale_defaults?.vehicle_id) : '',
+      pricing, options, vehicle: scope, vehicleId: scope ? text(currentUser.mobile_sale_defaults?.vehicle_id) : '',
       authorization: authorization(currentUser), recover
     }) }
   }

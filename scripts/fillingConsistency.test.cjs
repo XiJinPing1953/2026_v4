@@ -569,17 +569,16 @@ test('invalid hour/calendar inputs are rejected before source writes in single a
 	assert.equal(app.db.data('crm_fillings').size, 0)
 })
 
-test('refilling a pilot bottle still aboard fails before source, inventory or fill movement; after unloading a new filling succeeds', async () => {
+test('refilling a pilot bottle still aboard succeeds independently without clearing truck claim and touches archive', async () => {
  const app=makeApp(), claims=app.db.data('crm_vehicle_cargo_bottles')
  const archive = [...app.db.data('crm_bottles').values()].find(b => b.bottle_no === 'B1')
+ const beforeUpdatedAt = Number(archive.updated_at || 0)
  app.db.data('crm_vehicle_cargo_pilot').set('active',{_id:'active',vehicleId:'test-vehicle',revision:1})
  claims.set(archive._id,{_id:archive._id,no:'B1',vehicleId:'test-vehicle',kind:'empty',pilotRevision:1})
- const blocked=await app.invoke('batchCreateV1',payload('test-onboard-empty-1',1))
- assert.equal(blocked.data.saved_total,0)
- assert.equal(app.db.data('crm_fillings').size,0)
- assert.equal(app.db.data('crm_bottle_movements').size,0)
- claims.delete(archive._id)
- const saved=await app.invoke('batchCreateV1',payload('test-back-at-station-2',1))
+ const saved=await app.invoke('batchCreateV1',payload('test-onboard-empty-1',1))
  assert.equal(saved.data.saved_total,1)
  assert.equal(app.db.data('crm_fillings').size,1)
+ assert.equal(app.db.data('crm_bottle_movements').size,1)
+ assert.equal(claims.get(archive._id)?.vehicleId,'test-vehicle')
+ assert.ok(Number(app.db.data('crm_bottles').get(archive._id)?.updated_at || 0) > beforeUpdatedAt)
 })

@@ -2,6 +2,20 @@
   "version": 1,
   "copies": [
     {
+      "source": "uniCloud-alipay/cloudfunctions/common/fillingTime.js",
+      "targets": [
+        "uniCloud-alipay/cloudfunctions/crm-sale/fillingTimeLocal.js",
+        "uniCloud-alipay/cloudfunctions/crm-filling/fillingTimeLocal.js"
+      ]
+    },
+    {
+      "source": "uniCloud-alipay/cloudfunctions/common/mobileSaleTerms.js",
+      "targets": [
+        "uniCloud-alipay/cloudfunctions/crm-customer/mobileSaleTermsLocal.js",
+        "uniCloud-alipay/cloudfunctions/crm-sale/mobileSaleTermsLocal.js"
+      ]
+    },
+    {
       "source": "uniCloud-alipay/cloudfunctions/common/customerDirectoryScope.js",
       "targets": [
         "uniCloud-alipay/cloudfunctions/crm-customer/customerDirectoryScopeLocal.js",

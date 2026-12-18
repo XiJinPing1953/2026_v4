@@ -35,7 +35,34 @@ function matchesScope(cloudFunction, action, data, sale) {
   }
   return false
 }
+// An append worker holds the opaque lease for a committed, immutable revision.
+// Each permitted call already has its own durable retry key or recomputes derived data.
+async function authorizeAppendEffect({ db, user, hasPagePermission, cloudFunction, action, data, capability }) {
+  if (!/^[a-f0-9]{24}$/.test(capability.append_key || '') || !/^[a-f0-9]{32}$/.test(capability.lease || '')
+    || !hasPagePermission(user, '/pages/pda/sale-create', 'create')) return denied()
+  const op = first(await db.collection('crm_web_sale_operations').doc(capability.append_key).get())
+  if (!op || op.save_action !== 'appendMobileV1' || op.status !== 'processing' || op.created_by !== user._id
+    || op.lease_id !== capability.lease || !(op.lease_until > Date.now())) return denied()
+  const sale = first(await db.collection(SALES).doc(op.sale_id).get())
+  if (!sale || sale.created_by !== user._id || sale.web_save_operation_key !== op._id) return denied()
+  const before = op.before, after = op.after
+  if (!before || !after || after._id !== sale._id) return denied()
+  let allowed = false
+  if (cloudFunction === 'crm-filling' && action === 'syncStartLossJobV1') {
+    const backs = bottleNos([...(before.back_items || []), ...(after.back_items || [])])
+    const key = 'wsl_' + crypto.createHash('sha256').update(JSON.stringify(['web-start-loss/1', op._id, backs, sale.date])).digest('hex').slice(0, 40)
+    allowed = backs.length && keysEqual(data, ['job_key','bottle_nos','date_from','resume_token','max_ms'])
+      && data.job_key === key && data.date_from === sale.date && sameNos(data.bottle_nos, backs)
+      && data.resume_token === (op.resume_count || 0) && Number.isInteger(data.max_ms) && data.max_ms >= 500 && data.max_ms <= 5000
+  } else {
+    // Anomaly refresh also covers bottles removed from the old deposit snapshot.
+    const scope = { ...after, deposit_rows: [...(after.deposit_rows || []), ...(before.deposit_rows || [])] }
+    allowed = matchesScope(cloudFunction, action, data, scope) && action !== 'syncStartLossAdjustmentsV1'
+  }
+  return allowed ? { ok: true, saleId: sale._id, customerId: sale.customer_id } : denied()
+}
 async function authorizeMobileSaleEffect({ db, user, hasPagePermission, cloudFunction, action, data, capability }) {
+  if (capability?.append_key) return authorizeAppendEffect({ db, user, hasPagePermission, cloudFunction, action, data, capability })
   if (!capability || !/^[a-f0-9]{24}$/.test(capability.operation_key || '') || !/^[a-f0-9]{64}$/.test(capability.token || '')
     || !text(user?._id) || !hasPagePermission(user, '/pages/pda/sale-create', 'create')) return denied()
   let tx

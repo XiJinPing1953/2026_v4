@@ -321,6 +321,7 @@ function formatNetWeight(value) {
 }
 
 function buildRecordDetail(row) {
+	if (row?.station_back_gross != null) return (row.customer_name || '') + ' · 回站实测毛重 ' + row.station_back_gross + ' kg · 净重 ' + row.station_back_net + ' kg'
 	const type = normalizeString(row?.type).toLowerCase()
 	const customer = normalizeString(row?.customer_name)
 	if (type === 'fill') {

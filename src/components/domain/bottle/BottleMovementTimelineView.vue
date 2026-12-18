@@ -58,6 +58,7 @@
 						<template #meta>
 								<view class="meta-tags">
 									<AppTag kind="soft">{{ sourceText(event.source_type) }}</AppTag>
+									<text v-if="event.station_back_gross != null" class="meta-text">回站实测毛重 {{ event.station_back_gross }} kg · 净重 {{ event.station_back_net }} kg</text>
 									<text v-if="event.net_weight != null" class="meta-text">净重 {{ event.net_weight }} kg</text>
 									<text v-if="buildLossWeightText(event)" class="meta-text">{{ buildLossWeightText(event) }}</text>
 									<text v-if="event.note" class="meta-text">{{ event.note }}</text>

@@ -175,7 +175,8 @@ async function phoneInventory(db, vehicleId, revision, asOf, fleet) {
       const old = new Set((before?.[field] || []).map(b => b.bottle_id))
       const added = (after[field] || []).filter(b => !old.has(b.bottle_id))
       if (!added.length) continue
-      if (added.some(b => !b.bottle_id || !b.bottle_no || !['ble_scale','filling_reweigh'].includes(b.weight_source))) throw incomplete()
+      if (added.some(b => !b.bottle_id || !b.bottle_no || (!['ble_scale','filling_reweigh'].includes(b.weight_source) &&
+        !(direction === 'sale_back' && b.deferred_back_weigh === true && b.weight_source === 'deferred_back_scan')))) throw incomplete()
       for (const b of added) {
         const post = posted.get(postingKey(id, direction, b.bottle_id))
         if (post ? post.revision > revision : at < start || at > asOf) continue
@@ -342,6 +343,15 @@ function createCargoService(db, acl) {
               ...(trial ? { kind: row.kind, no: row.no, pilotRevision: trial.revision } : {}) })
             aboard.set(row.id, row)
           } else {
+            const original = aboard.get(row.id)
+            if (!trial && original?.kind === 'empty' && original.saleId) {
+              row.saleId = original.saleId
+              const key = 'unload-' + row.id
+              const mark = { at: batch.at, receivedFrom: original.saleId, vehicleId: vehicle._id }
+              const controlTable = 'crm_vehicle_cargo_pilot'
+              if (await one(tx, controlTable, key)) await tx.collection(controlTable).doc(key).update(mark)
+              else await tx.collection(controlTable).add({ _id: key, ...mark })
+            }
             const removed = await tx.collection(CLAIMS).doc(row.id).remove()
             if (removed.deleted !== 1) throw Error('瓶归属正在变化')
             aboard.delete(row.id)

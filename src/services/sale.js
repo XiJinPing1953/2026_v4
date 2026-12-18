@@ -163,6 +163,10 @@ export async function updateSaleV2(params) {
 		payload: normalized
 	}
 	if (params.ignoreBottleFlowWarning) data.ignore_bottle_flow_warning = true
+	if (params.deferredVersions) {
+		const { expected_pda_append_revision, expected_deferred_back_revision, expected_updated_at } = params.deferredVersions
+		Object.assign(data, { expected_pda_append_revision, expected_deferred_back_revision, expected_updated_at })
+	}
 	if (params.scanLocationManaged) data.scan_location_managed = true
 
 	if (params.webOperation) return webSaleRecovery.submit(recordId, 'updateV2', data)

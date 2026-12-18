@@ -1,18 +1,23 @@
 'use strict'
 
 const { fingerprint } = require('./fillingPayloadLocal')
-const { bottleKey, outgoingFacts, manualFacts, returnWeights, canRecordReturn } = require('./returnReweighRules')
+const { bottleKey, maxFillWeightKg, outgoingFacts, manualFacts, returnWeights, canRecordReturn } = require('./returnReweighRules')
 const { touchBottleSources } = require('./bottleSourceGuardLocal')
 const text = value => String(value == null ? '' : value).trim()
 const normalize = value => text(value).toUpperCase().replace(/\s+/g, '')
 const validId = value => /^[A-Za-z0-9_-]{12,128}$/.test(text(value))
 const recordKey = id => `return_${fingerprint(id)}`
 const ownerKey = id => `owner_${fingerprint(id)}`
+const POST_FILL_CHECK_DELAY_MS = 15 * 60 * 1000
+const returnJobs = 'crm_hebei_return_jobs'
+const scanKey = (round_id, bottle_no) => fingerprint({ round_id, bottle_no })
+const localDateTime = ms => new Date(ms + 28800000).toISOString().slice(0, 19).replace('T', ' ')
 const one = result => Array.isArray(result.data) ? result.data[0] : result.data
 const rejected = (msg, code = 409) => ({ code, msg, data: { rejected: true } })
 const publicRound = row => row ? { _id: row._id, created_at: row.created_at, bottle_count: (row.bottle_ids || []).length } : null
 const publicRecord = row => ({ _id: row._id, round_id: row.round_id, bottle_no: row.bottle_no, date: row.date, gross_weight: row.gross_weight,
-	tare_weight: row.tare_weight, net_weight: row.net_weight, created_at: row.created_at })
+	tare_weight: row.tare_weight, net_weight: row.net_weight, created_at: row.created_at,
+	planned_post_fill_check_at: row.planned_post_fill_check_at ?? null })
 
 function createReturnReweighService({ db, readInputs, now = Date.now }) {
 	async function currentRound(user, database = db) {
@@ -78,7 +83,8 @@ function createReturnReweighService({ db, readInputs, now = Date.now }) {
 		const inputs = await readInputs(no, database)
 		const allowed = canRecordReturn(inputs)
 		if (!allowed.ok) return rejected(allowed.msg)
-		const bottle = { _id: inputs.bottle._id, bottle_no: no, tare_weight: Number(inputs.bottle.tare_weight) }
+		const bottle = { _id: inputs.bottle._id, bottle_no: no, tare_weight: Number(inputs.bottle.tare_weight),
+			max_fill_weight_kg: maxFillWeightKg(inputs.bottle.bottle_no) }
 		let weights = { gross_weight: null, net_weight: null }
 		if (data.gross_weight != null && data.gross_weight !== '') {
 			const result = returnWeights(data.gross_weight, bottle.tare_weight)
@@ -86,7 +92,7 @@ function createReturnReweighService({ db, readInputs, now = Date.now }) {
 			weights = result.data
 		}
 		return { code: 0, inputs, round, data: { mode: 'create', bottle, round: publicRound(round),
-			date: new Date(now() + 28800000).toISOString().slice(0, 19).replace('T', ' '), ...weights,
+			date: localDateTime(now()), ...weights,
 			previous: inputs.returnRecord ? publicRecord(inputs.returnRecord) : null,
 			context_hash: fingerprint({ bottle: inputs.bottle, head: inputs.returnHead,
 				outgoing: outgoingFacts(inputs), manual: manualFacts(inputs), fillings: inputs.fillings, round_id: round._id }) } }
@@ -95,9 +101,39 @@ function createReturnReweighService({ db, readInputs, now = Date.now }) {
 		try { const result = await context(user, data); delete result.inputs; delete result.round; return result }
 		catch (error) { return rejected(error.message || '回瓶复秤预览失败') }
 	}
+	async function registerScan(user, data) {
+		const receivedAt = now()
+		const result = await preview(user, data)
+		if (result.code !== 0) return result
+		const bottle = result.data.bottle
+		if (bottle._id !== data.bottle_id) return rejected('扫码瓶档已变化，请重新扫码')
+		if (bottle.max_fill_weight_kg == null) return result
+		const id = scanKey(data.round_id, bottle.bottle_no)
+		const jobs = db.collection(returnJobs)
+		const prior = one(await jobs.doc(id).get())
+		if (prior && prior.bottle_id !== bottle._id) return rejected('本轮扫码任务的瓶档已变化')
+		let job = prior
+		if (!job) {
+			// Use the physical scan time when the PDA clock agrees with the server.
+			const scannedAt = Number.isSafeInteger(data.scanned_at) && Math.abs(data.scanned_at - receivedAt) <= 60000
+				? data.scanned_at : receivedAt
+			const dueAt = scannedAt + POST_FILL_CHECK_DELAY_MS
+			job = { _id: id, round_id: data.round_id, bottle_no: bottle.bottle_no, bottle_id: bottle._id,
+				quantity_kg: bottle.max_fill_weight_kg, scanned_at: scannedAt, due_at: dueAt,
+				state: 'pending', next_at: dueAt, created_at: receivedAt, created_by: user._id }
+			try { await jobs.add(job) }
+			catch (error) {
+				job = one(await jobs.doc(id).get())
+				if (!job || job.bottle_id !== bottle._id) throw error
+			}
+		}
+		return { ...result, data: { ...result.data, hebei_due_at: job.due_at } }
+	}
 	async function receipt(record) {
 		const round = one(await db.collection('crm_return_reweigh_rounds').doc(record.round_id).get())
-		return { code: 0, msg: '回瓶复秤已保存', data: { ...publicRecord(record), operation_id: record.operation_id,
+		const msg = record.planned_post_fill_check_at
+			? `回瓶复秤已保存，预计充后检查时间 ${localDateTime(record.planned_post_fill_check_at)}` : '回瓶复秤已保存'
+		return { code: 0, msg, data: { ...publicRecord(record), operation_id: record.operation_id,
 			saved_total: 1, complete: true, status: 'complete', round: publicRound(round) } }
 	}
 	async function existing(user, data, database = db) {
@@ -135,9 +171,12 @@ function createReturnReweighService({ db, readInputs, now = Date.now }) {
 			const ids = [...(round.bottle_ids || [])]
 			if (!ids.includes(inputs.bottle._id)) ids.push(inputs.bottle._id)
 			if (ids.length > 1000) { await tx.rollback(); return rejected('本轮已达1000瓶，请开始新一轮') }
+			const scan = result.data.bottle.max_fill_weight_kg == null ? null :
+				one(await tx.collection(returnJobs).doc(scanKey(round._id, no)).get())
 			const row = { _id: recordKey(data.operation_id), operation_id: data.operation_id, input_hash: fingerprint(data),
 				round_id: round._id, bottle_id: inputs.bottle._id, bottle_no: no,
 				date: result.data.date, gross_weight: result.data.gross_weight, tare_weight: result.data.tare_weight, net_weight: result.data.net_weight,
+				planned_post_fill_check_at: scan?.bottle_id === inputs.bottle._id ? scan.due_at : Number(capture.sampled_at) + POST_FILL_CHECK_DELAY_MS,
 				created_at: time, created_by: user._id, created_by_name: user.username || '',
 				previous_record_id: inputs.returnRecord?._id || '', remark: text(data.remark).slice(0, 1000),
 				capture: { gross_weight: result.data.gross_weight, stable: true, sampled_at: Number(capture.sampled_at),
@@ -161,7 +200,7 @@ function createReturnReweighService({ db, readInputs, now = Date.now }) {
 			return { code: 503, msg: committing ? '回瓶复秤保存结果待确认，请查询原操作' : '回瓶复秤暂未完成，请用原操作重试' }
 		}
 	}
-	return { preview, save, status, roundStatus, startRound, endRound }
+	return { preview, registerScan, save, status, roundStatus, startRound, endRound }
 }
 
 module.exports = { createReturnReweighService, recordKey, ownerKey }

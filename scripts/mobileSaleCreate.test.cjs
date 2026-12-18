@@ -1265,3 +1265,334 @@ test('cleaning site can sell at its own price and bill its suspended parent', as
   h.tables.crm_customers.find(customer => customer._id === site._id).is_active = false
   assert.ok((await watch(site._id)).data.issue)
 })
+
+test('PDA appends to the original sale, charges one extra bottle, deducts 10 kg returned, and replays one receipt', async () => {
+  const day = new Date(Date.now() + 8 * 3600000).toISOString().slice(0,10)
+  const authorizedSteps = new Set()
+  const h = harness({ cloud: async request => {
+    const { mobile_sale_capability: capability, action, data } = request.data
+    if (capability?.append_key) {
+      const user = h.tables.crm_users.find(row => row._id === 'operator-1')
+      const access = { db:h.db, user, hasPagePermission, cloudFunction:request.name, action, data, capability }
+      assert.equal((await Effects.authorizeMobileSaleEffect(access)).ok, true, action)
+      assert.equal((await Effects.authorizeMobileSaleEffect({ ...access, capability:{ ...capability, lease:'0'.repeat(32) } })).code,403)
+      assert.equal((await Effects.authorizeMobileSaleEffect({ ...access, data:{ ...data, customer_id:'unrelated' } })).code,403)
+      authorizedSteps.add(action)
+    }
+    return { result: { code:0, data:{ job_id:'test-job', done:true, status:'completed', completion:'complete', applied_amount:0 } } }
+  } })
+  const input = h.input()
+  Object.assign(input.payload.base, {date:day, vehicleId:'vehicle-test'})
+  Object.assign(input.payload.outRows[0], {weight_source:'ble_scale', gross:62,net:60})
+  const row = (id,net) => ({bottle_no:'B'+id,bottle_id:'bottle-'+id,gross:net+2,tare:2,net,
+    weight_source:'ble_scale',weight_sampled_at:Date.now(),scale_session_id:'scale-'+id,scale_stable_seq:1})
+  const extra = row(2,20), returned = row(3,10)
+  h.tables.crm_bottles.push({_id:'bottle-2',bottle_no:'B2',tare_weight:2,is_active:true,status:'in_station'},
+    {_id:'bottle-3',bottle_no:'B3',tare_weight:2,is_active:true,status:'at_customer',current_customer_id:'customer-1'})
+  h.tables.crm_sale_records.push({...input.payload.base,_id:'prior-delivery',customer_id:'customer-1',delivery_customer_id:'customer-1',
+    date:'2026-10-01',created_at:1,out_items:[returned],back_items:[],deposit_rows:[returned],biz_mode:'bottle',price_unit:'kg',settlement_mode:'sale'})
+  input.payload.depositRows.push({bottle_no:'B3',bottle_id:'bottle-3'})
+  const created = await h.invoke('createMobileV1',input)
+  assert.equal(created.code,0,JSON.stringify(created))
+  const id = created.data.sale_id
+  const detail = async () => (await h.invoke('getPdaV1',{id})).data
+  const original = await detail()
+  const beforeMoves = h.tables.crm_bottle_movements.filter(r=>r.source_id===id).map(r=>({...r}))
+  const first = {sale_id:id,base_version:original.append_info.version,operation_id:'append-extra-0001',outRows:[extra],backRows:[]}
+  const submit = data => h.invoke('appendMobileV1',data)
+  h.tables.crm_users[0].mobile_sale_vehicle_ticket = { id:first.operation_id, vehicle_id:'vehicle-test', saved:false }
+  const [a, duplicate] = await Promise.all([submit(first),submit(first)])
+  assert.equal(duplicate.code,0,JSON.stringify(duplicate))
+  assert.equal(duplicate.data.sale_id,id)
+  assert.equal(a.code,0,JSON.stringify(a)); assert.equal(a.data.sale_id,id)
+  assert.equal(a.data.processing_state,'complete',JSON.stringify(h.tables.crm_web_sale_operations[0].last_error))
+  assert.equal(h.tables.crm_users[0].mobile_sale_vehicle_ticket.saved,true)
+  assert.equal((await submit(first)).data.sale_id,id)
+  assert.equal((await h.invoke('getMobileAppendResultV1',{operation_id:first.operation_id})).data.sale_id,id)
+  const second = {sale_id:id,base_version:(await detail()).append_info.version,operation_id:'append-return-0001',outRows:[],backRows:[returned]}
+  assert.equal((await submit({...second, base_version:first.base_version})).code,409)
+  assert.equal((await h.invoke('appendMobileV1',second,'other')).code,403)
+  const b = await submit(second); assert.equal(b.code,0,JSON.stringify(b))
+  assert.equal(b.data.processing_state,'complete',JSON.stringify(h.tables.crm_web_sale_operations[1].last_error))
+  const end = await detail()
+  assert.deepEqual([...authorizedSteps].sort(),['autoApplyPrepayToSaleV1','syncStartLossJobV1','touchV2'])
+  assert.equal(end.pda_append_revision,2)
+  assert.equal(end.should_receive,350)
+  assert.deepEqual([...end.deposit_rows].map(r=>r.bottle_no).sort(),['B1','B2'])
+  assert.equal(h.tables.crm_sale_records.length,2)
+  assert.equal(h.tables.crm_web_sale_operations.length,2)
+  const moves = h.tables.crm_bottle_movements.filter(r=>r.source_id===id)
+  assert.equal(moves.length,3)
+  assert.deepEqual(moves.find(r=>r.bottle_no==='B1'),beforeMoves[0])
+  assert.equal((await submit({...second, operation_id:'append-dupe-0001',base_version:end.append_info.version})).code,409)
+  assert.equal((await h.invoke('getMobileAppendResultV1',{operation_id:first.operation_id},'other')).code,404)
+  assert.equal((await submit({...first,backRows:[returned]})).data.source_saved,null)
+  h.tables.crm_customer_allocations=[{_id:'settled',target_id:id,status:'posted'}]
+  h.tables.crm_bottles.push({_id:'bottle-4',bottle_no:'B4',tare_weight:2,is_active:true})
+  const blocked = await submit({...first, operation_id:'append-paid-0001', base_version:end.append_info.version, outRows:[row(4,1)]})
+  assert.equal(blocked.code,409,JSON.stringify(blocked))
+  assert.match(blocked.msg,/收款|冲抵/)
+  assert.equal((await detail()).pda_append_revision,2)
+})
+
+const weighAction = 'recordDeferredBackWeightsV1', recoverAction = 'reconcileDeferredBackWeighV1'
+const weighOps = 'crm_deferred_back_weigh_ops'
+function stationFixture(tracked = true, hooks = {}) {
+  const h = harness({cloud:async()=>({result:{code:0,data:{completion:'complete'}}}),...hooks})
+  const t = h.tables, now = Date.now(), car = 'vehicle-test'
+  t.crm_vehicles = [{_id:car,plate_no:'TEST',is_active:true}]
+  const row = {bottle_id:'bottle-1',bottle_no:'B1',tare:117,net:0,gross:117,added_at:now-60000,
+    deferred_back_weigh:true,weight_source:'deferred_back_scan',station_back_weigh_status:'pending'}
+  t.crm_bottles[0].tare_weight = 117
+  t.crm_sale_records.push({_id:'s1',date:'2026-10-15',vehicle_id:car,car_no:'TEST',customer_id:'customer-1',created_at:now-61000,
+    mobile_create_state:'completed',mobile_back_weight_deferred:true,cargo_tracked_on_create:tracked,back_items:[row],out_items:[],should_receive:52.5})
+  t.crm_bottle_movements = [{_id:'back',source_id:'s1',source_type:'sale',type:'back',bottle_no:'B1',net_weight:0}]
+  const onboard = {id:'bottle-1',no:'B1',saleId:'s1',kind:'empty'}
+  t.crm_vehicle_cargo_heads = [{_id:car,revision:2,bottles:tracked?[onboard]:[]}]
+  t.crm_vehicle_cargo_bottles = tracked?[{...onboard,vehicleId:car,_id:onboard.id}]:[]
+  h.batch = {sale_id:'s1',operation_id:'weigh-test-001',items:[{bottle_id:'bottle-1',bottle_no:'B1',gross:122.5,tare:117,net:5.5,
+    weight_source:'ble_scale',weight_sampled_at:now-20000,scale_device_id:'NVK',scale_session_id:'session1',scale_stable_seq:1}]}
+  h.handle = {sale_id:'s1',operation_id:h.batch.operation_id}
+  return h
+}
+test('station commit saves the separate reading, unloads once, and can replay after vehicle change', async()=>{
+ const h=stationFixture(),t=h.tables
+ const result=await h.invoke(weighAction,h.batch)
+ assert.equal(result.code,0,JSON.stringify(result))
+ assert.equal(result.data.followup_state,'completed',JSON.stringify(t[weighOps]))
+ assert.equal(result.data.unloaded_count,1)
+ const sale=t.crm_sale_records[0],row=sale.back_items[0]
+ assert.deepEqual([row.gross,row.net,row.station_back_gross,row.station_back_net,sale.should_receive,sale.deferred_back_revision],[117,0,122.5,5.5,52.5,1])
+ assert.equal(t.crm_bottle_movements[0].station_back_net,5.5)
+ assert.equal(t.crm_vehicle_cargo_heads[0].bottles.length,0)
+ t.crm_users[0].mobile_sale_defaults={}
+ assert.equal((await h.invoke(weighAction,h.batch)).data.weigh_saved,true)
+ assert.equal((await h.invoke(recoverAction,h.handle)).data.followup_state,'completed')
+ h.batch.items[0].gross=124
+ assert.equal((await h.invoke(weighAction,h.batch)).code,409)
+ assert.equal(t.crm_vehicle_cargo_batches.length,1)
+})
+test('station rejects invalid samples, occupancy, wrong vehicle and ambiguous filling without any partial receipt',async()=>{
+ for(const [change,expected] of [
+  [(_,x)=>x.tare=10,400],[(_,x)=>x.gross=58,400],[(_,x)=>x.gross=122.3,400],
+  [(_,x)=>x.weight_sampled_at-=50000,409],[t=>t.crm_vehicle_cargo_bottles[0].kind='full',409],
+  [t=>t.crm_users[0].mobile_sale_defaults={},403],[t=>t.crm_sale_records[0].mobile_create_state='processing',409],
+  [t=>t.crm_fillings=[{bottle_no:'B1',date:new Date(Date.now()+28800000).toISOString().slice(0,10),created_at:Date.now()}],409],
+  [t=>t.crm_vehicle_cargo_heads[0].bottles[0].saleId='other',409]
+ ]) {
+  const h=stationFixture(), t=h.tables
+  change(t,h.batch.items[0])
+  const res=await h.invoke(weighAction,h.batch)
+  assert.equal(res.code,expected,String(change)+JSON.stringify(res))
+  assert.equal(t[weighOps]?.length||0,0)
+  assert.equal(t.crm_vehicle_cargo_heads[0].revision,2)
+ }
+})
+test('untracked car and manual unload evidence leave no new unload, same reading cannot serve another sale',async()=>{
+ for(const tracked of [true,false]){
+  const h=stationFixture(tracked),t=h.tables
+  t.crm_vehicle_cargo_bottles=[];t.crm_vehicle_cargo_heads[0].bottles=[]
+  const at=Date.now()-18000
+  t.crm_vehicle_cargo_pilot=[{_id:'unload-bottle-1',at,receivedFrom:'s1',vehicleId:'vehicle-test'}]
+  const res=await h.invoke(weighAction,h.batch)
+  assert.equal(res.data?.unloaded_count,0,JSON.stringify(res))
+  assert.equal(t.crm_vehicle_cargo_pilot[0].at,at)
+  const second=clone(t.crm_sale_records[0]);second._id='s2';second.back_items[0].station_back_weigh_status='pending'
+  t.crm_sale_records.push(second)
+  const conflict=await h.invoke(weighAction,{...h.batch,sale_id:'s2'})
+  assert.equal(conflict.code,409);assert.match(conflict.msg,/读数/)
+ }
+})
+test('station partial job renews the lease once, blocks stale grants, and stops at manual review',async()=>{
+ let calls=0
+ const h=stationFixture(false,{cloud:async()=>({result:{code:0,data:{completion:++calls===1?'busy':'blocked'}}})})
+ const res=await h.invoke(weighAction,h.batch)
+ assert.equal(res.data?.followup_state,'processing',JSON.stringify(res))
+ const auth=require('../uniCloud-alipay/cloudfunctions/crm-filling/deferredBackAuth.js')
+ const request=h.calls[0].data
+ assert.equal((await auth.authorize(h.db,h.tables.crm_users[0],request.action,request.data,request.deferred_back_weigh)).ok,false)
+ await Promise.all([h.invoke(recoverAction,h.handle),h.invoke(recoverAction,h.handle)])
+ assert.equal((await h.invoke(recoverAction,h.handle)).data.followup_state,'manual_review')
+ assert.equal(calls,2)
+ assert.notEqual(h.calls[0].data.deferred_back_weigh.token,h.calls[1].data.deferred_back_weigh.token)
+})
+function deferredInput(h) {
+ const input=h.input()
+ Object.assign(h.tables.crm_customers[0],{mobile_back_weight_deferred:true,mobile_hide_price_on_receipt:true})
+ Object.assign(input.payload.base,{mobileBackWeightDeferred:true,mobileHidePriceOnReceipt:true,vehicleId:'vehicle-test'})
+ h.tables.crm_bottles.push({_id:'bottle-2',bottle_no:'B2',tare_weight:117,is_active:true,status:'at_customer',current_customer_id:'customer-1'})
+ h.tables.crm_sale_records.push({_id:'prior',date:'2026-10-01',customer_id:'customer-1',biz_mode:'bottle',out_items:[{bottle_id:'bottle-2',bottle_no:'B2'}],back_items:[],deposit_rows:[{bottle_no:'B2'}]})
+ input.payload.backRows=[{bottle_id:'bottle-2',bottle_no:'B2',weight_source:'deferred_back_scan',gross:117,tare:117,net:0}]
+ return input
+}
+test('mobile receipt snapshots deferred return and hides prices for legacy clients even after master switch is removed',async()=>{
+ const h=harness(),input=deferredInput(h)
+ const res=await h.invoke('createMobileV1',input)
+ assert.equal(res.code,0,JSON.stringify(res))
+ const sale=h.tables.crm_sale_records.find(r=>r._id!=='prior')
+ assert.equal((await h.invoke('getV2',{_id:sale._id},'admin')).data.should_receive,52.5)
+ assert.equal(sale.back_items[0].station_back_weigh_status,'pending')
+ assert.ok(sale.back_items[0].added_at)
+ h.tables.crm_customers[0].mobile_hide_price_on_receipt=false
+ assert.equal((await h.invoke('getPdaV1',{id:sale._id})).code,426)
+ const detail=await h.invoke('getPdaV1',{id:sale._id,client_capabilities:['hide_price_receipt_v1']})
+ assert.equal(detail.data?.pending_back_weigh_count,1,JSON.stringify(detail))
+ assert.equal(detail.data.mobile_hide_price_on_receipt,true)
+})
+test('mobile m3 is gated independently, keeps zero-price flow and cannot append',async()=>{
+ const prior=process.env.MOBILE_M3_SALE_ENABLED
+ try {
+  const h=harness(),input=deferredInput(h)
+  Object.assign(input.payload.base,{priceUnit:'m3',settlementMode:'customer_flow',unitPrice:0})
+  Object.assign(h.tables.crm_customers[0],{default_price_unit:'m3',default_unit_price:0})
+  input.payload.outRows=[];input.payload.depositRows=[]
+  delete process.env.MOBILE_M3_SALE_ENABLED
+  const paused=await h.invoke('createMobileV1',input)
+  assert.notEqual(paused.code,0);assert.match(paused.msg,/暂未开放/)
+  process.env.MOBILE_M3_SALE_ENABLED='true'
+  input.operation_id='test-flow-002'
+  const res=await h.invoke('createMobileV1',input)
+  assert.equal(res.code,0,JSON.stringify(res))
+  const sale=h.tables.crm_sale_records.find(r=>r._id!=='prior')
+  assert.deepEqual([sale.price_unit,sale.unit_price,sale.settlement_mode,(await h.invoke('getV2',{_id:sale._id},'admin')).data.should_receive,sale.amount_received],['m3',0,'customer_flow',0,0])
+  const detail=await h.invoke('getPdaV1',{id:sale._id,client_capabilities:['hide_price_receipt_v1']})
+  assert.equal(detail.data.append_info,null)
+ } finally {if(prior==null) delete process.env.MOBILE_M3_SALE_ENABLED;else process.env.MOBILE_M3_SALE_ENABLED=prior}
+})
+
+
+test('deferred original sale can be annotated but cannot lose or change a weighed row or overwrite a new revision',async()=>{
+ const h=harness(), input=deferredInput(h)
+ const created=await h.invoke('createMobileV1',input)
+ const id=created.data.sale_id, source=()=>h.tables.crm_sale_records.find(row=>row._id===id)
+ const args={recordId:id,payload:input.payload,expected_pda_append_revision:0,expected_deferred_back_revision:0,expected_updated_at:source().updated_at}
+ args.payload.base.remark='改备注'
+ const edit=data=>h.invoke('updateV2',data,'admin')
+ assert.equal((await edit({...args,expected_updated_at:undefined})).code,409)
+ assert.equal((await edit({...args,expected_deferred_back_revision:1})).code,409)
+ for(const change of [rows=>rows.pop(),rows=>rows[0].bottle_id='other',rows=>rows[0].net=2,rows=>rows.push({...rows[0],bottle_id:'other'})]){
+  const draft=clone(args);change(draft.payload.backRows)
+  assert.equal((await edit(draft)).code,400)
+ }
+ const saved=await edit(args)
+ assert.equal(saved.code,0,JSON.stringify(saved))
+ assert.equal(source().back_items[0].station_back_weigh_status,'pending')
+ assert.ok(source().back_items[0].added_at)
+})
+test('special pricing keeps child unit, same-unit priority, explicit false and historical kg fallback',()=>{
+ const terms=require('../uniCloud-alipay/cloudfunctions/common/mobileSaleTerms.js')
+ const site={default_price_unit:'m3',default_unit_price:8,mobile_hide_price_on_receipt:false,mobile_back_weight_deferred:null}
+ const parent={default_price_unit:'m3',default_unit_price:5,mobile_hide_price_on_receipt:true,mobile_back_weight_deferred:true}
+ const refs={deliveryCustomer:site,billingCustomer:parent}
+ assert.deepEqual(terms.options(refs),{mobile_hide_price_on_receipt:false,mobile_back_weight_deferred:true})
+ assert.deepEqual(terms.pricing(refs),{priceUnit:'m3',unitPrice:8})
+ site.default_unit_price=0
+ assert.equal(terms.pricing(refs).unitPrice,5)
+ parent.default_price_unit='kg'
+ assert.deepEqual(terms.pricing(refs),{priceUnit:'m3',unitPrice:0})
+ site.default_price_unit='kg';parent.default_price_unit='bottle'
+ assert.deepEqual(terms.pricing(refs),{priceUnit:'bottle',unitPrice:5})
+})
+test('deferred manual unload permits only provable pre-fill late uploads and keeps original unload time', async()=>{
+ for(const mode of ['late','post','aboard']){
+  const h=stationFixture(),t=h.tables,now=Date.now()
+  const fillTime=now-(mode==='post'?30000:5000)
+  t.crm_fillings=[{_id:'f1',record_type:'normal_fill',date:new Date(now+28800000).toISOString().slice(0,10),bottle_no:'B1',
+   filling_time:new Date(fillTime).toISOString(),created_at:fillTime}]
+  if(mode!=='aboard'){
+   t.crm_vehicle_cargo_heads[0].bottles=[];t.crm_vehicle_cargo_bottles=[]
+   t.crm_vehicle_cargo_pilot=[{_id:'unload-bottle-1',receivedFrom:'s1',vehicleId:'vehicle-test',at:now-40000}]
+  }
+  const res=await h.invoke(weighAction,h.batch)
+  assert.equal(res.code,mode==='late'?0:409,mode+JSON.stringify(res))
+  if(mode==='late') assert.equal(t.crm_vehicle_cargo_pilot[0].at,now-40000)
+ }
+})
+
+
+test('deferred paid weight stays fixed after back-only append, while extra output increases the whole-sale ticket',async()=>{
+ const h=harness({cloud:async()=>({result:{code:0,data:{completion:'complete',job_id:'job',status:'completed',done:true,applied_amount:0}}})})
+ const input=deferredInput(h),p=input.payload
+ p.base.date=new Date(Date.now()+28800000).toISOString().slice(0,10)
+ p.outRows[0].weight_source='ble_scale'
+ const [back]=p.backRows;p.backRows=[];p.depositRows.push({bottle_no:'B2',bottle_id:'bottle-2'})
+ h.tables.crm_bottles.push({_id:'bottle-3',bottle_no:'B3',tare_weight:2,is_active:true,status:'in_station'})
+ const saved=await h.invoke('createMobileV1',input)
+ assert.equal(saved.code,0,JSON.stringify(saved))
+ const id=saved.data.sale_id,read=async()=> (await h.invoke('getPdaV1',{id,client_capabilities:['hide_price_receipt_v1']})).data
+ const first=await read()
+ h.tables.crm_customers[0].mobile_back_weight_deferred=false
+ const append=async (original,outRows,backRows,operation_id)=>{
+  const res=await h.invoke('appendMobileV1',{sale_id:id,base_version:original.append_info.version,outRows,backRows,operation_id})
+  assert.equal(res.code,0,JSON.stringify(res))
+  return read()
+ }
+ const second=await append(first,[],[back],'append-special-0001')
+ assert.equal(second.should_receive,first.should_receive)
+ assert.equal(second.pending_back_weigh_count,1)
+ assert.ok(second.back_items[0].added_at)
+ const third=await append(second,[{...p.outRows[0],bottle_no:'B3',bottle_id:'bottle-3',scale_session_id:'third'}],[],'append-special-0002')
+ assert.equal(third.should_receive,first.should_receive*2)
+ assert.equal(third.mobile_hide_price_on_receipt,true)
+})
+test('deferred active loss grant accepts only the original lease, user and exact job scope',async()=>{
+ const auth=require('../uniCloud-alipay/cloudfunctions/crm-filling/deferredBackAuth.js')
+ let verified=false
+ const h=stationFixture(false,{cloud:async request=>{
+  const {action,data,deferred_back_weigh:cap}=request.data
+  const check=async (params,grant=cap,user=h.tables.crm_users[0])=>(await auth.authorize(h.db,user,action,params,grant)).ok
+  assert.equal(await check(data),true)
+  assert.equal(await check({...data,bottle_nos:['B1','B2']}),false)
+  assert.equal(await check({...data,date_from:'2020-01-01'}),false)
+  assert.equal(await check(data,{...cap,lease:'old'}),false)
+  assert.equal(await check(data,cap,{_id:'other'}),false)
+  verified=true
+  return {result:{code:0,data:{completion:'complete'}}}
+ }})
+ await h.invoke(weighAction,h.batch)
+ assert.equal(verified,true)
+})
+
+test('mobile m3 uses a verified filling label, keeps the deferred return separate and has no sales receivable',async()=>{
+ const proof={filling_id:'fill-1',operation_id:'fill-op-1',source_version:1,label_token:'b'.repeat(48),bottle_no:'B1',tare_weight:2,gross_weight:12.5,net_weight:10.5}
+ const h=harness({cloud:async request=>({result:{code:0,data:request.data.action==='resolveFillingLabelV1'?proof:{done:true,status:'completed',completion:'complete',job_id:'test-job',applied_amount:0}}})})
+ h.tables.crm_fillings=[{_id:'fill-1',operation_id:'fill-op-1',source_version:1,bottle_no:'B1',created_at:100,filling_time:'2026-10-14-09'}]
+ const input=deferredInput(h)
+ Object.assign(h.tables.crm_customers[0],{default_price_unit:'m3',default_unit_price:8,mobile_hide_price_on_receipt:false})
+ Object.assign(input.payload.base,{priceUnit:'m3',unitPrice:8,settlementMode:'customer_flow',mobileHidePriceOnReceipt:false})
+ const previous=process.env.MOBILE_M3_SALE_ENABLED
+ try {
+  process.env.MOBILE_M3_SALE_ENABLED='true'
+  assert.equal((await h.invoke('createMobileV1',input)).code,400)
+  Object.assign(input.payload.outRows[0],{weight_source:'filling_reweigh',filling_label_token:proof.label_token})
+  const res=await h.invoke('createMobileV1',input)
+  assert.equal(res.code,0,JSON.stringify(res))
+  const doc=(await h.invoke('getPdaV1',{id:res.data.sale_id})).data
+  assert.equal(doc.should_receive,0)
+  assert.equal(doc.payment_status,'paid')
+  assert.equal(doc.pending_back_weigh_count,1)
+  assert.equal(doc.flow_index_curr,null)
+  assert.equal(doc.flow_index_prev,null)
+  assert.equal(doc.append_info,null)
+  delete process.env.MOBILE_M3_SALE_ENABLED
+  assert.equal((await h.invoke('createMobileV1',input)).data.sale_id,doc._id)
+ }finally{if(previous==null)delete process.env.MOBILE_M3_SALE_ENABLED;else process.env.MOBILE_M3_SALE_ENABLED=previous}
+})
+test('station receipt survives a lost transaction acknowledgement and recovers only after the lease expires',async()=>{
+ let once=true
+ const h=stationFixture(true,{afterCommit:async events=>{
+  if(once && events.some(e=>e.name===weighOps)){once=false;throw Error('lost commit reply')}
+ }})
+ const res=await h.invoke(weighAction,h.batch)
+ assert.equal(res.data.weigh_saved,true)
+ assert.equal(res.data.followup_state,'processing')
+ assert.equal(h.calls.length,0)
+ assert.equal((await h.invoke(recoverAction,h.handle,'other')).code,404)
+ assert.equal((await h.invoke(recoverAction,h.handle)).data.followup_state,'processing')
+ const receipt=h.tables[weighOps].find(r=>r.kind==='weigh')
+ receipt.lease_expires_at=Date.now()-1
+ const recovered=await h.invoke(recoverAction,h.handle)
+ assert.equal(recovered.data.followup_state,'completed')
+ assert.equal(h.calls.length,1)
+ assert.equal(h.tables.crm_vehicle_cargo_batches.length,1)
+})

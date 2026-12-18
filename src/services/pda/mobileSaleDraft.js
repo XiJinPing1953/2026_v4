@@ -61,7 +61,7 @@ export function mobileSaleReceipt(response, operationId) {
 	const data = response?.data || {}
 	const saved = data.source_saved === true
 	const state = data.processing_state || (saved ? 'pending_review' : 'unknown')
-	const completed = saved && state === 'completed' && !(data.warnings || []).length
+	const completed = saved && ['completed', 'complete'].includes(state) && !(data.warnings || []).length
 	return {
 		status: saved ? (completed ? 'saved' : 'pending') : response?.code === 409 ? 'conflict' : data.source_saved === false ? 'failed' : 'unknown',
 		message: response?.msg || (saved ? '销售单已保存，请核对处理结果' : '提交结果尚未确认，请查询原操作'),

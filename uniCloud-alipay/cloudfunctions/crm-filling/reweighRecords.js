@@ -37,6 +37,7 @@ function publicRecord(row, mode, byRound = false, includePrint = false) {
 		...(byRound ? { operation_id: text(row.operation_id), round_id: text(row.round_id),
 			capture: { sampled_at: timestamp(row.capture?.sampled_at) ? Number(row.capture.sampled_at) : null } } : {}),
 		weighed_at: measured || saved || '—', time_source: timeSource,
+		...(!filling && row.planned_post_fill_check_at ? { planned_post_fill_check_time: timestamp(row.planned_post_fill_check_at) } : {}),
 		time_label: { measured: '称重时间', manual: '人工更正时间', saved: '保存时间', unknown: '时间未知' }[timeSource],
 		gross_weight: numberOrNull(weights.gross_weight), tare_weight: numberOrNull(weights.tare_weight), net_weight: numberOrNull(weights.net_weight),
 		...(filling ? { fill_weight: numberOrNull(row.fill_weight) } : {}),
@@ -90,6 +91,7 @@ function createReweighRecordsService({ db }) {
 		const result = await db.collection(mode === 'filling' ? 'crm_fillings' : 'crm_return_reweighs')
 			.where(cmd.and(conditions)).orderBy('created_at', 'desc').orderBy('_id', 'desc').limit(size + 1)
 			.field({ _id: true, bottle_no: true, date: true, created_at: true, gross_weight: true, tare_weight: true,
+				...(mode === 'return' ? { planned_post_fill_check_at: true } : {}),
 				...((byRound || data.include_print === true) ? { operation_id: true, round_id: true, 'reweigh.label': true } : {}),
 				...(data.include_summary === true && !cursor ? { round_id: true } : {}),
 				net_weight: true, fill_weight: true, consistency_status: true, 'capture.sampled_at': true,

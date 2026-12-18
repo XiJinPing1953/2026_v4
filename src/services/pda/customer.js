@@ -44,6 +44,8 @@ function normalizePdaCustomerSummary(customer = null) {
 		contact: normalizeText(customer.contact),
 		phone: normalizeText(customer.phone),
 		is_active: customer.is_active !== false,
+		mobile_back_weight_deferred: (customer.effective_mobile_back_weight_deferred ?? customer.mobile_back_weight_deferred) === true,
+		mobile_hide_price_on_receipt: (customer.effective_mobile_hide_price_on_receipt ?? customer.mobile_hide_price_on_receipt) === true,
 		default_price_unit: normalizeText(customer.effective_default_price_unit || customer.default_price_unit || 'kg') || 'kg',
 		default_unit_price: toNumber(customer.effective_default_unit_price ?? customer.default_unit_price, null),
 		effective_price_source: normalizeText(customer.effective_price_source),
@@ -112,6 +114,7 @@ export async function resolvePdaCustomerByQrCode(qrCode) {
 
 export function resolvePdaCustomerPricing(customer) {
 	const priceUnit = normalizeText(customer?.default_price_unit || 'kg').toLowerCase() || 'kg'
+	if (priceUnit === 'm3') return { ok: true, priceUnit, unitPrice: Math.max(0, toNumber(customer.default_unit_price, 0)), settlementMode: 'customer_flow' }
 	if (priceUnit !== 'kg') {
 		return {
 			ok: false,
