@@ -87,14 +87,18 @@ export function salePrintPages(sale) {
 
   if (y + 16 > LAST_Y) page('结算 kg')
   separator()
-  const amount = Number(sale.should_receive).toFixed(2)
-  lines('计费: ' + net + 'kg  单价: ' + Number(sale.unit_price) + '元/kg', '结算 kg')
-  lines('(' + outNet + '-' + backNet + ')×' + Number(sale.unit_price) + '=' + amount + '元', '结算 kg')
-  if (Number(sale.rounding_amount)) {
-    lines('抹零: ' + Number(sale.rounding_amount).toFixed(2) + ' 元', '结算 kg')
-    lines('实应收: ' + Number(sale.effective_should_receive).toFixed(2) + ' 元', '结算 kg')
+  if (sale.mobile_hide_price_on_receipt === true) {
+    lines('计费重量: ' + net + 'kg', '结算 kg')
   } else {
-    lines('应收: ' + amount + ' 元', '结算 kg')
+    const amount = Number(sale.should_receive).toFixed(2)
+    lines('计费: ' + net + 'kg  单价: ' + Number(sale.unit_price) + '元/kg', '结算 kg')
+    lines('(' + outNet + '-' + backNet + ')×' + Number(sale.unit_price) + '=' + amount + '元', '结算 kg')
+    if (Number(sale.rounding_amount)) {
+      lines('抹零: ' + Number(sale.rounding_amount).toFixed(2) + ' 元', '结算 kg')
+      lines('实应收: ' + Number(sale.effective_should_receive).toFixed(2) + ' 元', '结算 kg')
+    } else {
+      lines('应收: ' + amount + ' 元', '结算 kg')
+    }
   }
 
   // The PDA normally saves the post-sale set. Set union/difference is idempotent,

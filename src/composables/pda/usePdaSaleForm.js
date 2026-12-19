@@ -243,7 +243,7 @@ export function usePdaSaleForm(initialValues = {}, printing = null) {
 			receipt.value = mobileSaleReceipt({ msg: '已恢复原提交操作，请查询结果或重试原内容' }, frozenSubmission.value.operationId)
 		}
 		draftStatus.value = { available: false, restored: true, state: 'saved', message: '已恢复草稿；提交前会重新核对档案' }
-		if (printing && frozenSubmission.value?.attempted && receipt.value?.sourceSaved == null) printing.arm(frozenSubmission.value.operationId)
+		if (printing && form.value.settlementMode !== 'customer_flow' && frozenSubmission.value?.attempted && receipt.value?.sourceSaved == null) printing.arm(frozenSubmission.value.operationId)
 		if (printing && !frozenSubmission.value && (!form.value.customerId || selectedCustomer.value?._id !== form.value.customerId)) { draftStep.value = 1; pdaStep.value = 1 }
 		availableDraft = null
 		replacingDraft = false
@@ -330,6 +330,10 @@ export function usePdaSaleForm(initialValues = {}, printing = null) {
 		form.value.customerName = customer.name
 		customerKeyword.value = customer.name
 		const pricing = resolvePdaCustomerPricing(customer)
+		form.value.priceUnit = pricing.priceUnit || 'kg'
+		form.value.settlementMode = pricing.settlementMode || 'sale'
+		form.value.mobileBackWeightDeferred = customer?.mobile_back_weight_deferred === true
+		form.value.mobileHidePriceOnReceipt = customer?.mobile_hide_price_on_receipt === true
 		form.value.unitPrice = pricing.ok ? String(pricing.unitPrice) : ''
 	}
 
@@ -362,6 +366,9 @@ export function usePdaSaleForm(initialValues = {}, printing = null) {
 		if (data.customer && data.customerId === form.value.customerId) {
 			const old = selectedCustomer.value
 			if (old?._id === data.customerId && (Number(old.default_unit_price) !== Number(data.customer.default_unit_price)
+				|| old.default_price_unit !== data.customer.default_price_unit
+				|| !!old.mobile_back_weight_deferred !== !!data.customer.mobile_back_weight_deferred
+				|| !!old.mobile_hide_price_on_receipt !== !!data.customer.mobile_hide_price_on_receipt
 				|| (old.effective_settlement_customer_id && old.effective_settlement_customer_id !== data.customer.effective_settlement_customer_id))) {
 				termsNotice.value = '单价和结算资料已更新'
 			}
@@ -453,8 +460,10 @@ export function usePdaSaleForm(initialValues = {}, printing = null) {
 		const customerName = doc.delivery_customer_name || doc.customer_name
 		const source = { id: doc._id, version: doc.append_info.version, revision: doc.pda_append_revision || 0,
 			out: doc.out_items || [], back: doc.back_items || [] }
-		Object.assign(form.value, { appendSource: source, date: doc.date, customerName, unitPrice: String(doc.unit_price), vehicleNo: doc.car_no, vehicleId: doc.vehicle_id, delivery1: doc.delivery_man, delivery2: '' })
-		selectedCustomer.value = { _id: customerId, name: customerName, default_price_unit: 'kg', default_unit_price: doc.unit_price, effective_settlement_customer_id: doc.customer_id }
+		Object.assign(form.value, { appendSource: source, priceUnit: 'kg', settlementMode: 'sale',
+			mobileBackWeightDeferred: !!doc.mobile_back_weight_deferred, mobileHidePriceOnReceipt: !!doc.mobile_hide_price_on_receipt, date: doc.date, customerName, unitPrice: String(doc.unit_price), vehicleNo: doc.car_no, vehicleId: doc.vehicle_id, delivery1: doc.delivery_man, delivery2: '' })
+		selectedCustomer.value = { _id: customerId, name: customerName, mobile_back_weight_deferred: !!doc.mobile_back_weight_deferred,
+			mobile_hide_price_on_receipt: !!doc.mobile_hide_price_on_receipt, default_price_unit: 'kg', default_unit_price: doc.unit_price, effective_settlement_customer_id: doc.customer_id }
 		form.value.customerId = customerId
 		customerKeyword.value = customerName
 		receipt.value = null
@@ -477,6 +486,10 @@ export function usePdaSaleForm(initialValues = {}, printing = null) {
 		form.value.customerName = normalizeText(customer?.name)
 		customerKeyword.value = normalizeText(customer?.name)
 		const pricing = resolvePdaCustomerPricing(customer)
+		form.value.priceUnit = pricing.priceUnit || 'kg'
+		form.value.settlementMode = pricing.settlementMode || 'sale'
+		form.value.mobileBackWeightDeferred = customer?.mobile_back_weight_deferred === true
+		form.value.mobileHidePriceOnReceipt = customer?.mobile_hide_price_on_receipt === true
 		form.value.unitPrice = pricing.ok ? String(pricing.unitPrice) : ''
 	}
 
@@ -776,6 +789,11 @@ export function usePdaSaleForm(initialValues = {}, printing = null) {
 		const pricing = resolvePdaCustomerPricing(latestCustomer)
 		if (!pricing.ok) return { code: 400, msg: pricing.msg }
 		const changes = []
+		if (printing && (snapshot.priceUnit !== form.value.priceUnit ||
+			!!snapshot.mobileBackWeightDeferred !== !!form.value.mobileBackWeightDeferred ||
+			!!snapshot.mobileHidePriceOnReceipt !== !!form.value.mobileHidePriceOnReceipt)) {
+			return { code: 409, msg: '客户计价、回瓶或小票设置已变化，请重新核对后保存' }
+		}
 		if (!printing && Number(snapshot.unitPrice) !== pricing.unitPrice) changes.push(`客户单价由 ${snapshot.unitPrice} 变为 ${pricing.unitPrice} 元/kg`)
 		if (!printing && selectedCustomer.value?.effective_settlement_customer_id && selectedCustomer.value.effective_settlement_customer_id !== latestCustomer.effective_settlement_customer_id) changes.push('客户结算归属已变化')
 		const bottles = []
@@ -837,7 +855,7 @@ export function usePdaSaleForm(initialValues = {}, printing = null) {
 		if (printing && receipt.value?.sourceSaved === true && receipt.value.operationId === operationId && printingOperation !== operationId) {
 			printingOperation = operationId
 			const ticket = vehicleTicket, release = claimRequested
-			void Promise.resolve(printing.confirmed(receipt.value)).finally(async () => {
+			void Promise.resolve(form.value.settlementMode === 'customer_flow' ? undefined : printing.confirmed(receipt.value)).finally(async () => {
 				// Let an ordinary rebind proceed as soon as the receipt print attempt ends.
 				if (release && ownerMatches()) {
 					try { await setMobileSaleVehicleTicket('release', ticket) } catch { /* The saved ticket also expires server-side. */ }
@@ -937,7 +955,7 @@ export function usePdaSaleForm(initialValues = {}, printing = null) {
 			}
 			if (!ownerMatches()) return { code: 401, msg: '账号已变化，原提交未发送' }
 			const { operationId, payload } = frozenSubmission.value
-			if (!previouslyAttempted) printing?.arm(operationId)
+			if (!previouslyAttempted && form.value.settlementMode !== 'customer_flow') printing?.arm(operationId)
 			const current = () => !disposed && ownerMatches() && frozenSubmission.value?.operationId === operationId
 			const send = frozenSubmission.value.kind === 'append' ? submitMobileAppend : createMobileSale
 			const result = await send(operationId, cloneMobileSale(payload), current)

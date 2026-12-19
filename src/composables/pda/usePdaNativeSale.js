@@ -153,7 +153,10 @@ export function usePdaNativeSale({ locate, stopLocation }) {
 		if (unfinished) { currentId.value = unfinished.rowId; return fail(`请先称好 ${unfinished.bottleNo} 号瓶；不需要这瓶时可删除`) }
 		let label = null
 		try { label = scanned && direction.value === 'out' ? parseFillingLabel(value) : null } catch (cause) { return fail(cause.message) }
-		if (!label && !snapshot.value.is_connected && !rows.value.some(weighed)) return fail('请先连接吊秤')
+		const deferred = direction.value === 'back' && form.value.mobileBackWeightDeferred
+		if (deferred && !scanned) return fail('回站补称的回瓶请扫码登记')
+		if (direction.value === 'out' && form.value.priceUnit === 'm3' && !label) return fail('流量单请扫描灌装复秤码')
+		if (!deferred && !label && !snapshot.value.is_connected && !rows.value.some(weighed)) return fail('请先连接吊秤')
 		autoWeight.interrupt()
 		const ticket = context()
 		const locationSource = scanned
@@ -214,6 +217,7 @@ export function usePdaNativeSale({ locate, stopLocation }) {
 			const bottle = result.data
 			if (bottle.is_active === false) return fail('这只瓶已停用，请核查瓶号')
 			if (bottle.tare_weight == null || !Number.isFinite(Number(bottle.tare_weight)) || Number(bottle.tare_weight) < 0) return fail('这只瓶没有有效皮重，请先维护钢瓶档案')
+			if (deferred && !(Number(bottle.tare_weight) > 0)) return fail('回站补称需要有效的档案皮重')
 			const original = form.value.appendSource
 			if (original && [...original.out, ...original.back].some(row => normalizeBottleNo(row.bottle_no) === normalizeBottleNo(bottle.bottle_no))) return fail(bottle.bottle_no + ' 号瓶已在原单，不能重复补录')
 			const opposite = direction.value === 'out' ? 'back' : 'out'
@@ -224,10 +228,10 @@ export function usePdaNativeSale({ locate, stopLocation }) {
 			if (existing) {
 				if (existing.rowId !== currentId.value) freeze()
 				currentId.value = existing.rowId
-				message.value = `${existing.bottleNo} 号：这瓶已称过，需要修改请点重新称重`
+				message.value = deferred ? '该瓶已登记' : `${existing.bottleNo} 号：这瓶已称过，需要修改请点重新称重`
 				return true
 			}
-			if (!label && !snapshot.value.is_connected) return fail('请先连接吊秤')
+			if (!deferred && !label && !snapshot.value.is_connected) return fail('请先连接吊秤')
 			const reservation = await sale.claimVehicle()
 			if (!same(ticket) || sale.contextIssue.value) return false
 			if (reservation.code !== 0) return fail(reservation.msg || '本车资料正在同步')
@@ -237,7 +241,10 @@ export function usePdaNativeSale({ locate, stopLocation }) {
 			if (index < 0) { type === 'back' ? sale.addBackItem() : sale.addOutItem(); index = rowsFor(type).length - 1 }
 			const row = sale.applyBottleSelection(type, index, bottle)
 			if (!row) return false
-			if (confirmed) {
+			if (deferred) {
+				const tare = String(bottle.tare_weight)
+				rowsFor(type)[index] = { ...row, tare, gross: tare, net: '0', grossMeasured: '', weightSource: 'deferred_back_scan' }
+			} else if (confirmed) {
 				rowsFor(type)[index] = { ...row, gross:String(confirmed.gross_weight), tare:String(confirmed.tare_weight), net:String(confirmed.net_weight), grossMeasured:String(confirmed.gross_weight), tareSource:'filling_reweigh', weightSource:'filling_reweigh', fillingLabelToken:confirmed.label_token, weightSampledAt:null, scaleSessionId:'', scaleStableSeq:0 }
 			}
 			const locationTicket = {
@@ -259,7 +266,10 @@ export function usePdaNativeSale({ locate, stopLocation }) {
 				capturedAt: locationStartedAt
 			}))
 			void recordLocation(locationTicket, locationPromise)
-			if (confirmed) {
+			if (deferred) {
+				currentId.value = row.rowId
+				message.value = row.bottleNo + ' 号瓶已登记，待回站补称'
+			} else if (confirmed) {
 				currentId.value = row.rowId; message.value = `${row.bottleNo} 号瓶：已用充装复秤重量`
 			} else {
 				if (!snapshot.value.is_connected) { currentId.value = row.rowId; return fail('吊秤已断开，请连接后重新称重') }

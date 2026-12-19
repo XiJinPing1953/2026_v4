@@ -4,7 +4,7 @@
 		<text v-if="sale.contextIssue.value || sale.vehicleNotice.value" class="warning-text">{{ sale.contextIssue.value || sale.vehicleNotice.value }}</text>
 		<AppButton v-if="sale.contextIssue.value && !submissionLocked" kind="outline" :disabled="busy" @click="sale.restartContext()">重新核对销售资料</AppButton>
 		<AppButton v-if="sale.vehicleRevoked.value && !submissionLocked" kind="outline" :disabled="busy" @click="discard">放弃本单草稿</AppButton>
-		<view class="printer-bar">
+		<view v-if="!flow" class="printer-bar">
 			<text class="printer-status">{{ driverSaleFeedback(printer.status.value, '打印机连接异常，请重新连接。') }}</text>
 			<AppButton kind="ghost" :disabled="printer.busy.value || printer.connecting.value" @click="printer.connect">{{ printer.connecting.value ? '连接中…' : printer.connected.value ? '更换打印机' : '连接打印机' }}</AppButton>
 			<AppButton v-if="printer.busy.value" kind="outline" @click="printer.stop">停止打印</AppButton>
@@ -24,9 +24,9 @@
 			<text v-if="receipt.sourceSaved || !submitting">{{ driverReceiptSummary(receipt) }}</text>
 			<text v-for="(warning, index) in driverReceiptWarnings(receipt)" :key="index" class="error">{{ warning }}</text>
 			<view class="receipt-actions">
-				<AppButton v-if="receipt.sourceSaved === true && receipt.sourceExists !== false && receipt.saleId" :disabled="busy || submitting || printer.busy.value" @click="startAppend(receipt.saleId)">补录本单</AppButton>
+				<AppButton v-if="!flow && receipt.sourceSaved === true && receipt.sourceExists !== false && receipt.saleId" :disabled="busy || submitting || printer.busy.value" @click="startAppend(receipt.saleId)">补录本单</AppButton>
 				<AppButton v-if="receipt.sourceSaved === true" :disabled="submitting || printer.busy.value" @click="openNext">开下一单</AppButton>
-				<AppButton v-if="receipt.sourceSaved === true && receipt.sourceExists !== false && receipt.saleId" kind="outline" :disabled="printer.busy.value" @click="printer.print(receipt.saleId)">补打两联</AppButton>
+				<AppButton v-if="!flow && receipt.sourceSaved === true && receipt.sourceExists !== false && receipt.saleId" kind="outline" :disabled="printer.busy.value" @click="printer.print(receipt.saleId)">补打两联</AppButton>
 			</view>
 		</view>
 		<view v-if="changes.length" class="notice">
@@ -44,7 +44,7 @@
 			</view>
 			<view v-if="form.appendSource" class="notice">
 				<text class="strong">补录本单 · {{ form.customerName }}</text>
-				<text>原单 {{ form.appendSource.id }}　单价 {{ form.unitPrice }} 元/kg</text>
+				<text>原单 {{ form.appendSource.id }}<text v-if="!form.mobileHidePriceOnReceipt">　单价 {{ form.unitPrice }} 元/kg</text></text>
 				<view v-if="step === 2 || step === 3" class="buttons">
 					<AppButton :kind="step === 2 ? 'primary' : 'outline'" :disabled="busy || locked" @click="changeStep(2)">补出瓶</AppButton>
 					<AppButton :kind="step === 3 ? 'primary' : 'outline'" :disabled="busy || locked" @click="changeStep(3)">补回瓶</AppButton>
@@ -57,7 +57,7 @@
 					<view v-if="selectedCustomer" class="customer">
 						<text class="strong">{{ selectedCustomer.name }}</text>
 						<text v-if="selectedCustomer.contact || selectedCustomer.phone">{{ selectedCustomer.contact }} {{ selectedCustomer.phone }}</text>
-						<text>单价 {{ form.unitPrice || '未设置' }} 元/kg</text>
+						<text v-if="flow">按 m³ 流量结算，出瓶扫灌装复秤码，不打印小票</text><text v-else>单价 {{ form.unitPrice || '未设置' }} 元/kg</text>
 					</view>
 					<text v-if="!selectedCustomer" class="customer-line">请先选择档案客户</text>
 					<text v-if="sale.termsNotice.value" class="customer-line">{{ sale.termsNotice.value }}</text>
@@ -78,33 +78,35 @@
 			<template v-else-if="step === 2 || step === 3">
 				<view class="direction-heading"><text class="strong">{{ directionLabel }}</text><text>已称 {{ completeCount }} 瓶</text></view>
 				<text class="customer-line">客户：{{ form.customerName }}</text>
-				<PdaWeighScale :minimum-weight="captureMinimum" :snapshot="snapshot" :selected="Boolean(current)" :captured="Boolean(current && weighed(current))" :locked-sample="Boolean(current && weighed(current))" :gross="current?.gross" :tare="current?.tare" :positive-net="direction === 'out'" :busy="busy" :disabled="locked" @connect="connect" @disconnect="disconnect" />
+				<text v-if="deferred" class="notice">扫码登记回瓶，结算净重为 0 kg。回站后补称。</text>
+				<text v-else-if="flow && direction === 'out'" class="notice">请扫描灌装复秤码，核对出瓶重量。</text>
+				<PdaWeighScale v-else :minimum-weight="captureMinimum" :snapshot="snapshot" :selected="Boolean(current)" :captured="Boolean(current && weighed(current))" :locked-sample="Boolean(current && weighed(current))" :gross="current?.gross" :tare="current?.tare" :positive-net="direction === 'out'" :busy="busy" :disabled="locked" @connect="connect" @disconnect="disconnect" />
 				<view class="current-bottle" aria-live="polite">
 					<text class="strong">{{ current ? `${current.bottleNo} 号瓶` : `请扫描${directionLabel}` }}</text>
-					<text v-if="current" :class="['weigh-label', weighed(current) ? 'weigh-label--ready' : 'weigh-label--pending']">{{ weighed(current) ? '已称好' : '还没称好' }}</text>
+					<text v-if="current" :class="['weigh-label', weighed(current) ? 'weigh-label--ready' : 'weigh-label--pending']">{{ weighed(current) ? (deferred ? '待回站补称' : '已称好') : '还没称好' }}</text>
 					<text v-if="error" class="error" role="alert">{{ driverSaleFeedback(error) }}</text>
 					<text v-else-if="message">{{ driverSaleFeedback(message) }}</text>
 					<view v-if="current && weighed(current)" class="weights"><text>毛重 {{ current.gross }}</text><text>皮重 {{ current.tare }}</text><text>净重 {{ current.net }} kg</text></view>
-					<view v-if="current" class="buttons"><AppButton kind="outline" :disabled="busy || locked" @click="reweigh(current)">重新称重</AppButton><AppButton kind="ghost" :disabled="busy || locked" @click="remove(current)">删除</AppButton></view>
+					<view v-if="current" class="buttons"><AppButton v-if="!deferred && !flow" kind="outline" :disabled="busy || locked" @click="reweigh(current)">重新称重</AppButton><AppButton kind="ghost" :disabled="busy || locked" @click="remove(current)">删除</AppButton></view>
 				</view>
-				<view class="buttons"><AppButton kind="ghost" :disabled="busy || locked" @click="toggleManual">{{ manualOpen ? '取消手输' : '手输瓶号' }}</AppButton><AppButton v-if="rows.length" kind="outline" @click="recordsOpen = !recordsOpen">本单 {{ rows.length }} 瓶 {{ recordsOpen ? '收起' : '查看' }}</AppButton></view>
-				<view v-if="manualOpen" class="manual-bottle">
+				<view class="buttons"><AppButton v-if="!deferred && !flow" kind="ghost" :disabled="busy || locked" @click="toggleManual">{{ manualOpen ? '取消手输' : '手输瓶号' }}</AppButton><AppButton v-if="rows.length" kind="outline" @click="recordsOpen = !recordsOpen">本单 {{ rows.length }} 瓶 {{ recordsOpen ? '收起' : '查看' }}</AppButton></view>
+				<view v-if="manualOpen && !deferred && !flow" class="manual-bottle">
 					<PdaBottleSuggestField v-model="bottleInput" focus label="瓶号" placeholder="输入钢瓶编号" :disabled="busy || locked" @select="selectManualBottle" @confirm="addManualBottle">
 						<template #action><AppButton :disabled="busy || locked || !bottleInput.trim()" @click="addManualBottle">确认瓶号</AppButton></template>
 					</PdaBottleSuggestField>
 				</view>
 				<view v-if="recordsOpen && rows.length" class="bottle-list">
 					<view v-for="row in rows" :key="row.rowId" :class="['bottle-row', row.rowId === currentId && 'bottle-row--current']">
-						<view class="row-heading"><text class="strong">{{ row.bottleNo }} 号</text><text :class="['weigh-label', weighed(row) ? 'weigh-label--ready' : 'weigh-label--pending']">{{ weighed(row) ? '已称好' : '还没称好' }}</text></view>
+						<view class="row-heading"><text class="strong">{{ row.bottleNo }} 号</text><text :class="['weigh-label', weighed(row) ? 'weigh-label--ready' : 'weigh-label--pending']">{{ weighed(row) ? (deferred ? '待回站补称' : '已称好') : '还没称好' }}</text></view>
 						<view class="weights"><text>毛重 {{ row.gross || '—' }}</text><text>皮重 {{ row.tare || '—' }}</text><text>净重 {{ row.net || '—' }} kg</text></view>
-						<view class="buttons"><AppButton kind="outline" :disabled="busy || locked" @click="reweigh(row)">重新称重</AppButton><AppButton kind="ghost" :disabled="busy || locked" @click="remove(row)">删除</AppButton></view>
+						<view class="buttons"><AppButton v-if="!deferred && !flow" kind="outline" :disabled="busy || locked" @click="reweigh(row)">重新称重</AppButton><AppButton kind="ghost" :disabled="busy || locked" @click="remove(row)">删除</AppButton></view>
 					</view>
 				</view>
 			</template>
 			<template v-else>
 				<view v-if="form.appendSource" class="details"><text class="strong">原单明细</text><view v-for="group in originalGroups" :key="group.title"><text>{{ group.title }} {{ group.rows.length }} 瓶</text><view v-for="row in group.rows" :key="row.bottle_no"><text>{{ row.bottle_no }} 号　毛 {{ row.gross }}　皮 {{ row.tare }}　净 {{ row.net }} kg</text></view></view><text class="strong">本次新增</text></view>
-				<view class="customer"><text class="strong">{{ form.customerName }}</text><text>出瓶 {{ originalGroups[0].rows.length + outRows.length }} 瓶 · 回瓶 {{ originalGroups[1].rows.length + backRows.length }} 瓶</text><text v-if="form.appendSource">补录后净售 {{ combinedNet.toFixed(1) }} kg</text><text v-if="sale.termsNotice.value">{{ sale.termsNotice.value }}</text><text>结算客户：{{ selectedCustomer?.effective_settlement_customer_name || form.customerName }}</text><text>单价 {{ form.unitPrice }} 元/kg · {{ form.appendSource ? '补录后整单气款' : '预计气款' }} {{ previewAmount }} 元</text></view>
-				<text>保存后直接打印两联：留底联、客户联，底部可签名。</text>
+				<view class="customer"><text class="strong">{{ form.customerName }}</text><text>出瓶 {{ originalGroups[0].rows.length + outRows.length }} 瓶 · 回瓶 {{ originalGroups[1].rows.length + backRows.length }} 瓶</text><text v-if="form.appendSource">补录后净售 {{ combinedNet.toFixed(1) }} kg</text><text v-if="sale.termsNotice.value">{{ sale.termsNotice.value }}</text><text>结算客户：{{ selectedCustomer?.effective_settlement_customer_name || form.customerName }}</text><text v-if="!flow && !form.mobileHidePriceOnReceipt">单价 {{ form.unitPrice }} 元/kg · {{ form.appendSource ? '补录后整单气款' : '预计气款' }} {{ previewAmount }} 元</text></view>
+				<text v-if="flow">本单不收款、不出票，流量在网页端结算。</text><text v-else>保存后直接打印两联：留底联、客户联，底部可签名。</text>
 				<view v-for="group in previewGroups" :key="group.title" class="details">
 					<text class="strong">{{ group.title }} {{ group.rows.length }} 瓶</text>
 					<text v-if="!group.rows.length">本次没有{{ group.title }}</text>
@@ -119,7 +121,7 @@
 			<view :class="['sale-footer', (keyboardOpen || manualOpen) && 'sale-footer--keyboard']">
 				<AppButton v-if="step > (form.appendSource ? 2 : 1)" kind="outline" :disabled="busy || locked" @click="previous">上一步</AppButton>
 				<AppButton v-if="step < 4" :loading="busy" :disabled="locked || !!sale.contextIssue.value || pendingManual || (step === 1 ? !form.customerId || !selectedCustomer || selectedCustomer.is_active === false || !!pricingWarning : rows.some(row => !weighed(row))) || (step === 3 && !rows.length && !outRows.length)" @click="advance">{{ nextLabel }}</AppButton>
-				<AppButton v-else :loading="submitting" :disabled="busy || locked || !!sale.contextIssue.value || printer.busy.value" @click="save(false)">{{ form.appendSource ? '保存补录并打印两联' : '保存并打印两联' }}</AppButton>
+				<AppButton v-else :loading="submitting" :disabled="busy || locked || !!sale.contextIssue.value || printer.busy.value" @click="save(false)">{{ flow ? '保存销售单' : form.appendSource ? '保存补录并打印两联' : '保存并打印两联' }}</AppButton>
 			</view>
 		</view>
 	</AppPage>
@@ -177,6 +179,8 @@ const otherOpen = ref(false)
 const previewDetailsOpen = ref(false)
 const bottleInput = ref('')
 const keyboardOpen = ref(false)
+const flow = computed(() => form.value.settlementMode === 'customer_flow')
+const deferred = computed(() => step.value === 3 && form.value.mobileBackWeightDeferred)
 const pendingManual = computed(() => manualOpen.value && Boolean(bottleInput.value.trim()))
 function toggleManual() {
 	manualOpen.value = !manualOpen.value

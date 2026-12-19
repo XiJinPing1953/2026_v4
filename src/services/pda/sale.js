@@ -59,6 +59,8 @@ export function createPdaBottleSaleForm() {
 		delivery2: '',
 		vehicleNo: '',
 		remark: '',
+		mobileBackWeightDeferred: false,
+		mobileHidePriceOnReceipt: false,
 		priceUnit: 'kg',
 		unitPrice: '',
 		settlementMode: 'sale',
@@ -219,8 +221,8 @@ export function buildPdaSaleDraft(form = {}) {
 			deliveryMan2: normalizeText(form.delivery2),
 			vehicleNo: normalizeText(form.vehicleNo),
 			remark: normalizeText(form.remark),
-			priceUnit: 'kg',
-			settlementMode: 'sale',
+			priceUnit: form.priceUnit || 'kg',
+			settlementMode: form.settlementMode || 'sale',
 			unitPrice: toNumber(form.unitPrice, 0),
 			bizMode: 'bottle',
 			ticketImage: '',
@@ -285,6 +287,10 @@ export function validatePdaBottleSaleForm(form = {}, customer = null) {
 	const outItems = outRows.map(normalizeOutRow).filter(Boolean)
 
 	const backItems = (form.backItems || []).filter((row) => normalizeBottleNo(row?.bottleNo || row?.bottle_no))
+	if (backItems.some(row => (row.weightSource === 'deferred_back_scan') !== !!form.mobileBackWeightDeferred)) {
+		return { ok: false, msg: '回瓶方式已变化，请删除原回瓶后重新扫码' }
+	}
+	if (form.priceUnit === 'm3' && outRows.some(row => row.weightSource !== 'filling_reweigh')) return { ok:false, msg:'流量单出瓶请扫描灌装复秤码' }
 	const invalidBack = backItems.find((row) => !normalizeBackRow(row))
 	if (invalidBack) {
 		return { ok: false, msg: '回瓶行需填写有效瓶号，并完成毛重、皮重、净重称重闭环' }
@@ -322,6 +328,9 @@ export function buildMobileSalePayload(form, options = {}) {
 		outItems: draft.outItems, backItems: draft.backItems, depositRows: draft.depositRows,
 		agentSaleRows: []
 	})
+	Object.assign(payload.base, { priceUnit: draft.form.priceUnit, settlementMode: draft.form.settlementMode, unitPrice: draft.form.unitPrice })
+	if (form.mobileBackWeightDeferred) payload.base.mobileBackWeightDeferred = true
+	if (form.mobileHidePriceOnReceipt) payload.base.mobileHidePriceOnReceipt = true
 	if (form.vehicleId) payload.base.vehicleId = form.vehicleId
 	if (options.vehicleTicket) payload.base.vehicleTicket = options.vehicleTicket
 	if (options.customer) payload.base.settlementCustomerId = normalizeText(options.customer.effective_settlement_customer_id || options.customer.settlement_customer_id || options.customer._id)
@@ -329,6 +338,7 @@ export function buildMobileSalePayload(form, options = {}) {
 		payload[key] = payload[key].map((row) => {
 			const source = rows.find((item) => normalizeBottleNo(item.bottleNo) === row.bottle_no)
 			// Labels use the verified filling proof, not BLE session/sample placeholders.
+			if (source?.weightSource === 'deferred_back_scan') return { ...row, weight_source: 'deferred_back_scan' }
 			if (source?.weightSource === 'filling_reweigh') return {
 				...row, weight_source: 'filling_reweigh', filling_label_token: source.fillingLabelToken || ''
 			}
