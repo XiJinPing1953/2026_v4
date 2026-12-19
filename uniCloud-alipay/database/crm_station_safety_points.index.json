@@ -1,0 +1,40 @@
+[
+  {
+    "IndexName": "uniq_station_item_code",
+    "MgoKeySchema": {
+      "MgoIndexKeys": [
+        {
+          "Name": "station_id",
+          "Direction": "1",
+          "Type": "varchar"
+        },
+        {
+          "Name": "item_code",
+          "Direction": "1",
+          "Type": "varchar"
+        }
+      ],
+      "MgoIsUnique": true,
+      "MgoIsSparse": false
+    }
+  },
+  {
+    "IndexName": "idx_station_sort_order",
+    "MgoKeySchema": {
+      "MgoIndexKeys": [
+        {
+          "Name": "station_id",
+          "Direction": "1",
+          "Type": "varchar"
+        },
+        {
+          "Name": "sort_order",
+          "Direction": "1",
+          "Type": "int"
+        }
+      ],
+      "MgoIsUnique": false,
+      "MgoIsSparse": false
+    }
+  }
+]
