@@ -1,6 +1,17 @@
 'use strict'
 const { digest, expectedAfter } = require('./plan')
+const legacyReceiptAllocation = require('./legacyReceiptAllocation')
 const first = result => Array.isArray(result?.data) ? result.data[0] : result?.data
+
+function transactionSources(before, plan) {
+  if (plan.summary?.type !== legacyReceiptAllocation.TYPE) return Object.entries(before.tables)
+  const linked = legacyReceiptAllocation.linkedRows(before.tables, plan.summary)
+  const receiptIds = new Set(linked.map(row => row.receipt_id))
+  return Object.entries(before.tables).map(([table, rows]) => [table, rows.filter(row =>
+    plan.writes.some(write => write.table === table && write.id === row._id) ||
+    (table === 'crm_customer_allocations' && linked.some(allocation => allocation._id === row._id)) ||
+    (table === 'crm_customer_receipts' && receiptIds.has(row._id)))])
+}
 async function executePrepared({ db, logId, run, rehearse = false, failAfterWrites = 0, readSnapshot, checkMembership }) {
   const plan = run.detail.plan
   if (digest({ ...plan, plan_hash: undefined }) !== plan.plan_hash) throw Error('保存的计划校验值不符')
@@ -11,7 +22,7 @@ async function executePrepared({ db, logId, run, rehearse = false, failAfterWrit
   try {
     const lock = first(await tx.collection('crm_operation_logs').doc(logId).get())
     if (lock?.status !== 'prepared' || lock.detail?.plan?.plan_hash !== plan.plan_hash) throw Error('批次状态或计划版本已变化')
-    for (const [table, rows] of Object.entries(run.detail.before.tables)) for (const before of rows) {
+    for (const [table, rows] of transactionSources(run.detail.before, plan)) for (const before of rows) {
       const current = first(await tx.collection(table).doc(before._id).get())
       if (digest(current) !== digest(before)) throw Error(`源版本冲突：${table}/${before._id}`)
     }

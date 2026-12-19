@@ -1,6 +1,7 @@
 'use strict'
 const { digest } = require('./snapshot')
 const { computeSaleAmountsForDoc } = require('./saleAccountingLocal')
+const legacyReceiptAllocation = require('./legacyReceiptAllocation')
 const VERSION = 'accounting-correction/2026-10-14.1'
 const assert = (ok, message) => { if (!ok) throw Error(message) }
 const active = row => !row.status || row.status === 'posted'
@@ -58,6 +59,15 @@ function buildPlan(before, request, actor, now) {
     return id
   }
   const allocations = t.crm_customer_allocations.filter(active)
+  if (request.corrections.some(change => change.type === legacyReceiptAllocation.TYPE)) {
+    assert(request.corrections.length === 1, '旧收款改配必须单独准备')
+    const summary = legacyReceiptAllocation.compile({ t, change: request.corrections[0], patch, fen, date, assert, computeSaleAmountsForDoc })
+    patch('crm_customers', customer, {})
+    const plan = { run_id: runId, customer_id: customerId, rule_version: VERSION, source_snapshot_hash: before.snapshot_hash,
+      request_hash: digest(request), evidence, summary: { ...summary, writes: writes.length }, writes }
+    plan.plan_hash = digest(plan)
+    return plan
+  }
   if (request.corrections.some(change => change.type === 'reclassify_overpayment_settlement')) {
     const summary = require('./overpaymentSettlementRepair')({ t, request, allocations, patch, add, fen, assert, computeSaleAmountsForDoc, actor, now })
     patch('crm_customers', customer, {})

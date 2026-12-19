@@ -2,6 +2,7 @@
 const {snapshot,digest}=require('./snapshot')
 const {buildPlan,batchId,VERSION}=require('./plan')
 const {executePrepared}=require('./transaction')
+const legacyReceiptAllocation=require('./legacyReceiptAllocation')
 const first=r=>Array.isArray(r?.data)?r.data[0]:r?.data
 exports.main=async(event={})=>{
  try {
@@ -31,8 +32,10 @@ exports.main=async(event={})=>{
   if(event.action==='executeV1'&&!existing.rehearsed_at)throw Error('本批尚未通过完整回滚演练')
   const current=await snapshot(db,id)
   if(current.snapshot_hash!==existing.detail.before.snapshot_hash)throw Error('原值或记录范围发生变化，禁止执行')
+  const summary=existing.detail.plan.summary
   const result=await executePrepared({db,logId,run:existing,rehearse:event.action==='rehearseV1',failAfterWrites:Number(data.fail_after_writes||0),readSnapshot:()=>snapshot(db,id),checkMembership:async()=>{
-   if((await snapshot(db,id)).snapshot_hash!==current.snapshot_hash)throw Error('事务期间原值或范围变化')
+   if(summary?.type===legacyReceiptAllocation.TYPE)await legacyReceiptAllocation.checkLinks(db,current.tables,summary)
+   else if((await snapshot(db,id)).snapshot_hash!==current.snapshot_hash)throw Error('事务期间原值或范围变化')
   }})
   if(event.action==='rehearseV1'){
    if((await snapshot(db,id)).snapshot_hash!==current.snapshot_hash)throw Error('回滚后原值不符')

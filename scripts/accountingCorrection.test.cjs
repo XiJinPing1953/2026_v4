@@ -23,6 +23,77 @@ function fixture() {
   return { before, request }
 }
 const actor = { _id: 'actor', username: 'review' }
+function legacyMoveFixture() {
+  const { before, request } = fixture()
+  const [receipt] = before.tables.crm_customer_receipts
+  const [debt] = before.tables.crm_customer_opening_debts
+  const [oldAllocation] = before.tables.crm_customer_allocations
+  const [sale] = before.tables.crm_sale_records
+  Object.assign(receipt, { amount: 100, allocated_amount: 100 })
+  Object.assign(debt, { amount: 110, outstanding: 30, status: 'posted', source_type: 'customer_opening_debt_manual' })
+  const moved = { ...oldAllocation, _id: 'f'.repeat(24), seq: 2, target_type: 'sale', target_id: sid, sale_id: sid,
+    sale_date: sale.date, allocate_amount: 20 }
+  before.tables.crm_customer_allocations.push(moved)
+  before.snapshot_hash = p.snapshotHash(before.tables)
+  request.expected_snapshot_hash = before.snapshot_hash
+  request.corrections = [{ type: 'move_legacy_receipt_allocation_to_opening_debt', receipt_id: rid,
+    allocation_id: moved._id, opening_allocation_id: oldAllocation._id, sale_id: sid, opening_debt_id: oid,
+    biz_date: receipt.biz_date, receipt_amount: 100, amount: 20 }]
+  return { before, request }
+}
+
+test('旧收款改配保持原到账与分配编号，拒绝超额、既有凭证及原款类型变化', () => {
+  const { before, request } = legacyMoveFixture()
+  const plan = p.buildPlan(before, request, actor, 1000)
+  assert.equal(plan.writes.length, 5)
+  assert.equal(plan.summary.opening_outstanding_after, 10)
+  const receipt = plan.writes.find(write => write.table === 'crm_customer_receipts').after
+  assert.equal(receipt.amount, 100)
+  assert.equal(receipt.biz_date, '2026-01-05')
+  const move = plan.writes.find(write => write.table === 'crm_customer_allocations')
+  assert.equal(move.after._id, move.before._id)
+  assert.equal(move.after.allocate_amount, 20)
+  assert.equal(move.after.target_id, oid)
+  for (const mutate of [
+    (tables, req) => { req.corrections[0].amount = 21 },
+    tables => { tables.crm_customer_opening_debts[0].amount = 90 },
+    tables => { tables.crm_customer_receipts[0].source_type = 'cashier_intake' },
+    tables => { tables.crm_vouchers.push({ _id: 'voucher-1', source: `sale:${sid}`, status: 'draft' }) }
+  ]) {
+    const changed = legacyMoveFixture()
+    mutate(changed.before.tables, changed.request)
+    changed.before.snapshot_hash = p.snapshotHash(changed.before.tables)
+    changed.request.expected_snapshot_hash = changed.before.snapshot_hash
+    assert.throws(() => p.buildPlan(changed.before, changed.request, actor, 1000))
+  }
+})
+
+test('旧收款受保护入口对新增反向关联拒绝提交，完成回滚及同号幂等', async () => {
+  const { before, request } = legacyMoveFixture()
+  const tables = { ...structuredClone(before.tables), crm_users: [{ ...actor, token: 'test', role: 'superadmin' }], crm_operation_logs: [] }
+  let injectLink = false
+  const db = mutableDb(tables, { start(state) {
+    if (injectLink) state.crm_customer_allocations.push({ ...state.crm_customer_allocations[0], _id: 'extra-link' })
+  } })
+  const handler = loadHandler('crm-accounting-correction', db)
+  const prepared = await invoke(handler, 'prepareV1', request)
+  assert.equal(prepared.code, 0, prepared.msg)
+  const data = { customer_id: cid, operation_id: request.operation_id, plan_hash: prepared.data.plan_hash }
+  assert.equal((await invoke(handler, 'executeV1', data)).code, 409)
+  const interrupted = await invoke(handler, 'rehearseV1', { ...data, fail_after_writes: 3 })
+  assert.equal(interrupted.data.status, 'interruption_rolled_back', interrupted.msg)
+  assert.equal((await snapshot(db, cid)).snapshot_hash, before.snapshot_hash)
+  injectLink = true
+  assert.match((await invoke(handler, 'rehearseV1', data)).msg, /关联已变化/)
+  tables.crm_customer_allocations.pop()
+  injectLink = false
+  const rehearsal = await invoke(handler, 'rehearseV1', data)
+  assert.equal(rehearsal.data.status, 'rehearsed_rolled_back', rehearsal.msg)
+  const executed = await invoke(handler, 'executeV1', data)
+  assert.equal(executed.data.status, 'committed', executed.msg)
+  assert.equal((await invoke(handler, 'executeV1', data)).data.idempotent, true)
+  assert.equal((await snapshot(db, cid)).snapshot_hash, executed.data.after_snapshot_hash)
+})
 test('补齐同笔收款、迁移抹零，保留原销售实收及确定编号', () => {
   const { before, request } = fixture(), plan = p.buildPlan(before, request, actor, 1000)
   assert.deepEqual(plan, p.buildPlan(before, request, actor, 1000))
