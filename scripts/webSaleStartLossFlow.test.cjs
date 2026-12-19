@@ -83,7 +83,10 @@ test('并发补算时过期计算不覆盖新结果（stale basis race regressio
 	})
 	const r1 = h.invoke('saveWebV1', input(h, 'op001-valid-012'), 'admin')
 	await new Promise((resolve) => setImmediate(resolve))
-	const r2 = h.invoke('saveWebV1', input(h, 'op002-valid-012'), 'admin')
+	const second = input(h, 'op002-valid-012')
+	// 两次补算覆盖同一回瓶，出瓶日期错开以符合当日防重规则。
+	second.payload.base.date = '2026-10-16'
+	const r2 = h.invoke('saveWebV1', second, 'admin')
 	const [res1, res2] = await Promise.all([r1, r2])
 	assert.equal(res1.code, 0, `op1 should succeed: ${JSON.stringify(res1)}`)
 	assert.equal(res2.code, 0, `op2 should succeed: ${JSON.stringify(res2)}`)
