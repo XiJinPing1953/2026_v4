@@ -29,6 +29,24 @@ test('weighing time uses frozen capture and UTC+8 with real seconds across midni
  assert.equal(reweighHistoryTime({ capture: { sampled_at: 1e30 } }), '—')
 })
 
+test('retention uses the first valid capture, preserving unknown legacy days and unconfirmed rows', () => {
+ const cutoff = Date.parse('2026-10-21T00:00:00+08:00')
+ const finished = (fields) => ({ receipt: { complete: true }, ...fields })
+ const rows = [
+  finished({ frozen: { payload: { capture: { sampled_at: String(cutoff - 1) } } }, capture: { sampled_at: cutoff } }),
+  finished({ frozen: { payload: { capture: { sampled_at: 'invalid' } } }, capture: { sampled_at: String(cutoff) } }),
+  finished({ capture: { sampled_at: 1e30 }, date: '2024-02-29' }),
+  finished({ date: '2025-02-29 10:00:00' }),
+  finished({ date: '2026-10-20 bad time' }),
+  finished({ date: '2026-10-21' }),
+  finished({}),
+  { receipt: { complete: false }, capture: { sampled_at: cutoff - 1 } }
+ ]
+ const retained = pruneReweighHistory(rows)
+ assert.deepEqual(Array.from(retained), [rows[1], rows[3], rows[5], rows[6], rows[7]])
+ assert.equal(pruneReweighHistory(retained), retained)
+})
+
 test('both account stores remove old completed history with backup and preserve draft, round, login and samples', () => {
  for (const mode of ['return', 'filling']) {
   const original = data(), f = fixture(mode, original), untouched = new Map(f.map)

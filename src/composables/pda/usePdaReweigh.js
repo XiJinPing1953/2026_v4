@@ -6,11 +6,12 @@ import { computed, onBeforeUnmount, ref, shallowRef } from 'vue'
 import { getUser } from '@/services/auth'
 import { canPageAction } from '@/services/pageAcl'
 import { previewReweighV1, createReweighV1, correctReweighV1, getReweighOperationV1, retryReweighOperationV1 } from '@/services/api/reweigh'
-import { getReturnReweighRoundV1, startReturnReweighRoundV1, endReturnReweighRoundV1, previewReturnReweighV1, saveReturnReweighV1, getReturnReweighV1, listReturnReweighRoundRecordsV1 } from '@/services/api/reweigh'
+import { getReturnReweighRoundV1, startReturnReweighRoundV1, endReturnReweighRoundV1, previewReturnReweighV1, registerReturnScanV1, saveReturnReweighV1, getReturnReweighV1, listReturnReweighRoundRecordsV1 } from '@/services/api/reweigh'
 import { createPdaBleScaleSession, createEmptyPdaBleScaleSnapshot, ensurePdaBleRuntimePermission, getPdaBleScaleCapabilities } from '@/services/pda/bleScale'
 import { createFloorScaleSession } from '@/services/pda/floorScaleSession'
 import { createFloorScaleNativeRuntime } from '@/services/pda/floorScaleNativeRuntime'
 import { resolvePdaBottleByQrCode } from '@/services/pda/bottle'
+import { lookupHebeiReturnBottle } from '@/services/api/hebeiFilling'
 import { enterBarcodeSession, leaveBarcodeSession } from '@/services/pda/capture'
 import { normalizeBottleNo } from '@/services/pda/shared'
 import { cloneReweigh, createReweighId, reweighReceipt, isSameReturnReweighRound } from '@/services/pda/reweighDraft'
@@ -42,6 +43,15 @@ export function usePdaReweigh({ mode = 'filling', printing = null, scaleMode = '
 	const capabilities = getPdaBleScaleCapabilities()
 	const nativeSupported = capabilities.transport === 'native' && capabilities.supported
 	const current = ref(emptyDraft())
+	const hebeiArchive = shallowRef(null)
+	const currentHebeiArchive = computed(() => hebeiArchive.value?.operationId === current.value.operationId ? hebeiArchive.value : null)
+	const hebeiArchiveHint = computed(() => {
+		const result = currentHebeiArchive.value
+		const queued = current.value.hebeiDueAt ? '已登记河北上报任务，扫码满15分钟后自动提交。' : ''
+		if (!result) return queued
+		const detail = result.state === 'failed' && !current.value.frozen ? result.message + '。可重扫本瓶重试。' : result.message
+		return queued + detail
+	})
 	const round = ref(null)
 	const pendingRound = ref(null)
 	const pendingEndRound = ref(null), localRoundEnded = ref(false), lastEndedRound = ref(null)
@@ -175,7 +185,7 @@ export function usePdaReweigh({ mode = 'filling', printing = null, scaleMode = '
 		if (isReturn) return { bottle_no: draft.bottleNo, round_id: draft.roundId || round.value?._id, ...(grossWeight != null ? { gross_weight: grossWeight } : {}) }
 		return { bottle_no: draft.bottleNo, ...(draft.date ? { date: draft.date } : {}), ...(draft.preview?.filling?._id ? { filling_id: draft.preview.filling._id } : {}), ...(grossWeight != null ? { gross_weight: grossWeight } : {}) }
 	}
-	async function selectBottle(bottleNo, fillingId = '') {
+	async function selectBottle(bottleNo, fillingId = '', scannedBottleId = '', scannedAt = null) {
 		if (!editable()) return false
 		const normalized = normalizeBottleNo(bottleNo)
 		if (!normalized) return fail('请扫描或输入瓶号')
@@ -184,28 +194,78 @@ export function usePdaReweigh({ mode = 'filling', printing = null, scaleMode = '
 		busy.value = true; error.value = ''
 		const version = ++epoch
 		try {
-			const result = await previewRequest({ bottle_no: normalized, ...(isReturn ? { round_id: round.value._id } : fillingId ? { filling_id: fillingId } : {}) })
+			const result = isReturn && scannedBottleId
+				? await registerReturnScanV1({ bottle_no: normalized, round_id: round.value._id, bottle_id: scannedBottleId, scanned_at: scannedAt })
+				: await previewRequest({ bottle_no: normalized, ...(isReturn ? { round_id: round.value._id } : fillingId ? { filling_id: fillingId } : {}) })
 			if (!sameWork(version)) return false
 			if (result?.code !== 0) return fail(result?.msg || (isReturn ? '无法读取此瓶回瓶复秤信息' : '无法核算此瓶，请核对回瓶记录'))
-			current.value = { ...current.value, bottleNo: result.data.bottle.bottle_no, date: result.data.date, preview: result.data, ...(round.value ? { roundId: round.value._id } : {}) }
+			if (scannedBottleId && result.data.bottle._id !== scannedBottleId) return fail('扫码瓶档已变化，请重新扫码')
+			current.value = { ...current.value, bottleNo: result.data.bottle.bottle_no, date: result.data.date, preview: result.data, hebeiDueAt: result.data.hebei_due_at, ...(round.value ? { roundId: round.value._id } : {}) }
 			if (!persist()) return false
 		} catch (cause) { if (sameWork(version)) fail(cause.message || '瓶档读取失败'); return false }
 		finally { busy.value = false }
 		return startMeasurement()
 	}
+	async function checkHebeiArchive(bottle) {
+		const operationId = current.value.operationId, lifecycle = lifecycleVersion
+		const isResponseCurrent = () => active.value && ownerMatches() && lifecycleVersion === lifecycle &&
+			current.value.operationId === operationId && current.value.bottleNo === bottle.bottle_no
+		hebeiArchive.value = { operationId, state: 'loading', message: '正在核对河北瓶档' }
+		try {
+			const result = await lookupHebeiReturnBottle(bottle, { isResponseCurrent })
+			if (!isResponseCurrent()) return
+			if (result?.code !== 0) throw new Error(result?.msg || '查询失败')
+			const record = result.data
+			if (record?.bottle_id !== bottle._id || record.bottle_no !== bottle.bottle_no) throw new Error('查询结果与本瓶不符')
+			const limit = bottle.max_fill_weight_kg
+			const capacity = limit == null ? '限值表无此瓶号' : `表中最大充装量 ${limit} kg`
+			const status = record.status ? `（${record.status}）` : ''
+			const message = `河北瓶档已匹配${status}，内部编号 ${record.inner_no}，产品编号 ${record.product_no}。 ${capacity}`
+			hebeiArchive.value = { operationId, state: 'matched', message }
+		} catch (cause) {
+			if (isResponseCurrent()) hebeiArchive.value = { operationId, state: 'failed',
+				message: `河北瓶档待核：${cause.message || '查询失败'}` }
+		}
+	}
 	async function scan(payload = {}) {
 		if (!editable()) return
-		if (current.value.bottleNo) return fail('请先完成这瓶，或点放弃这瓶')
+		const scannedAt = Date.now()
+		const operationId = current.value.operationId
+		const retryArchive = isReturn && current.value.bottleNo && (!currentHebeiArchive.value || currentHebeiArchive.value.state === 'failed')
+		if (current.value.bottleNo && !retryArchive) return fail('请先完成这瓶，或点放弃这瓶')
 		if (!snapshot.value.is_connected) return fail(`请先连接${scaleLabel}`)
-		busy.value = true
-		const version = ++epoch
+		if (!retryArchive) busy.value = true
+		const version = retryArchive ? epoch : ++epoch
 		let result
-		try { result = await resolvePdaBottleByQrCode(payload.rawText) }
-		catch (cause) { if (sameWork(version)) fail(cause.message || '扫码查瓶失败') }
-		finally { busy.value = false }
+		try { result = await resolvePdaBottleByQrCode(payload.rawText, { fresh: isReturn }) }
+		catch (cause) { if (sameWork(version)) return fail(cause.message || '扫码查瓶失败'); return }
+		finally { if (!retryArchive) busy.value = false }
 		if (!sameWork(version)) return
-		if (result?.code !== 0) return fail(result?.msg || '钢瓶二维码未匹配')
-		return selectBottle(result.data.bottle_no)
+		if (result?.code !== 0 || !result.data?.bottle_no) return fail(result?.msg || '钢瓶二维码未匹配')
+		const scanned = result.data
+		if (!isReturn) return selectBottle(scanned.bottle_no)
+		if (!scanned._id) return fail('扫码未取得瓶档编号，请重新扫码')
+		if (retryArchive) {
+			if (!editable() || (currentHebeiArchive.value && currentHebeiArchive.value.state !== 'failed')) return
+			if (current.value.preview?.bottle?._id !== scanned._id || current.value.bottleNo !== scanned.bottle_no) return fail('请重扫当前回瓶')
+			error.value = ''
+			if (!current.value.hebeiDueAt) {
+				let registered
+				try {
+					registered = await registerReturnScanV1({ bottle_no: scanned.bottle_no, round_id: round.value._id, bottle_id: scanned._id, scanned_at: scannedAt })
+				} catch (cause) {
+					if (sameWork(version)) fail(cause.message || '扫码登记失败，请重扫本瓶')
+					return false
+				}
+				if (!sameWork(version) || current.value.operationId !== operationId) return false
+				if (registered?.code !== 0) return fail(registered?.msg || '河北扫码任务登记失败，请重扫本瓶')
+				current.value.hebeiDueAt = registered.data.hebei_due_at
+				if (!persist()) return false
+			}
+		} else if (!await selectBottle(scanned.bottle_no, '', scanned._id, scannedAt)) return false
+		if (!active.value || !ownerMatches() || current.value.operationId !== operationId || current.value.preview?.bottle?._id !== scanned._id) return false
+		void checkHebeiArchive(current.value.preview.bottle)
+		return true
 	}
 	async function startMeasurement() {
 		if (!editable() || !current.value.bottleNo) return false
@@ -578,6 +638,7 @@ export function usePdaReweigh({ mode = 'filling', printing = null, scaleMode = '
 		} catch (cause) { fail(cause.message || '扫描头初始化失败') }
 	}
 	async function deactivate() {
+		hebeiArchive.value = null
 		if (deactivated) return stopping
 		deactivated = true
 		if (!isReturn) printing?.close()
@@ -592,6 +653,6 @@ export function usePdaReweigh({ mode = 'filling', printing = null, scaleMode = '
 	}
 	onBeforeUnmount(() => { unsubscribe(); void deactivate() })
 	return { draftLoading, captureMinimum, current, history, roundHistory, recoveryHistory, historySyncing, historySyncError, message, error, storageError, busy, submitting, active, scannerReady, pendingSession, snapshot, nativeSupported, locked, canCreate, canNext, round, roundReady, pendingRound, pendingEndRound, lastEndedRound, localRoundEnded, startRound, endRound, refreshRound,
-		selectBottle, startMeasurement, cancelMeasurement, connect, disconnect, submit, query, nextBottle, activate, deactivate, setText,
+		selectBottle, startMeasurement, cancelMeasurement, connect, disconnect, submit, query, nextBottle, activate, deactivate, setText, hebeiArchiveHint,
 		readingReady, weightProblem }
 }

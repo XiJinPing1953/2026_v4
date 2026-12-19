@@ -155,6 +155,42 @@ test('notifications parse split packets and DataView offsets without adjacent bu
 	await f.session.stop()
 })
 
+test('diagnostic kilograms retain the transmitted precision and expire with their frame', async () => {
+	const f = fixture()
+	await f.clickConnect()
+	assert.equal(f.session.getSnapshot().raw_weight_kg, null)
+	f.send('NK-0.')
+	assert.equal(f.session.getSnapshot().raw_weight_kg, null)
+	f.send('125kg\r\n')
+	assert.equal(f.session.getSnapshot().raw_weight_kg, -0.125)
+	assert.equal(Math.abs(f.session.getSnapshot().weight_kg), 0)
+	f.send('NK+0.0kg\r\n')
+	assert.equal(f.session.getSnapshot().raw_weight_kg, 0)
+	f.send('NK+999AD\r\n')
+	await f.time.advance(3500)
+	assert.equal(f.session.getSnapshot().raw_weight_kg, null)
+	f.send('UT,NT,+1234.0g\r\n')
+	assert.equal(f.session.getSnapshot().raw_weight_kg, 1.234)
+	f.send('ST,NT,+123.0AD\r\n')
+	assert.equal(f.session.getSnapshot().raw_weight_kg, null)
+	await f.session.stop()
+	assert.equal(f.session.getSnapshot().raw_weight_kg, null)
+})
+
+test('native diagnostics preserve the vendor 13-byte 3.012 kg example at every split', async () => {
+	const bytes = Buffer.from('2b2020332e303132206b670d0a', 'hex')
+	const f = nativeFixture()
+	await f.session.connect()
+	for (let split = 1; split < bytes.length; split++) {
+		f.session.beginMeasurement()
+		f.send(bytes.subarray(0, split).toString('ascii'))
+		f.send(bytes.subarray(split).toString('ascii'))
+		assert.equal(f.session.getSnapshot().raw_weight_kg, 3.012)
+		assert.equal(f.session.getSnapshot().weight_kg, 3)
+	}
+	await f.session.stop()
+})
+
 test('fragmented weights and separate CR/LF do not flicker after stabilization; a new weight does invalidate', async () => {
 	const f = fixture()
 	await f.clickConnect()

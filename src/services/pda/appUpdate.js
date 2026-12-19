@@ -23,7 +23,8 @@ export function readPdaAppVersion() {
 }
 let updating = false
 const modal = options => new Promise(resolve => uni.showModal({ ...options, success: r => resolve(r.confirm), fail: () => resolve(false) }))
-const onHome = () => { const pages = getCurrentPages(); return pages[pages.length - 1]?.route === 'pages/pda/home' }
+const HOME_ROUTES = new Set(['pages/pda/home', 'pages/station-safety-inspection/home', 'pages/safety-inspection/home'])
+const onHome = () => { const pages = getCurrentPages(); return HOME_ROUTES.has(pages[pages.length - 1]?.route || '') }
 export async function checkPdaAppUpdate() {
  if (updating) return
  updating = true

@@ -12,13 +12,29 @@ const functionScope = process.argv.find((arg) => arg.startsWith('--functions='))
 if (functionScope && functionScope.some((name) => !/^[a-zA-Z0-9_-]+$/.test(name) || name === 'common')) throw new Error('ACL 范围须为有效函数')
 if (functionScope) for (const name of functionScope) if (!fs.existsSync(path.join(cloudFunctionsRoot, name, 'index.js'))) throw new Error(`ACL 函数不存在：${name}`)
 const compatibility = process.argv.includes('--release-compatibility')
+const checkRetained = process.argv.includes('--check-retained')
+if (checkRetained && (writeMode || functionScope || compatibility)) throw new Error('保留副本须在全仓范围只读核对')
+const retained = new Map()
+if (checkRetained) {
+	const groups = JSON.parse(fs.readFileSync(path.join(repoRoot, 'config/retained-acl-copies.json'), 'utf8'))
+	for (const revision of groups) {
+		if (!/^[a-f0-9]{40}$/.test(revision.commit) || !/^[a-f0-9]{64}$/.test(revision.sha256)) throw new Error('历史 ACL 来源或哈希无效')
+		for (const copy of revision.copies) {
+			const match = /^(crm-[a-z0-9-]+)\/(pageAclLocal|pageAclRegistryLocal|pageAclRegistry)\.js$/.exec(copy)
+			if (!match || revision.source !== (match[2] === 'pageAclLocal' ? 'pageAcl.js' : 'pageAclRegistry.js') || retained.has(copy)) throw new Error(`无效的历史 ACL 副本：${copy}`)
+			if (!fs.existsSync(path.join(cloudFunctionsRoot, copy))) throw new Error(`缺少历史 ACL 副本：${copy}`)
+			retained.set(copy, revision)
+		}
+	}
+}
 if (compatibility && (!functionScope || writeMode)) throw new Error('历史 ACL 仅允许在显式发布范围内只读核对')
 const compatibilityScope = compatibility ? require('./lib/releaseScope.cjs').resolveReleaseScope(repoRoot, 'cloud', 'deployment') : null
 if (compatibilityScope && JSON.stringify([...functionScope].sort()) !== JSON.stringify([...compatibilityScope.functions].sort())) throw new Error('ACL 兼容检查与发布函数范围不一致')
 const historical = new Map()
 function canonicalContent(directory, canonicalFile) {
 	const kind = canonicalFile.name === 'pageAclLocal.js' ? 'helper' : 'registry'
-	const revision = compatibilityScope?.aclCanonicalRevisions?.[path.basename(directory)]?.[kind]
+	const name = path.basename(directory)
+	const revision = retained.get(`${name}/${canonicalFile.name}`) || compatibilityScope?.aclCanonicalRevisions?.[name]?.[kind]
 	// The production login and user-management services still interpret these legacy
 	// permissions. Keep their deployed registry entries while adding current pages.
 	if (!revision && kind === 'registry' && ['crm-auth', 'crm-user'].includes(path.basename(directory))) {

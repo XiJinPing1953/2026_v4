@@ -15,6 +15,7 @@
     "tare_weight": {"bsonType": "number"},
     "net_weight": {"bsonType": "number", "description": "毛重减档案皮重，保留有符号值，允许零和负数"},
     "created_at": {"bsonType": "number"},
+    "planned_post_fill_check_at": {"bsonType": "number", "description": "预计充后检查时刻，优先取本轮首次回瓶扫码后15分钟，其他记录按稳定采样起算，Unix毫秒"},
     "created_by": {"bsonType": "string"},
     "created_by_name": {"bsonType": "string"},
     "previous_record_id": {"bsonType": "string"},

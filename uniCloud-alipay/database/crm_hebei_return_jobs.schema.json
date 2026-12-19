@@ -1,0 +1,11 @@
+{
+  "bsonType": "object",
+  "description": "河北回瓶扫码上报任务，以轮次和瓶号去重",
+  "permission": {"read":false,"create":false,"update":false,"delete":false},
+  "required": ["round_id","bottle_id","bottle_no","quantity_kg","scanned_at","due_at","state","next_at"],
+  "properties": {
+    "_id":{"bsonType":"string"}, "round_id":{"bsonType":"string"}, "bottle_id":{"bsonType":"string"},
+    "bottle_no":{"bsonType":"string"}, "quantity_kg":{"bsonType":"number"}, "scanned_at":{"bsonType":"number"},
+    "due_at":{"bsonType":"number"}, "state":{"bsonType":"string"}, "next_at":{"bsonType":"number"}
+  }
+}

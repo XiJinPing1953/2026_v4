@@ -5,6 +5,12 @@
   "cloudfunction-config": {
     "memorySize": 512,
     "timeout": 60,
-    "triggers": [{"name":"hebei_filling_resume","type":"timer","config":"37 * * * * * *"}]
+    "triggers": [
+      {
+        "name": "hebei_return_scan_due",
+        "type": "timer",
+        "config": "37 * * * * * *"
+      }
+    ]
   }
 }

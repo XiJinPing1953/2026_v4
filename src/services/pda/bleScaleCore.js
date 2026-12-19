@@ -359,6 +359,7 @@ export function createEmptyPdaBleScaleSnapshot(profile = {}) {
 	const normalizedProfile = normalizeBleScaleProfile(profile)
 	return {
 		weight_kg: null,
+		raw_weight_kg: null,
 		session_id: '',
 		measurement_started_at: null,
 		transport: profile.transport || 'native',
@@ -541,6 +542,7 @@ export function createBleScaleCoreSession(inputProfile = {}, runtime = {}) {
 	let notifyRxBytes = 0
 	let lastNotifyAt = 0
 	let lastFrameRaw = ''
+	let rawWeightKg = null
 	let lastStableWeightKg = null
 	let lastStableAt = null
 	let stableLockedWeightKg = null
@@ -609,6 +611,7 @@ export function createBleScaleCoreSession(inputProfile = {}, runtime = {}) {
 			session_id: sessionId,
 			measurement_started_at: measurementStartedAt,
 			last_frame_raw: lastFrameRaw,
+			raw_weight_kg: rawWeightKg,
 			frame_rx_count: frameRxCount,
 			frame_parse_ok_count: frameParseOkCount,
 			frame_parse_fail_count: frameParseFailCount,
@@ -670,6 +673,7 @@ export function createBleScaleCoreSession(inputProfile = {}, runtime = {}) {
 		notifyRxBytes = 0
 		lastNotifyAt = 0
 		lastFrameRaw = ''
+		rawWeightKg = null
 		lastStableWeightKg = null
 		lastStableAt = null
 		stableLockedWeightKg = null
@@ -744,6 +748,10 @@ export function createBleScaleCoreSession(inputProfile = {}, runtime = {}) {
 		resetReconnectTimer()
 		reconnectAttempt = 0
 		lastFrameRaw = String(rawLine || '')
+		// Legacy business frames allow an implicit unit. The diagnostic only labels
+		// a value as kg when the scale actually reports a recognized mass unit.
+		const reportsMass = parsed.frameMode === 'nk' || /[\d\s](?:kg|g|mg|t|公斤|千克|吨|毫克|克)\s*$/i.test(rawLine)
+		rawWeightKg = reportsMass ? parsed.weightKg : null
 		if (!stable && stableLockedWeightKg !== null && stableLockedWeightKg !== quantized) {
 			stableLockedWeightKg = null
 			stableSeqLastAt = 0

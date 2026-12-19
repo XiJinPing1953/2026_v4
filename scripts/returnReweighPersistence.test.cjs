@@ -43,6 +43,49 @@ async function fill(app, id = 'return_fill_operation_001') {
 	return rows(app, 'crm_fillings').find(row => row.operation_id === id)
 }
 
+test('return scan previews the limit for the identified bottle before weighing', async () => {
+	const app = fixture()
+	await start(app)
+	const bottle = app.db.data('crm_bottles').get('b1')
+	for (const [bottleNo, expected] of [['339', 157], ['340', 56], ['371', 56], ['389', 56],
+		['390', 70], ['448', 66], ['449', null], ['Z371', null], ['037', null]]) {
+		bottle.bottle_no = bottleNo
+		const preview = await app.invoke('previewReturnReweighV1', { round_id: roundId, bottle_no: bottleNo })
+		assert.equal(preview.code, 0, preview.msg)
+		assert.equal(preview.data.bottle.max_fill_weight_kg, expected, bottleNo)
+		assert.equal(preview.data.gross_weight, null)
+		assert.equal(preview.data.net_weight, null)
+	}
+})
+
+test('planned check uses the return sample across midnight and survives save recovery without recording an inspection', async () => {
+	const app = fixture()
+	const sampledAt = Date.parse('2026-11-27T23:55:00+08:00')
+	const plannedAt = Date.parse('2026-11-28T00:10:00+08:00')
+	app.advance(sampledAt - app.now())
+	await start(app)
+	const payload = await request(app, 'return_planned_check_001')
+	app.advance(90_000)
+	for (let i = 0; i < 2; i++) {
+		const saved = await app.invoke('saveReturnReweighV1', payload)
+		assert.equal(saved.code, 0, saved.msg)
+		assert.equal(saved.data.planned_post_fill_check_at, plannedAt)
+		assert.match(saved.msg, /预计充后检查时间 2026-11-28 00:10:00/)
+		app.advance(30_000)
+	}
+	const [record] = rows(app, 'crm_return_reweighs')
+	assert.equal(record.capture.sampled_at, sampledAt)
+	assert.equal(record.planned_post_fill_check_at, plannedAt)
+	assert.equal(record.chtime, undefined)
+	assert.equal(rows(app, 'crm_hebei_fill_jobs').length, 0)
+	const query = { operation_id: payload.operation_id }
+	assert.equal((await app.invoke('getReturnReweighV1', query)).data.planned_post_fill_check_at, plannedAt)
+	const list = await app.invoke('listReturnReweighRoundRecordsV1', { round_id: roundId })
+	assert.equal(list.data.rows[0].planned_post_fill_check_time, '2026-11-28 00:10:00')
+	delete record.planned_post_fill_check_at
+	assert.equal((await app.invoke('getReturnReweighV1', query)).data.planned_post_fill_check_at, null)
+})
+
 test('round creation retries and restores current round while new round resets only its statistics', async () => {
 	const app = fixture()
 	assert.equal((await app.invoke('getReturnReweighRoundV1')).data.round, null)

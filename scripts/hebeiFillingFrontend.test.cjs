@@ -1,4 +1,12 @@
 const test=require('node:test'),assert=require('node:assert/strict'),fs=require('fs'),vm=require('vm')
+test('only the two return weighing modes show daily temperature',()=>{
+ const view=fs.readFileSync('src/components/domain/pda/PdaReweighView.vue','utf8')
+ assert.match(view,/<PdaDailyTemperature v-if="isReturn"/)
+ for(const page of ['return-reweigh','floor-return-reweigh']){
+  const source=fs.readFileSync('src/pages/pda/'+page+'.vue','utf8')
+  assert.match(source,/<PdaReweighView[^>]*mode="return"/)
+ }
+})
 function component(file,api){
  const code=fs.readFileSync('src/components/domain/pda/'+file,'utf8').split('<script setup>')[1].split('</script>')[0].replace(/^import .*\n/gm,'')
  const watches=[],unmount=[],timers=[];let owner='u1'
@@ -11,6 +19,16 @@ function component(file,api){
 test('late daily-temperature response after navigation/account change cannot populate new view',async()=>{
  let resolve;const h=component('PdaDailyTemperature.vue',{getHebeiDailyTemperature:()=>new Promise(r=>resolve=r)})
  const p=h.state.refresh();h.setOwner('u2');resolve({code:0,data:{date:'2026-11-01',temperature:{temperature_c:15}}});await p;assert.equal(h.state.temperature.value,null)
+})
+
+test('retired uploads show the saved task status without polling or asking for temperature', async () => {
+ for(const [state,label,manualRefresh] of [['waiting',/自动上传已停用/,false],['pending',/自动上传已停用/,false],['attempting',/回执待核/,true],['accepted_pending_verify',/回执待核/,true],['confirmed',/已提交并核验/,false],['outside_scope',/不在自动提交范围/,false]]){
+  const h=component('PdaHebeiSubmissionStatus.vue',{getHebeiFillingStatus:async()=>({code:0,data:{state,automatic_submission:false,reason:'等待填写当日温度'}})})
+  await h.state.refresh()
+  assert.match(h.state.message.value,label)
+  assert.equal(h.state.needsReview.value,manualRefresh)
+  assert.equal(h.timers.length,0)
+ }
 })
 test('manual negative and zero temperatures are accepted, blank cannot become zero',async()=>{
  const sent=[];const h=component('PdaDailyTemperature.vue',{setHebeiDailyTemperature:async d=>(sent.push(d),{code:0,data:d})})

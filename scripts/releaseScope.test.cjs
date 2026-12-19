@@ -278,3 +278,34 @@ test('frontend-only H5 scope must declare its exact changed source and excludes 
 	write('uniCloud-alipay/cloudfunctions/crm-other/index.js', 'exports.main = () => 3\n')
 	assert.throws(() => resolveReleaseScope(root, 'web'), /清单外/)
 })
+
+test('retained ACL copies must exist and match the pinned canonical source; unlisted modules still use current rules', t => {
+	const { root, write, git } = fixture(t)
+	const cloud = 'uniCloud-alipay/cloudfunctions/'
+	const source = cloud + 'common/pageAclRegistry.js'
+	const legacy = 'module.exports = { version: 1 }\n'
+	const current = 'module.exports = { version: 2 }\n'
+	write(source, legacy)
+	write(cloud + 'common/pageAcl.js', 'module.exports = {}\n')
+	git('add', '.')
+	git('-c', 'user.name=ACL Test', '-c', 'user.email=acl@example.invalid', 'commit', '-m', 'canonical ACL')
+	const revision = { source: 'pageAclRegistry.js', commit: git('rev-parse', 'HEAD'),
+		sha256: crypto.createHash('sha256').update(legacy).digest('hex'), copies: ['crm-old/pageAclRegistry.js'] }
+	write(source, current)
+	write('config/retained-acl-copies.json', JSON.stringify([revision]))
+	write('scripts/syncPageAclRegistry.cjs', fs.readFileSync(path.join(RELEASE_TREE, 'scripts/syncPageAclRegistry.cjs')))
+	const copy = cloud + revision.copies[0]
+	write(copy, legacy)
+	write(cloud + 'crm-new/pageAclRegistry.js', current)
+	const run = (...args) => execFileSync(process.execPath, ['scripts/syncPageAclRegistry.cjs', '--check-retained', ...args], { cwd: root, stdio: 'pipe' })
+	assert.doesNotThrow(() => run())
+	assert.throws(() => run('--write'), /只读/)
+	write(copy, current)
+	assert.throws(() => run(), /crm-old/)
+	write(copy, legacy)
+	write(cloud + 'crm-new/pageAclRegistry.js', legacy)
+	assert.throws(() => run(), /crm-new/)
+	write(cloud + 'crm-new/pageAclRegistry.js', current)
+	fs.unlinkSync(path.join(root, copy))
+	assert.throws(() => run(), /缺少历史 ACL 副本/)
+})

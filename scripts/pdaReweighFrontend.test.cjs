@@ -38,7 +38,7 @@ function harness(t, options = {}) {
 	}
 	function preview(params) {
 		const gross = params.gross_weight ?? null
-		return { code: 0, data: { mode: options.mode || 'create', date: '2026-10-19-14', bottle: { _id: 'b1', bottle_no: params.bottle_no, tare_weight: 100 },
+		return { code: 0, data: { mode: options.mode || 'create', date: '2026-10-19-14', bottle: { _id: 'b1', bottle_no: params.bottle_no, tare_weight: 100, max_fill_weight_kg: options.maxKg ?? null },
 			basis: { sale_id: 's1', item_index: 0, date: '2026-10-18', gross_weight: 105, source_updated_at: 1 }, context_hash: 'context-1',
 			filling: options.mode === 'correct' ? { _id: 'f1', source_version: 'v2', weight_end: 119, actual_net_weight: 14, fill_weight: 14, reweigh: { gross_weight: 119, net_weight: 19 } } : null,
 			gross_weight: gross, net_weight: gross == null ? null : gross - 100, fill_weight: gross == null ? null : gross - 105,
@@ -67,7 +67,9 @@ function harness(t, options = {}) {
 		ensurePdaBleRuntimePermission: async () => ({ code: 0 }), quantizeBleScaleWeightKg: value => Math.round(value * 2) / 2,
 		normalizeBottleNo: value => String(value || '').trim().toUpperCase(),
 		enterBarcodeSession: async ({ onResult }) => { scanner = onResult; return { code: 0 } }, leaveBarcodeSession: async () => {},
-		resolvePdaBottleByQrCode: options.resolveQr || (async text => ({ code: 0, data: { bottle_no: text } })),
+		resolvePdaBottleByQrCode: options.resolveQr || (async text => ({ code: 0, data: { _id: 'b1', bottle_no: text } })),
+		lookupHebeiReturnBottle: options.hebeiLookup || (async bottle => ({ code: 0, data: {
+			bottle_id: bottle._id, bottle_no: bottle.bottle_no, inner_no: bottle.bottle_no, product_no: 'P' + bottle.bottle_no } })),
 		previewReweighV1: async params => { previews.push(copy(params)); return options.preview ? options.preview(params, previews.length, preview(params)) : preview(params) },
 		createReweighV1: async payload => { requests.push({ mode: 'create', payload: copy(payload) }); return options.send ? options.send(payload, requests.length) : { code: 0, data: { operation_id: payload.operation_id, complete: true, saved_total: 1, _id: 'f1' } } },
 		correctReweighV1: async payload => { requests.push({ mode: 'correct', payload: copy(payload) }); return { code: 0, data: { operation_id: payload.operation_id, complete: true, saved_total: 1, _id: payload.filling_id } } },
@@ -87,6 +89,14 @@ function harness(t, options = {}) {
 			const result = preview(params); delete result.data.basis; delete result.data.label; delete result.data.fill_weight
 			result.data.round = copy(round); result.data.previous = options.previous || null
 			return options.preview ? options.preview(params, previews.length, result) : result
+		},
+		registerReturnScanV1: async params => {
+			previews.push(copy(params))
+			const result = preview(params)
+			if (params.bottle_id !== result.data.bottle._id) return { code:409, msg:'扫码瓶档已变化，请重新扫码' }
+			result.data.round = copy(round)
+			if (result.data.bottle.max_fill_weight_kg != null) result.data.hebei_due_at = params.scanned_at + 900000
+			return result
 		},
 		saveReturnReweighV1: async payload => {
 			requests.push({ mode: 'return', payload: copy(payload) })
@@ -120,6 +130,65 @@ function harness(t, options = {}) {
 	function bytes(value, ms=100, receivedAt) { clock+=ms;bleEvent({deviceId:'floor-1',serviceId:real.FLOOR_SCALE_SERVICE_ID,characteristicId:real.FLOOR_SCALE_NOTIFY_ID,value:Uint8Array.from(value).buffer,receivedAt:receivedAt ?? clock}) }
 	return { packet, bytes, viewTick:()=>displayTick?.(), advance:ms=>{clock+=ms}, now:()=>clock, disconnectNative:()=>connectionEvent({deviceId:'floor-1',connected:false}), pause: ms => { clock += ms; emit({ is_online: false, is_stable: false, weight_kg: null, error_code: 'read_timeout' }) }, frames, form, storage, requests, previews, confirmations, roundRequests, emit, start, measure, module: stateModule, scan: text => scanner({ rawText: text }), setOwner: value => { owner = value }, stopped: () => stopped }
 }
+
+test('return scans look up the current Hebei archive without waiting to weigh; stale replies cannot cross bottles', async t => {
+	for (const floor of [false,true]) {
+		const reads = []
+		const h = harness(t,{returnMode:true,floor,maxKg:56,
+			resolveQr: async (raw,options) => { assert.equal(options.fresh,true); return {code:0,data:{_id:'b1',bottle_no:raw}} },
+			hebeiLookup:(bottle,options)=>new Promise(resolve=>reads.push({bottle,options,resolve}))})
+		await h.start()
+		await h.scan('371')
+		assert.equal(reads.length,1)
+		assert.equal(h.previews[0].bottle_id,'b1')
+		assert.equal(h.form.current.value.hebeiDueAt,h.previews[0].scanned_at+900000)
+		assert.match(h.form.hebeiArchiveHint.value,/正在核对/)
+		h.frames(120,3100)
+		h.frames(120,0)
+		assert.equal(h.form.current.value.grossWeight,120)
+		assert.equal(await h.form.submit(),true)
+		assert.equal(await h.form.nextBottle(),true)
+		await h.scan('372')
+		assert.equal(reads.length,2)
+		assert.equal(reads[0].options.isResponseCurrent(),false)
+		reads[0].resolve({code:409,msg:'old response'})
+		await tick()
+		assert.match(h.form.hebeiArchiveHint.value,/正在核对/)
+		reads[1].resolve({code:0,data:{bottle_id:'b1',bottle_no:'372',inner_no:'H372',product_no:'P372'}})
+		await tick()
+		assert.match(h.form.hebeiArchiveHint.value,/H372.*P372.*56 kg/)
+	}
+})
+
+test('return lookup failure allows a same-bottle retry without altering measurements',async t=>{
+	let calls=0
+	const h=harness(t,{returnMode:true,hebeiLookup:async bottle=>++calls===1?{code:409,msg:'河北查询超时'}:
+		{code:0,data:{bottle_id:bottle._id,bottle_no:bottle.bottle_no,inner_no:'H371',product_no:'P371'}}})
+	await h.start(); await h.scan('371'); await tick()
+	assert.match(h.form.hebeiArchiveHint.value,/待核.*重扫/)
+	h.frames(120,3100);h.frames(120,0)
+	const capture=copy(h.form.current.value.capture)
+	await h.scan('372')
+	assert.equal(calls,1)
+	await h.scan('371'); await tick()
+	assert.equal(calls,2)
+	assert.match(h.form.hebeiArchiveHint.value,/已匹配.*限值表无此瓶号/)
+	assert.deepEqual(copy(h.form.current.value.capture),capture)
+	await h.scan('371')
+	assert.equal(calls,2)
+})
+
+test('reassigned scan, manual selection, and post-fill scans never query a return archive',async t=>{
+	let calls=0
+	const options={hebeiLookup:async()=>{calls++},resolveQr:async()=>({code:0,data:{_id:'different',bottle_no:'371'}})}
+	const r=harness(t,{...options,returnMode:true})
+	await r.start();await r.scan('371')
+	assert.match(r.form.error.value,/瓶档已变化/)
+	assert.equal(r.form.current.value.bottleNo,'')
+	await r.form.selectBottle('371')
+	const f=harness(t,options);await f.start();await f.scan('371')
+	assert.equal(calls,0)
+})
 
 test('回瓶和罐装复秤都在连续3秒同重量后采集', async t => {
 	for (const returnMode of [true, false]) {
