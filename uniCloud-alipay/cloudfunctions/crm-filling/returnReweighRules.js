@@ -9,6 +9,36 @@ const round = value => Math.round((value + Number.EPSILON) * 10) / 10
 const reject = msg => ({ ok: false, code: 409, msg })
 const bottleKey = value => `bottle_${fingerprint(no(value))}`
 
+// Inclusive CRM bottle-number ranges from the site's maximum filling weight table (kg).
+const fillWeightLimits = [
+	[1, 40, 72],
+	[41, 47, 58],
+	[48, 52, 68],
+	[53, 54, 75],
+	[55, 64, 67],
+	[65, 114, 75],
+	[115, 124, 67],
+	[125, 234, 74],
+	[235, 244, 138],
+	[245, 286, 74],
+	[287, 318, 157],
+	[319, 321, 67],
+	[322, 332, 158],
+	[333, 338, 157],
+	[339, 339, 157],
+	[340, 389, 56],
+	[390, 399, 70],
+	[400, 439, 67],
+	[440, 448, 66]
+]
+
+function maxFillWeightKg(bottleNo) {
+	if (!/^[1-9]\d{0,2}$/.test(String(bottleNo))) return null
+	const id = Number(bottleNo)
+	const range = fillWeightLimits.find(([first, last]) => first <= id && id <= last)
+	return range ? range[2] : null
+}
+
 // The physical return observation establishes a new baseline. Snapshot the known
 // outgoing facts, not sales amounts or updated_at (payment edits are irrelevant).
 function outgoingFacts(inputs) {
@@ -135,4 +165,4 @@ function resolveMeasuredReweighContext(inputs) {
 		context_hash: fingerprint({ bottle, basis, filling }) } }
 }
 
-module.exports = { bottleKey, outgoingFacts, manualFacts, validBottle, returnWeights, returnBasis, canRecordReturn, resolveMeasuredReweighContext }
+module.exports = { bottleKey, maxFillWeightKg, outgoingFacts, manualFacts, validBottle, returnWeights, returnBasis, canRecordReturn, resolveMeasuredReweighContext }

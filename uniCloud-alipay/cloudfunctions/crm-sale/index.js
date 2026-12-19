@@ -6,6 +6,8 @@ const { bottleNumbers, indexedSales } = require('./saleBottleIndexLocal')
 const { advanceSaleBottleIndex } = require('./buildSaleBottleIndex')
 const { writeSaleSource } = require('./saleSourceWrite')
 const fleetBackfill = require('./fleetBackfill')
+const deferredBack = require('./deferredBackWeigh')
+const saleAppend = require('./pdaSaleAppend')
 const webSave = require('./webSaleSave')
 const { webStartLossDateFrom, webStartLossJobKey, runStartLossStep } = require('./webStartLossScope')
 const { assertOffsetSourceEditable, financialIdentity } = require('./saleOffsetGuard')
@@ -64,6 +66,10 @@ const PAGE_ACTION_RULES = {
 	getWebSaveResultV1: [{ pagePath: '/pages/sale/edit', action: 'create' }, { pagePath: '/pages/sale/edit', action: 'update' }, { pagePath: '/pages/sale/settlement', action: 'update' }],
 	listPdaV1: [{ pagePath: "/pages/pda/sale-create", action: "view" }],
 	getPdaV1: [{ pagePath: "/pages/pda/sale-create", action: "view" }],
+	recordDeferredBackWeightsV1: [{ pagePath: '/pages/pda/sale-create', action: 'create' }],
+	reconcileDeferredBackWeighV1: [{ pagePath: '/pages/pda/sale-create', action: 'view' }],
+	appendMobileV1: [{ pagePath: '/pages/pda/sale-create', action: 'create' }],
+	getMobileAppendResultV1: [{ pagePath: '/pages/pda/sale-create', action: 'view' }],
 	closeMissingMobileV1: [{ pagePath: '/pages/pda/sale-create', action: 'create' }],
 	watchMobileSaleContextV1: [{ pagePath: '/pages/pda/sale-create', action: 'create' }],
 	setMobileSaleVehicleTicketV1: [{ pagePath: '/pages/pda/sale-create', action: 'create' }],
@@ -211,6 +217,10 @@ async function appendMovementRecords(user, saleDoc, outRows, backRows, sink = mo
 				createdAt: now
 			})
 		)
+		if (row.deferred_back_weigh) Object.assign(inserts[inserts.length - 1], {
+			deferred_back_weigh: true, bottle_added_at: row.added_at,
+			...deferredBack.movementFields(row)
+		})
 	})
 
 	if (!inserts.length) return
@@ -2040,27 +2050,8 @@ function normalizeSalePriceUnit(value) {
 	return ''
 }
 
-function resolveCustomerDefaultPricing(doc = {}) {
-	const priceUnit = normalizeSalePriceUnit(doc.default_price_unit)
-	const unitPrice = toNumber(doc.default_unit_price, null)
-	if (!priceUnit || !(unitPrice > 0)) return null
-	return {
-		priceUnit,
-		unitPrice
-	}
-}
-
-function resolveSaleDefaultPricing({ deliveryCustomer = null, billingCustomer = null } = {}) {
-	return (
-		resolveCustomerDefaultPricing(deliveryCustomer) ||
-		resolveCustomerDefaultPricing(billingCustomer) ||
-		{
-			priceUnit: normalizeSalePriceUnit(billingCustomer && billingCustomer.default_price_unit) ||
-				normalizeSalePriceUnit(deliveryCustomer && deliveryCustomer.default_price_unit) ||
-				'kg',
-			unitPrice: 0
-		}
-	)
+function resolveSaleDefaultPricing(refs) {
+	return require('./mobileSaleTermsLocal').pricing(refs)
 }
 
 function inferBizMode(base, outRows, backRows, agentRows) {
@@ -4499,6 +4490,13 @@ async function getPdaSaleWithStock(user, data) {
   if (!saved) {
     const version = await stock.revision(rawDb)
     const resolved = (await stock.snapshotsFor(rawDb, readComplete, [sale])).get(sale._id)
+    // The stock cut-off predates appended rows. Apply only this ticket's own physical delta.
+    if (sale.pda_append_revision && !resolved.pending?.length) {
+      const bottles = new Set(resolved.bottles)
+      for (const row of sale.out_items || []) bottles.add(stock.noOf(row.bottle_no))
+      for (const row of sale.back_items || []) bottles.delete(stock.noOf(row.bottle_no))
+      resolved.bottles = [...bottles]
+    }
     if (await stock.revision(rawDb) !== version) throw Error('存瓶原单已变动，请重新查询小票')
     const readAt = Date.now()
     const tx = await db.startTransaction()
@@ -4908,6 +4906,19 @@ async function updateV2(user, data, requestId, token) {
 		}
 		outRows = preserveExistingBottleLocationsForUpdate(outRows, existing.out_items, locationContext)
 		backRows = preserveExistingBottleLocationsForUpdate(backRows, existing.back_items, locationContext)
+		const prior = new Map((existing.out_items || []).map(row => [row.bottle_id, row]))
+		for (const row of outRows) {
+			const old = prior.get(row.bottle_id)
+			if (old?.added_at && old.bottle_no === row.bottle_no) row.added_at = old.added_at
+		}
+	}
+	if (existing.mobile_back_weight_deferred) {
+		if (customer._id !== existing.customer_id || deliveryCustomer._id !== (existing.delivery_customer_id || existing.customer_id) ||
+			vehicleId !== existing.vehicle_id || !samePlate || date !== existing.date || base.priceUnit !== existing.price_unit) {
+			return { code: 400, msg: '延期回瓶原单不能变更日期、车辆、客户或计价单位' }
+		}
+		const mismatch = deferredBack.restoreRows(existing, data, backRows, bizMode)
+		if (mismatch) return mismatch
 	}
 	const defaultPricing = resolveSaleDefaultPricing({ deliveryCustomer, billingCustomer: customer })
 	const priceUnit = normalizeSalePriceUnit(base.priceUnit) || defaultPricing.priceUnit || 'kg'
@@ -5737,7 +5748,7 @@ async function cleanupPaymentMethodV1(user, data, requestId) {
 	}
 }
 
-const pdaSaleRecords = require('./pdaSaleRecords').createService({ db, mentionsHidden: saleMentionsHiddenCustomer, project: applyRemarkMetaToDoc, amounts: doc => computeSaleAmountsForDoc(doc, { allowUnresolved: true }), isAdmin: user => isSuperAdmin(user), hiddenIds: () => fetchHiddenCustomerIds(customers) })
+const pdaSaleRecords = require('./pdaSaleRecords').createService({ db, appendInfo: (user, doc) => saleAppend.eligible(user, doc) && hasPagePermission(user, '/pages/pda/sale-create', 'create') ? { version: saleAppend.version(doc) } : null, mentionsHidden: saleMentionsHiddenCustomer, project: applyRemarkMetaToDoc, amounts: doc => computeSaleAmountsForDoc(doc, { allowUnresolved: true }), isAdmin: user => isSuperAdmin(user), hiddenIds: () => fetchHiddenCustomerIds(customers) })
 
 // Each derived replacement is atomic and keeps deterministic IDs on a retry.
 // Only operations committed by saveWebV1 enter this queue; no historical sweep.
@@ -5755,6 +5766,8 @@ async function webDerivedTransaction(op, task) {
 function webFollowupSteps(op) {
 	const before = op.before || {}, after = op.after
 	const business = op.save_action !== 'updateSettlementV1'
+	const append = op.save_action === 'appendMobileV1'
+	const capability = append ? { append_key: op._id, lease: op.lease_id } : null
 	const touched = [...new Set([...collectSaleBottleNosFromDoc(before), ...collectSaleBottleNosFromDoc(after)])]
 	const backs = [...new Set([...collectSaleBackBottleNosFromDoc(before), ...collectSaleBackBottleNosFromDoc(after)])]
 	const trucks = [...new Set([...collectSaleTruckNosFromDoc(before), ...collectSaleTruckNosFromDoc(after)])]
@@ -5773,10 +5786,20 @@ function webFollowupSteps(op) {
 	if (business) {
 		add('movements', '钢瓶流转同步', async ({ source, user }) => {
 			let rows = []
-			if (source.biz_mode === 'bottle') await appendMovementRecords(user, source, source.out_items || [], source.back_items || [], { add: async docs => { rows = docs } }, op.created_at)
+			const outs = (source.out_items || []).slice(append ? (before.out_items || []).length : 0)
+			const returns = (source.back_items || []).slice(append ? (before.back_items || []).length : 0)
+			if (source.biz_mode === 'bottle') await appendMovementRecords(user, source, outs, returns, { add: async docs => { rows = docs } }, op.created_at)
 			if (source.biz_mode === 'agent_sale') rows = await buildAgentSaleMovementDocs(user, source, source.agent_sale_items || [], null, op.created_at)
 			await webDerivedTransaction(op, async tx => {
 				const collection = tx.collection('crm_bottle_movements')
+				if (append) {
+					for (const row of rows) {
+						const id = webSave.hash(['sale-append-movement', op._id, row.type, row.bottle_no]).slice(0, 24)
+						const found = await collection.doc(id).get()
+						if (!(Array.isArray(found.data) ? found.data[0] : found.data)) await collection.add({ ...row, _id: id })
+					}
+					return
+				}
 				await collection.where({ source_type: 'sale', source_id: source._id }).remove()
 				if (rows.length) await collection.add(rows.map((row, index) => ({ ...row, _id: webSave.hash(['sale-movement', source._id, index]).slice(0, 24) })))
 			})
@@ -5805,7 +5828,7 @@ function webFollowupSteps(op) {
 	if (financialChanged && after.settlement_mode !== 'customer_flow') {
 		add('balance', '客户汇总刷新', async ({ source, token }) => {
 			// This mode never allocates new money; explicit offset use has its own original operation above.
-			const result = await callCustomerSettlement('autoApplyPrepayToSaleV1', { sale_id: source._id, exclude_offset_credit: true }, token, op.request_id)
+			const result = await callCustomerSettlement('autoApplyPrepayToSaleV1', { sale_id: source._id, exclude_offset_credit: true }, token, op.request_id, capability)
 			if (result.code !== 0) throw new Error(result.msg)
 		})
 	}
@@ -5821,7 +5844,7 @@ function webFollowupSteps(op) {
 					operation_id: op.operation_id, sale_id: op.sale_id, ...timing
 				}, op.request_id),
 				call: async payload => (await uniCloud.callFunction({ name: 'crm-filling',
-					data: { action: 'syncStartLossJobV1', token, request_id: op.request_id, data: payload } }))?.result
+					data: { action: 'syncStartLossJobV1', token, ...(append ? { mobile_sale_capability: capability } : {}), request_id: op.request_id, data: payload } }))?.result
 			})
 			if (data.review_total) {
 				await recordLog(user, 'sale_web_start_loss_review', { operation_id: op.operation_id, sale_id: op.sale_id,
@@ -5829,7 +5852,7 @@ function webFollowupSteps(op) {
 			}
 		})
 		if (touched.length || trucks.length) add('anomaly', '异常刷新排队', async ({ user, token }) => {
-			const result = await triggerAnomalyTouchV2(user, token, { bottleNos: touched, truckNos: trucks }, `web-sale-${op._id}`)
+			const result = await triggerAnomalyTouchV2(user, token, { bottleNos: touched, truckNos: trucks }, `web-sale-${op._id}`, capability)
 			// Accepted queued scans are not save failures; the anomaly worker owns completion.
 			if (!result.ok) throw new Error(result.warning)
 		})
@@ -5842,7 +5865,9 @@ function webFollowupSteps(op) {
 	return list
 }
 
-const webSaleService = webSave.createService({ db, handlers: { createV2, updateV2, updateSettlementV1 }, steps: webFollowupSteps,
+const appendMobileV1 = saleAppend.createHandler({ db, mobile: mobileSaleService, resolveCustomerRefs: resolveSaleCustomerRefs,
+	flowWarnings: collectSaleBottleFlowWarnings, canCreate: user => hasPagePermission(user, '/pages/pda/sale-create', 'create') })
+const webSaleService = webSave.createService({ db, handlers: { createV2, updateV2, updateSettlementV1, appendMobileV1 }, steps: webFollowupSteps,
 	authorize: (user, action, requestId) => ensureActionAcl(user, action, PAGE_ACTION_RULES, SUPERADMIN_ONLY_ACTIONS, { recordLog, requestId, cloudFunction: 'crm-sale' }),
 	actor: async id => { const result = await users.where({ _id: id }).limit(1).get(); return result.data?.[0] }
 })
@@ -5875,6 +5900,20 @@ const main = async (event, context) => {
 
 	if (action === 'advanceSaleBottleIndexV1') return { code: 0, data: await advanceSaleBottleIndex(db, data.batchSize, data.reverify === true) }
 	if (action === 'previewFleetBackfillV1') return previewFleetBackfillV1(user, data)
+	if (action === 'recordDeferredBackWeightsV1' || action === 'reconcileDeferredBackWeighV1') {
+		return deferredBack.run({ db, user, token, requestId, data, isAdmin: isSuperAdmin, hasPagePermission,
+			hidden: async doc => saleMentionsHiddenCustomer(doc, await fetchHiddenCustomerIds(customers)),
+			call: args => uniCloud.callFunction(args), recover: action === 'reconcileDeferredBackWeighV1' })
+	}
+	if (action === 'appendMobileV1') {
+		const { operation_id, sale_id, base_version, outRows, backRows } = data
+		if (!/^append-[a-zA-Z0-9_-]{8,90}$/.test(operation_id || '') || typeof sale_id !== 'string' || !sale_id || sale_id.length > 160 || !/^[a-f0-9]{64}$/.test(base_version || '')) {
+			return { code: 400, msg: '补录凭据无效，请重新核对原单', data: { source_saved: false } }
+		}
+		return webSaleService.submit(user, { operation_id, save_action: action, payload: { operation_id, sale_id, base_version, outRows, backRows } }, requestId, token)
+	}
+	if (action === 'getMobileAppendResultV1') return webSaleService.getResult(user, data, 'appendMobileV1')
+	if (action === 'saveWebV1' && data.save_action === 'appendMobileV1') return { code: 400, msg: '请从 PDA 补录入口提交' }
 	if (action === 'saveWebV1') return webSaleService.submit(user, data, requestId, token)
 	if (action === 'getWebSaveResultV1') return webSaleService.getResult(user, data)
 	if (action === 'resumeWebSaleOperationV1') {

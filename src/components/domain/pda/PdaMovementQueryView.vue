@@ -47,7 +47,8 @@
 						<view class="meta-row">
 							<AppTag kind="soft">{{ sourceText(item.source_type) }}</AppTag>
 							<text class="meta-text">客户 {{ item.customer_name || '-' }}</text>
-							<text v-if="item.net_weight != null" class="meta-text">净重 {{ item.net_weight }} kg</text>
+							<text v-if="item.station_back_gross != null" class="meta-text">回站实测毛重 {{ item.station_back_gross }} kg · 净重 {{ item.station_back_net }} kg</text>
+									<text v-if="item.net_weight != null" class="meta-text">净重 {{ item.net_weight }} kg</text>
 						</view>
 						<text v-if="item.note" class="note-text">{{ item.note }}</text>
 					</template>

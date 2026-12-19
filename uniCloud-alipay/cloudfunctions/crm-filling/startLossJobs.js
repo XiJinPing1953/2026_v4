@@ -128,7 +128,7 @@ function createStartLossJobs({ db, fillings, processRow, isCandidate, normalizeB
 		return doc
 	}
 
-	async function run(user, data = {}, requestId = '') {
+	async function run(user, data = {}, requestId = '', deferred = null) {
 		const scope = normalizeScope(data)
 		if (scope.error) return { code: 400, msg: scope.error }
 		const started = now()
@@ -167,6 +167,7 @@ function createStartLossJobs({ db, fillings, processRow, isCandidate, normalizeB
 		const phases = phasesFor(job)
 		const chunks = chunksFor(job)
 		const ctx = newContext()
+		if (deferred) ctx.deferred = deferred
 		let processed = 0
 		let touched = 0 // rows skipped without processing (still advance the cursor)
 		let sinceCheckpoint = 0

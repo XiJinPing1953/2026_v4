@@ -52,7 +52,11 @@
 					</AppSection>
 
 						<AppSection title="回瓶明细" :class="{ 'section-readonly': !canEditBusinessContent }">
-							<SaleBottleLinesCard
+							<view v-if="deferredVersions">
+								<text>结算回瓶已锁定，回站实测请在手机销售记录中补称。{{ form.priceUnit === 'kg' ? '漏瓶请在手机端补录原单。' : '' }}</text>
+								<view v-for="r in backItems" :key="r.bottle_id">{{ r.bottle_no }} 号 · 皮重 {{ r.tare }} kg · 结算净重 {{ r.net }} kg</view>
+							</view>
+							<SaleBottleLinesCard v-else
 								v-model="backItems"
 								size="sm"
 							type="back"
@@ -379,6 +383,7 @@ const settlement = ref({
 })
 
 const outItems = ref([])
+const deferredVersions = ref(null)
 const backItems = ref([])
 const depositRows = ref([])
 const agentSaleRows = ref([])
@@ -847,6 +852,11 @@ async function loadDetail(id, options = {}) {
 			suggestions: []
 		}))
 		: []
+	deferredVersions.value = doc.mobile_back_weight_deferred ? {
+		expected_pda_append_revision: doc.pda_append_revision || 0,
+		expected_deferred_back_revision: doc.deferred_back_revision || 0,
+		expected_updated_at: doc.updated_at
+	} : null
 	backItems.value = Array.isArray(doc.back_items)
 		? doc.back_items.map((row, index) => ({
 			bottle_no: row.bottle_no || '',
@@ -1362,7 +1372,7 @@ async function submitSale(ignoreBottleFlowWarning = false, fleetBackfill = null)
 	}
 	try {
 		const result = await (recordId.value
-			? updateSaleV2({ _id: recordId.value, draft: payload, ignoreBottleFlowWarning, scanLocationManaged: true, webOperation: true })
+			? updateSaleV2({ _id: recordId.value, draft: payload, ignoreBottleFlowWarning, deferredVersions: deferredVersions.value, scanLocationManaged: true, webOperation: true })
 			: createSaleV2(payload, { ignoreBottleFlowWarning, webOperation: true, fleetBackfill }))
 		return result
 	} catch (err) {

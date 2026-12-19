@@ -304,3 +304,37 @@ test('无回瓶流水时，超过 240 张其他销售单仍可选中最近的旧
 	assert.equal(adjustments(fake)[0].context.basis_ref, 'eligible')
 	assert.equal(adjustments(fake)[0].loss_weight, 10)
 })
+
+test('deferred return blocks older same-day readings, derivation, batch and start loss until station weighing',async()=>{
+ const date='2026-01-01'
+ const {fake,fn}=fresh({to:date})
+ const old=fake.table('crm_sale_records')[0]
+ old.updated_at=99e9
+ addReturn(fake,{id:'today',date,gross:117})
+ const row=fake.table('crm_sale_records')[1].back_items[0]
+ Object.assign(row,{added_at:500,tare:117,net:0,deferred_back_weigh:true,station_back_weigh_status:'pending'})
+ fake.table('crm_bottles').push({_id:'b25',bottle_no:'25',is_active:true})
+ const filling=fake.table('crm_fillings').pop()
+ const args={date,bottle_no:'25',after_fill_total_weight:170}
+ const derived=await call(fn,'resolveFillWeightV1',args)
+ assert.match(derived.msg,/待回站补称/)
+ const batch={date,operation_id:'deferred-batch-test-001',batch_text:'25,122.5,170',input_mode:'after_fill_total',ignore_bottle_flow_warning:true}
+ const preview=await call(fn,'batchCreateV1',{...batch,preview:true})
+ assert.equal(preview.data?.pending_basis_total,1,JSON.stringify(preview))
+ assert.equal(preview.data.create_items[0].loss_match_status,'deferred_back_pending')
+ assert.equal((await call(fn,'batchCreateV1',batch)).code,409)
+ assert.equal(fake.table('crm_fillings').length,0)
+ filling.weight_start=122.5
+ fake.table('crm_fillings').push(filling)
+ const waiting=await fn.replaceFillingStartLossAdjustmentForDoc(filling,user)
+ assert.equal(waiting.status,'pending')
+ const {res}=await runJob(fn,{job_key:'deferred_back_pending_test',bottle_nos:['25'],date_from:date})
+ assert.equal(res.data.completion,'complete_with_review')
+ assert.equal(adjustments(fake).length,0)
+ Object.assign(row,{station_back_weigh_status:'completed',station_back_gross:122.5,station_back_operation_id:'ok',station_back_sampled_at:600})
+ const measured=await fn.replaceFillingStartLossAdjustmentForDoc(filling,user)
+ assert.equal(measured.status,'matched_zero',JSON.stringify(measured))
+ assert.equal(adjustments(fake).length,0)
+ const wrong=await fn.replaceFillingStartLossAdjustmentForDoc(filling,user,{deferred:{sale_id:'today',operation_id:'other'}})
+ assert.equal(wrong.status,'skipped')
+})

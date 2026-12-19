@@ -102,7 +102,7 @@ async function applyPickupSale(tx, command, before, sale, saleId, user, rows, re
   // For a new sale the browser shares this endpoint but supplies web_ble readings.
   const items = [...(sale.out_items || []), ...(sale.back_items || [])]
   const fromPda = Boolean(sale.mobile_create_operation_key && sale.source === 'mobile-sale-v1' &&
-    (before || (items.length && items.every(row => ['ble_scale', 'filling_reweigh'].includes(row.weight_source)))))
+    (before || (items.length && items.every(row => ['ble_scale', 'filling_reweigh', 'deferred_back_scan'].includes(row.weight_source)))))
   const origins = []
   await pilot.applySale(tx, command, before, sale, saleId, resolve && (async (owner, bottle) => {
     const number = String(bottle.bottle_no).trim().toUpperCase().replace(/\s+/g, '')

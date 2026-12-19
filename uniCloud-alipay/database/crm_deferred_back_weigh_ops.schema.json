@@ -1,0 +1,89 @@
+{
+  "bsonType": "object",
+  "additionalProperties": false,
+  "description": "回站补称永久回执和跨销售单唯一采样凭据，共用 _id 唯一约束",
+  "required": [
+    "kind",
+    "created_at"
+  ],
+  "permission": {
+    "read": false,
+    "create": false,
+    "update": false,
+    "delete": false
+  },
+  "properties": {
+    "_id": {
+      "bsonType": "string"
+    },
+    "kind": {
+      "bsonType": "string"
+    },
+    "operation_key": {
+      "bsonType": "string"
+    },
+    "created_by": {
+      "bsonType": "string"
+    },
+    "sale_id": {
+      "bsonType": "string"
+    },
+    "sale_date": {
+      "bsonType": "string"
+    },
+    "vehicle_id": {
+      "bsonType": "string"
+    },
+    "operation_id": {
+      "bsonType": "string"
+    },
+    "payload_digest": {
+      "bsonType": "string"
+    },
+    "status": {
+      "bsonType": "string"
+    },
+    "movement_sync_state": {
+      "bsonType": "string"
+    },
+    "start_loss_sync_state": {
+      "bsonType": "string"
+    },
+    "start_loss_job_id": {
+      "bsonType": "string"
+    },
+    "lease_id": {
+      "bsonType": "string"
+    },
+    "lease_owner": {
+      "bsonType": "string"
+    },
+    "side_effect_token_hash": {
+      "bsonType": "string"
+    },
+    "last_error": {
+      "bsonType": "string"
+    },
+    "created_at": {
+      "bsonType": "number"
+    },
+    "updated_at": {
+      "bsonType": "number"
+    },
+    "lease_expires_at": {
+      "bsonType": "number"
+    },
+    "attempts": {
+      "bsonType": "int"
+    },
+    "unloaded_count": {
+      "bsonType": "int"
+    },
+    "bottle_nos": {
+      "bsonType": "array",
+      "items": {
+        "bsonType": "string"
+      }
+    }
+  }
+}

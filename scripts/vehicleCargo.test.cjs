@@ -415,6 +415,49 @@ test('cargoReceipt automatically excludes empty bottles unloaded immediately aft
   assert.equal(r6.unloadedAfterLoadIds, undefined)
 })
 
+test('station delay after a manual unload and a later unrelated append do not block the next full load',async()=>{
+ const h=fixture(),pilot=require('../uniCloud-alipay/cloudfunctions/crm-vehicle/vehicleCargoPilotLocal')
+ const prefix=require('node:crypto').createHash('sha256').update('10').digest('hex').slice(0,32)
+ h.table('crm_sale_bottle_refs').push({_id:prefix+'a',bottle_no:'10',sale_id:'origin'})
+ h.table('crm_sale_records').push({_id:'origin',created_at:9,updated_at:90,pda_append_revision:1,
+  out_items:[{bottle_no:'12',added_at:70}],back_items:[{bottle_id:'b10',bottle_no:'10',added_at:10,station_back_weighed_at:90}]})
+ h.table('crm_vehicle_cargo_pilot').push({_id:'unload-b10',receivedFrom:'origin',at:20,vehicleId:'A'})
+ h.table('crm_bottle_movements').push({_id:'m',type:'fill',source_type:'filling',source_id:'f',bottle_no:'10',event_at:30,created_at:30})
+ h.table('crm_fillings').push({_id:'f',record_type:'normal_fill',bottle_no:'10',created_at:30,fill_weight:60})
+ const result=await pilot.stationRow(h.db,h.db.command,'load',bottle(10),{_id:'b10'},null,{changedAt:1})
+ assert.equal(result.kind,'full')
+ assert.equal(result.fillingId,'f')
+})
+test('station unload replay recognizes deferred returns and removes only the original empty',async()=>{
+ const h=fixture(),vehicleId='A',base={vehicleId,plate:'车A',actorId:'A'}
+ h.table('crm_vehicle_cargo_pilot').push({_id:'fleet-A',vehicleId,changedAt:1})
+ h.table('crm_sale_records').push({_id:'phone',vehicle_id:vehicleId,source:'mobile-sale-v1',created_by:'A',mobile_create_operation_key:'op',
+  created_at:10,back_items:[{bottle_id:'b3',bottle_no:'3',weight_source:'deferred_back_scan',deferred_back_weigh:true}]})
+ h.table('crm_mobile_sale_operations').push({_id:'op',sale_id:'phone',created_by:'A',created_at:10})
+ const id='3'.repeat(32)
+ h.table(batches).push({...base,_id:'1'.repeat(32),revision:1,at:20,direction:'load',bottles:[bottle(2)]},
+  {...base,_id:'2'.repeat(32),revision:2,at:30,direction:'unload',source:'deferred_back_weigh',phoneStation:true,bottles:[{...bottle(3),kind:'empty',saleId:'phone'}]},
+  {...base,_id:id,revision:3,at:40,direction:'load',bottles:[bottle(4)]})
+ const res=await h.run('A','cargoReceipt',{vehicleId,id,includeInventory:true})
+ assert.equal(res.code,0,res.msg)
+ assert.deepEqual(res.data.onboardBottles.map(b=>b.no),['2','4'])
+})
+
+test('station filling touches the same archive as deferred weighing only when pending deferred back exists or pilot is active',async()=>{
+ const h=fixture(),pilot=require('../uniCloud-alipay/cloudfunctions/crm-filling/vehicleCargoPilotLocal')
+ const bottleDoc=()=>h.table('crm_bottles').find(b=>b._id==='b10')
+ const initial=bottleDoc().updated_at||0
+ await pilot.guardFilling(h.db,h.db.command,{bottle_no:'10'})
+ assert.equal(bottleDoc().updated_at||0,initial)
+ h.table('crm_bottle_movements').push({_id:'m-def-1',bottle_no:'10',type:'back',deferred_back_weigh:true,created_at:10})
+ await pilot.guardFilling(h.db,h.db.command,{bottle_no:'10'})
+ const touched=bottleDoc().updated_at||0
+ assert.ok(touched>initial)
+ h.table('crm_bottle_movements')[0].station_back_weighed_at=20
+ await pilot.guardFilling(h.db,h.db.command,{bottle_no:'10'})
+ assert.equal(bottleDoc().updated_at||0,touched)
+})
+
 test('销售回瓶按业务日识别跨日补录，同日仍拦截重复回瓶', async () => {
   const pilot = require('../uniCloud-alipay/cloudfunctions/crm-sale/vehicleCargoPilotLocal')
   const prefix = require('node:crypto').createHash('sha256').update('12').digest('hex').slice(0, 32)

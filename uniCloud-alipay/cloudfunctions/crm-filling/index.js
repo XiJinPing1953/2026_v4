@@ -77,6 +77,7 @@ const PAGE_ACTION_RULES = {
 	startReturnReweighRoundV1: [{ pagePath: '/pages/pda/return-reweigh', action: 'create' }],
 	endReturnReweighRoundV1: [{ pagePath: '/pages/pda/return-reweigh', action: 'create' }],
 	previewReturnReweighV1: [{ pagePath: '/pages/pda/return-reweigh', action: 'view' }],
+	registerReturnScanV1: [{ pagePath: '/pages/pda/return-reweigh', action: 'create' }],
 	saveReturnReweighV1: [{ pagePath: '/pages/pda/return-reweigh', action: 'create' }],
 	getReturnReweighV1: [{ pagePath: '/pages/pda/return-reweigh', action: 'view' }],
 	createReweighV1: [{ pagePath: '/pages/pda/reweigh', action: 'create' }],
@@ -1947,6 +1948,12 @@ function buildDerivedFillRemark(remark, payload = {}) {
 }
 
 function resolveBackItemBasis(row = {}) {
+	if (row.deferred_back_weigh === true) {
+		const gross = toNumber(row.station_back_gross, null)
+		return row.station_back_weigh_status === 'completed' && gross > 0
+			? { value: roundTo(gross, 3), source: 'station_back_gross', sampledAt: row.station_back_sampled_at, operationId: row.station_back_operation_id }
+			: { pending: true, source: 'deferred_back_pending' }
+	}
 	const gross = toNumber(row && row.gross, null)
 	if (typeof gross === 'number' && Number.isFinite(gross) && gross > 0) {
 		return { value: roundTo(gross, 3), source: 'back_gross' }
@@ -2018,8 +2025,8 @@ function pickBasisFromSaleDocByBottleNo(saleDoc = {}, normalizedBottleNo = '', f
 		const basis = resolveBackItemBasis(item)
 		if (!basis) continue
 		return {
-			value: basis.value,
-			source: basis.source,
+			...basis,
+			returnAt: Number(item.added_at || saleDoc.created_at || 0),
 			ref: normalizeString(saleDoc._id),
 			date: normalizeString(saleDoc.date),
 			generation: Math.max(Number(saleDoc.updated_at || 0), Number(saleDoc.created_at || 0))
@@ -2053,27 +2060,25 @@ async function findLatestBackBasisByBottleNoFromMovements(normalizedBottleNo, no
 	if (!movementBySource.size) return null
 	const sourceIds = [...movementBySource.keys()]
 	const saleMap = await fetchSaleDocsByIds(sourceIds)
-	for (let i = 0; i < sourceIds.length; i += 1) {
-		const saleDoc = saleMap.get(sourceIds[i])
-		if (!saleDoc) continue
-		const basis = pickBasisFromSaleDocByBottleNo(saleDoc, normalizedBottleNo, normalizedDate)
+	if (movementRows.length >= 200 || saleMap.size !== sourceIds.length) return null
+	const candidates = []
+	for (const id of sourceIds) {
+		const basis = pickBasisFromSaleDocByBottleNo(saleMap.get(id), normalizedBottleNo, normalizedDate)
 		if (!basis) continue
-		const mv = movementBySource.get(sourceIds[i])
-		const movGen = mv ? Math.max(Number(mv.updated_at || 0), Number(mv.created_at || 0)) : 0
-		return { ...basis, generation: Math.max(basis.generation || 0, movGen) }
+		const mv = movementBySource.get(id)
+		candidates.push({ ...basis, generation: Math.max(basis.generation, Number(mv.updated_at || 0), Number(mv.created_at || 0)) })
 	}
-	return null
+	return candidates.sort(compareBackBasis)[0] || null
+}
+
+function compareBackBasis(a,b) {
+	return b.date.localeCompare(a.date) || b.returnAt - a.returnAt || Number(!!b.pending) - Number(!!a.pending)
 }
 
 async function findLatestBackBasisInBottleHistory(normalizedBottleNo, normalizedDate) {
 	const rows = await readBottleSales(db, dbCmd, normalizedBottleNo, Date.now() + 45000)
-	rows.sort((a, b) => String(b.date || '').localeCompare(String(a.date || '')) ||
-		Number(b.updated_at || 0) - Number(a.updated_at || 0) || Number(b.created_at || 0) - Number(a.created_at || 0))
-	for (const row of rows) {
-		const basis = pickBasisFromSaleDocByBottleNo(row, normalizedBottleNo, normalizedDate)
-		if (basis) return basis
-	}
-	return null
+	return rows.map(row => pickBasisFromSaleDocByBottleNo(row, normalizedBottleNo, normalizedDate))
+		.filter(Boolean).sort(compareBackBasis)[0] || null
 }
 
 async function findLatestTruckBackBasisByTruckNo(truckNo, date) {
@@ -2128,6 +2133,7 @@ async function resolveDerivedFillWeight(data = {}) {
 	} else {
 		basis = await findLatestBackBasisByBottleNo(identifier, date)
 	}
+	if (basis?.pending) return { ok: false, msg: '本轮延期回瓶待回站补称' }
 	if (!basis) {
 		return { ok: false, msg: buildDerivedBasisMissingMessage(recordType, identifier) }
 	}
@@ -2452,12 +2458,24 @@ async function replaceFillingStartLossAdjustmentForDoc(fillingDoc = {}, user = n
 	const finish = async (result, desired = null, observedBasisGen = 0) => {
 		return { ...result, ...(await writeFillingStartLossAdjustment(fillingId, desired, makeGuard(observedBasisGen))) }
 	}
+	if (ctx?.deferred && (!isInventoryLinkedRecordType(recordType) || !bottleNo || !date || !(weightStart > 0))) {
+		return { status: 'skipped', reason: 'outside_deferred_return' }
+	}
 	if (!isInventoryLinkedRecordType(recordType)) return finish({ status: 'skipped', reason: 'record_type_not_inventory_linked' })
 	if (!bottleNo || !date) return finish({ status: 'skipped', reason: 'missing_bottle_or_date' })
 	if (!(typeof weightStart === 'number' && Number.isFinite(weightStart) && weightStart > 0)) {
 		return finish({ status: 'skipped', reason: 'missing_weight_start' })
 	}
 	const basis = confirmedBasis || await findLatestBackBasisByBottleNo(bottleNo, date)
+	if (ctx?.deferred) {
+		if (confirmedBasis || basis?.ref !== ctx.deferred.sale_id || basis.source !== 'station_back_gross' ||
+			basis.operationId !== ctx.deferred.operation_id) return { status: 'skipped', reason: 'outside_deferred_return' }
+		const time = require('./fillingTimeLocal').businessTime(fillingDoc.filling_time || fillingDoc.date)
+		if (!time || !(time.start > basis.sampledAt && Number(fillingDoc.created_at) > basis.sampledAt)) {
+			return { status: 'pending', reason: 'uncertain_deferred_cycle', bottle_no: bottleNo }
+		}
+	}
+	if (basis?.pending) return { status: 'pending', reason: 'deferred_back_pending', loss_match_status: 'deferred_back_pending', bottle_no: bottleNo }
 	if (!basis) return finish({ status: 'pending', reason: 'missing_back_basis', bottle_no: bottleNo })
 	const lossWeight = resolveStartLossWeightFromFillingDoc(fillingDoc, basis)
 	if (lossWeight == null) return finish({ status: 'skipped', reason: 'invalid_weight' })
@@ -3797,11 +3815,11 @@ async function batchCreateV1(user, data, requestId, token) {
 		}
 		if (payload.input_mode === 'after_fill_total') {
 			const basis = inventoryLinked ? await findLatestBackBasisByBottleNo(row.bottle_no, payload.date) : null
-			if (!basis) {
+			if (!basis || basis.pending) {
 				toCreateRows.push({
 					...row,
 					basis_missing: true,
-					loss_match_status: 'pending'
+					loss_match_status: basis?.pending ? 'deferred_back_pending' : 'pending'
 				})
 				continue
 			}
@@ -3848,11 +3866,11 @@ async function batchCreateV1(user, data, requestId, token) {
 				existing_total: existingItems.length,
 				read_complete: true,
 				warning_total: bottleFlowWarnings.length,
-				pending_basis_total: toCreateRows.filter((row) => row.loss_match_status === 'pending').length,
+				pending_basis_total: toCreateRows.filter((row) => row.basis_missing === true).length,
 				summary_text: buildFillingBottleFlowWarningSummaryText(bottleFlowWarnings),
 				sample_bottle_nos: toSampleBottleNos(toCreateRows),
 				create_items: [...toCreateRows].sort((a, b) => {
-					const priority = (row) => bottleFlowWarningMap.has(row.bottle_no) ? 0 : row.loss_match_status === 'pending' ? 1 : 2
+					const priority = (row) => bottleFlowWarningMap.has(row.bottle_no) ? 0 : row.basis_missing === true ? 1 : 2
 					return priority(a) - priority(b) || a.line_no - b.line_no
 				}).slice(0, BATCH_PREVIEW_DETAIL_LIMIT).map((row) => ({
 					line_no: row.line_no,
@@ -3885,6 +3903,11 @@ async function batchCreateV1(user, data, requestId, token) {
 		return buildFillingBottleFlowWarningResponse(bottleFlowWarnings)
 	}
 
+	const awaitingWeigh = toCreateRows.filter(row => row.loss_match_status === 'deferred_back_pending')
+	if (awaitingWeigh.length) return {
+		code: 409, msg: '请先完成回站补称，再保存灌后总重。本批未写入。',
+		data: { pending_basis_total: awaitingWeigh.length, pending_bottle_nos: awaitingWeigh.map(row => row.bottle_no) }
+	}
 	const docs = toCreateRows.map((row) => {
 		const now = Date.now()
 		const remark = payload.input_mode === 'after_fill_total' ? buildStartScaleFillRemark(payload.remark, row) : payload.remark
@@ -4733,7 +4756,9 @@ async function dispatch(event, context) {
 
 	const user = await getUserByToken(token)
 	if (!user) return { code: 401, msg: '未登录或登录已过期' }
-	const mobileAuthorization = event?.mobile_sale_capability ? await authorizeMobileSaleEffect({
+	const mobileAuthorization = event?.deferred_back_weigh
+		? await require('./deferredBackAuth').authorize(db, user, action, data, event.deferred_back_weigh)
+		: event?.mobile_sale_capability ? await authorizeMobileSaleEffect({
 		db, user, hasPagePermission, cloudFunction: 'crm-filling', action, data, capability: event.mobile_sale_capability
 	}) : null
 	if (mobileAuthorization && !mobileAuthorization.ok) return { code: mobileAuthorization.code, msg: mobileAuthorization.msg }
@@ -4756,6 +4781,7 @@ async function dispatch(event, context) {
 	if (action === 'startReturnReweighRoundV1') return returnReweighService.startRound(user, data)
 	if (action === 'endReturnReweighRoundV1') return returnReweighService.endRound(user, data)
 	if (action === 'previewReturnReweighV1') return returnReweighService.preview(user, data)
+	if (action === 'registerReturnScanV1') return returnReweighService.registerScan(user, data)
 	if (action === 'saveReturnReweighV1') return returnReweighService.save(user, data)
 	if (action === 'getReturnReweighV1') return returnReweighService.status(user, data)
 	if (action === 'createReweighV1') return reweighService.submit(user, data, 'create')
@@ -4790,7 +4816,7 @@ async function dispatch(event, context) {
 	if (action === 'batchUpdateDateV1') return batchUpdateDateV1(user, data, requestId, token)
 	if (action === 'batchUpdateOperatorV1') return batchUpdateOperatorV1(user, data, requestId)
 	if (action === 'syncStartLossAdjustmentsV1') return syncStartLossAdjustmentsV1(user, data, requestId, token)
-	if (action === 'syncStartLossJobV1') return startLossJobs.run(user, data, requestId)
+	if (action === 'syncStartLossJobV1') return startLossJobs.run(user, data, requestId, mobileAuthorization?.deferred)
 	if (action === 'cleanupOrphanFillMovementsV1') return cleanupOrphanFillMovementsV1(user, data, requestId, token)
 	if (action === 'cleanupNoSaleMovementsV1') return cleanupNoSaleMovementsV1(user, data, requestId, token)
 	if (action === 'normalizeDatesV1') return normalizeDatesV1(user, data, requestId, token)

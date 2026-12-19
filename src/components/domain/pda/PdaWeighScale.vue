@@ -17,10 +17,12 @@
 import { computed, ref } from 'vue'
 import AppButton from '@/components/base/AppButton.vue'
 import { pdaWeighStatus } from '@/services/pda/weighStatus'
-const props = defineProps({ snapshot: { type: Object, required: true }, selected: Boolean, captured: Boolean, gross: { default: null }, tare: { default: null }, positiveNet: Boolean, minimumWeight: { type: Number, default: 0 }, busy: Boolean, disabled: Boolean, embedded: Boolean })
+const props = defineProps({ snapshot: { type: Object, required: true }, selected: Boolean, captured: Boolean, lockedSample: Boolean, gross: { default: null }, tare: { default: null }, positiveNet: Boolean, minimumWeight: { type: Number, default: 0 }, busy: Boolean, disabled: Boolean, embedded: Boolean })
 defineEmits(['connect', 'disconnect'])
 const settings = ref(false)
-const status = computed(() => pdaWeighStatus(props.snapshot, props))
+const status = computed(() => props.lockedSample && props.snapshot.is_connected && props.snapshot.is_online && !connectionIssue.value
+ ? { tone: 'ready', text: '已锁重，可扫下一瓶' }
+ : pdaWeighStatus(props.snapshot, props))
 const connectionIssue = computed(() => props.snapshot.is_connected && props.snapshot.error_code && !['waiting_stable'].includes(props.snapshot.error_code))
 const weight = computed(() => props.snapshot.is_connected && props.snapshot.is_online && props.snapshot.weight_kg != null ? Number(props.snapshot.weight_kg).toFixed(1) : '—')
 </script>

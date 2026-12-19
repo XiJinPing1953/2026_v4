@@ -41,6 +41,7 @@ export function salePrintPages(sale) {
   function page(section) {
     current = { section, commands: [], rows: [], id: sale._id }; pages.push(current); y = TOP
     for (const line of customer) { put(LEFT, line); y += LINE }
+    if (sale.pda_append_revision > 0) { put(LEFT, '补录后整单 · 第' + sale.pda_append_revision + '次修订'); y += LINE }
   }
   function lines(value, section = current.section) {
     for (const line of wrap(value)) {
@@ -60,6 +61,7 @@ export function salePrintPages(sale) {
   }
 
   page('销售单')
+  lines('单号: ' + sale._id)
   lines('日期:' + text(sale.date) + '  车:' + (text(sale.car_no) || '未记录'))
   lines('配送员: ' + (text(sale.delivery_man) || '未记录'))
   for (const [direction, items, total] of [['出瓶', outs, outNet], ['回瓶', backs, backNet]]) {
@@ -85,14 +87,18 @@ export function salePrintPages(sale) {
 
   if (y + 16 > LAST_Y) page('结算 kg')
   separator()
-  const amount = Number(sale.should_receive).toFixed(2)
-  lines('计费: ' + net + 'kg  单价: ' + Number(sale.unit_price) + '元/kg', '结算 kg')
-  lines('(' + outNet + '-' + backNet + ')×' + Number(sale.unit_price) + '=' + amount + '元', '结算 kg')
-  if (Number(sale.rounding_amount)) {
-    lines('抹零: ' + Number(sale.rounding_amount).toFixed(2) + ' 元', '结算 kg')
-    lines('实应收: ' + Number(sale.effective_should_receive).toFixed(2) + ' 元', '结算 kg')
+  if (sale.mobile_hide_price_on_receipt === true) {
+    lines('计费重量: ' + net + 'kg', '结算 kg')
   } else {
-    lines('应收: ' + amount + ' 元', '结算 kg')
+    const amount = Number(sale.should_receive).toFixed(2)
+    lines('计费: ' + net + 'kg  单价: ' + Number(sale.unit_price) + '元/kg', '结算 kg')
+    lines('(' + outNet + '-' + backNet + ')×' + Number(sale.unit_price) + '=' + amount + '元', '结算 kg')
+    if (Number(sale.rounding_amount)) {
+      lines('抹零: ' + Number(sale.rounding_amount).toFixed(2) + ' 元', '结算 kg')
+      lines('实应收: ' + Number(sale.effective_should_receive).toFixed(2) + ' 元', '结算 kg')
+    } else {
+      lines('应收: ' + amount + ' 元', '结算 kg')
+    }
   }
 
   // The PDA normally saves the post-sale set. Set union/difference is idempotent,

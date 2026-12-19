@@ -1,6 +1,7 @@
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { getUser, syncCurrentUser } from '@/services/auth'
 import { findPdaBottleByNo } from '@/services/pda/bottle'
+import { getPdaSale } from '@/services/pda/saleRecords'
 import { getPdaCustomerById, listPdaCustomers, resolvePdaCustomerPricing } from '@/services/pda/customer'
 import {
 	applyBottleToSaleRow,
@@ -10,6 +11,8 @@ import {
 	previewPdaDepositRows,
 	buildMobileSalePayload,
 	createMobileSale,
+	submitMobileAppend,
+	getMobileAppendResult,
 	getMobileSaleCreateResult,
 	watchMobileSaleContext,
 	closeMissingMobileSale,
@@ -240,7 +243,7 @@ export function usePdaSaleForm(initialValues = {}, printing = null) {
 			receipt.value = mobileSaleReceipt({ msg: '已恢复原提交操作，请查询结果或重试原内容' }, frozenSubmission.value.operationId)
 		}
 		draftStatus.value = { available: false, restored: true, state: 'saved', message: '已恢复草稿；提交前会重新核对档案' }
-		if (printing && frozenSubmission.value?.attempted && receipt.value?.sourceSaved == null) printing.arm(frozenSubmission.value.operationId)
+		if (printing && form.value.settlementMode !== 'customer_flow' && frozenSubmission.value?.attempted && receipt.value?.sourceSaved == null) printing.arm(frozenSubmission.value.operationId)
 		if (printing && !frozenSubmission.value && (!form.value.customerId || selectedCustomer.value?._id !== form.value.customerId)) { draftStep.value = 1; pdaStep.value = 1 }
 		availableDraft = null
 		replacingDraft = false
@@ -248,10 +251,10 @@ export function usePdaSaleForm(initialValues = {}, printing = null) {
 		return true
 	}
 
-	function resetDraft() {
+	function resetDraft(prefix = 'sale') {
 		invalidateAsyncWork()
 		replacingDraft = true
-		draftId = createMobileSaleId()
+		draftId = createMobileSaleId(prefix)
 		vehicleTicket = draftId
 		claimRequested = claimed = false
 		vehicleRevoked.value = false
@@ -327,6 +330,10 @@ export function usePdaSaleForm(initialValues = {}, printing = null) {
 		form.value.customerName = customer.name
 		customerKeyword.value = customer.name
 		const pricing = resolvePdaCustomerPricing(customer)
+		form.value.priceUnit = pricing.priceUnit || 'kg'
+		form.value.settlementMode = pricing.settlementMode || 'sale'
+		form.value.mobileBackWeightDeferred = customer?.mobile_back_weight_deferred === true
+		form.value.mobileHidePriceOnReceipt = customer?.mobile_hide_price_on_receipt === true
 		form.value.unitPrice = pricing.ok ? String(pricing.unitPrice) : ''
 	}
 
@@ -345,7 +352,7 @@ export function usePdaSaleForm(initialValues = {}, printing = null) {
 			}
 			const hasBottles = [...form.value.outItems, ...form.value.backItems].some(row => row.bottleNo)
 			const changed = form.value.vehicleNo !== data.vehicleNo || (form.value.vehicleId && form.value.vehicleId !== data.vehicleId)
-			if ((hasBottles || claimed) && changed) {
+			if ((form.value.appendSource || hasBottles || claimed) && changed) {
 				vehicleRevoked.value = true
 				contextIssue.value = '车辆授权已变化，本单只读，已称重量已保留。'
 			}
@@ -355,9 +362,13 @@ export function usePdaSaleForm(initialValues = {}, printing = null) {
 			}
 			if (!data.vehicleId) contextIssue.value = '账号尚未绑定车辆，请联系办公室。'
 		}
+		if (form.value.appendSource) return
 		if (data.customer && data.customerId === form.value.customerId) {
 			const old = selectedCustomer.value
 			if (old?._id === data.customerId && (Number(old.default_unit_price) !== Number(data.customer.default_unit_price)
+				|| old.default_price_unit !== data.customer.default_price_unit
+				|| !!old.mobile_back_weight_deferred !== !!data.customer.mobile_back_weight_deferred
+				|| !!old.mobile_hide_price_on_receipt !== !!data.customer.mobile_hide_price_on_receipt
 				|| (old.effective_settlement_customer_id && old.effective_settlement_customer_id !== data.customer.effective_settlement_customer_id))) {
 				termsNotice.value = '单价和结算资料已更新'
 			}
@@ -429,6 +440,38 @@ export function usePdaSaleForm(initialValues = {}, printing = null) {
 		return result
 	}
 
+	async function openAppend(id, current = () => true, refresh = false) {
+		const saleForm = form.value
+		const currentDraft = draftId
+		if (submitting.value || !ownerMatches() || draftStatus.value.available) return { code: 409, msg: '请先处理已有销售草稿，再补录原单' }
+		if (refresh && (!canEdit() || saleForm.appendSource?.id !== id)) return { code: 409, msg: '请先确认原补录操作结果' }
+		if (!refresh && receipt.value?.sourceSaved !== true && (frozenSubmission.value || saleForm.customerId || hasDraftInput({ form: saleForm }, defaultsAtStart))) {
+			return { code: 409, msg: '已有未完成的销售草稿，请先处理这单' }
+		}
+		const valid = () => current() && !disposed && ownerMatches() && draftId === currentDraft && form.value === saleForm
+		const result = await getPdaSale(id, { shouldContinue: valid })
+		if (!valid()) return { code: 499, msg: '已离开本单' }
+		const doc = result.data
+		if (result.code !== 0) return result
+		if (!doc?.append_info?.version) return { code: 409, msg: '只能补录本人当天同车的 PDA 销售单' }
+		const customerId = doc.delivery_customer_id || doc.customer_id
+		if (refresh && (saleForm.customerId !== customerId || saleForm.vehicleId !== doc.vehicle_id)) return { code: 409, msg: '原单客户或车辆已变化，已称明细保留，请核对' }
+		if (!refresh) resetDraft('append')
+		const customerName = doc.delivery_customer_name || doc.customer_name
+		const source = { id: doc._id, version: doc.append_info.version, revision: doc.pda_append_revision || 0,
+			out: doc.out_items || [], back: doc.back_items || [] }
+		Object.assign(form.value, { appendSource: source, priceUnit: 'kg', settlementMode: 'sale',
+			mobileBackWeightDeferred: !!doc.mobile_back_weight_deferred, mobileHidePriceOnReceipt: !!doc.mobile_hide_price_on_receipt, date: doc.date, customerName, unitPrice: String(doc.unit_price), vehicleNo: doc.car_no, vehicleId: doc.vehicle_id, delivery1: doc.delivery_man, delivery2: '' })
+		selectedCustomer.value = { _id: customerId, name: customerName, mobile_back_weight_deferred: !!doc.mobile_back_weight_deferred,
+			mobile_hide_price_on_receipt: !!doc.mobile_hide_price_on_receipt, default_price_unit: 'kg', default_unit_price: doc.unit_price, effective_settlement_customer_id: doc.customer_id }
+		form.value.customerId = customerId
+		customerKeyword.value = customerName
+		receipt.value = null
+		draftStep.value = 2
+		if (!refresh) pdaStep.value = 2
+		if (!persistDraft()) return { code: 507, msg: '补录草稿未能保存，请重试' }
+		return { code: 0 }
+	}
 	function clearDepositPreview() {
 		form.value.depositRows = []
 		form.value.depositRaw = ''
@@ -443,6 +486,10 @@ export function usePdaSaleForm(initialValues = {}, printing = null) {
 		form.value.customerName = normalizeText(customer?.name)
 		customerKeyword.value = normalizeText(customer?.name)
 		const pricing = resolvePdaCustomerPricing(customer)
+		form.value.priceUnit = pricing.priceUnit || 'kg'
+		form.value.settlementMode = pricing.settlementMode || 'sale'
+		form.value.mobileBackWeightDeferred = customer?.mobile_back_weight_deferred === true
+		form.value.mobileHidePriceOnReceipt = customer?.mobile_hide_price_on_receipt === true
 		form.value.unitPrice = pricing.ok ? String(pricing.unitPrice) : ''
 	}
 
@@ -742,6 +789,11 @@ export function usePdaSaleForm(initialValues = {}, printing = null) {
 		const pricing = resolvePdaCustomerPricing(latestCustomer)
 		if (!pricing.ok) return { code: 400, msg: pricing.msg }
 		const changes = []
+		if (printing && (snapshot.priceUnit !== form.value.priceUnit ||
+			!!snapshot.mobileBackWeightDeferred !== !!form.value.mobileBackWeightDeferred ||
+			!!snapshot.mobileHidePriceOnReceipt !== !!form.value.mobileHidePriceOnReceipt)) {
+			return { code: 409, msg: '客户计价、回瓶或小票设置已变化，请重新核对后保存' }
+		}
 		if (!printing && Number(snapshot.unitPrice) !== pricing.unitPrice) changes.push(`客户单价由 ${snapshot.unitPrice} 变为 ${pricing.unitPrice} 元/kg`)
 		if (!printing && selectedCustomer.value?.effective_settlement_customer_id && selectedCustomer.value.effective_settlement_customer_id !== latestCustomer.effective_settlement_customer_id) changes.push('客户结算归属已变化')
 		const bottles = []
@@ -803,7 +855,7 @@ export function usePdaSaleForm(initialValues = {}, printing = null) {
 		if (printing && receipt.value?.sourceSaved === true && receipt.value.operationId === operationId && printingOperation !== operationId) {
 			printingOperation = operationId
 			const ticket = vehicleTicket, release = claimRequested
-			void Promise.resolve(printing.confirmed(receipt.value)).finally(async () => {
+			void Promise.resolve(form.value.settlementMode === 'customer_flow' ? undefined : printing.confirmed(receipt.value)).finally(async () => {
 				// Let an ordinary rebind proceed as soon as the receipt print attempt ends.
 				if (release && ownerMatches()) {
 					try { await setMobileSaleVehicleTicket('release', ticket) } catch { /* The saved ticket also expires server-side. */ }
@@ -822,7 +874,7 @@ export function usePdaSaleForm(initialValues = {}, printing = null) {
 		const current = () => !disposed && ownerMatches() && frozenSubmission.value?.operationId === id
 		submitting.value = true
 		try {
-			const result = await getMobileSaleCreateResult(id, current)
+			const result = frozenSubmission.value.kind === 'append' ? await getMobileAppendResult(id, current) : await getMobileSaleCreateResult(id, current)
 			return current() ? acceptResponse(result, true) : { code: 499 }
 		} catch (error) {
 			if (!current()) return { code: 499 }
@@ -837,6 +889,10 @@ export function usePdaSaleForm(initialValues = {}, printing = null) {
 		const queried = await querySubmission()
 		if (!current() || receipt.value?.sourceSaved === true) return
 		recoveryDelay = Math.min(30000, recoveryDelay * 2)
+		if (frozenSubmission.value?.kind === 'append') {
+			if (queried.error_code === 'SALE_OPERATION_NOT_FOUND') await submit()
+			return
+		}
 		if (queried.error_code !== 'MOBILE_SALE_OPERATION_NOT_FOUND' && queried.error_code !== 'MOBILE_SALE_CLOSED_UNSAVED') return
 		if (!missingSince) missingSince = Date.now()
 		if (queried.error_code !== 'MOBILE_SALE_CLOSED_UNSAVED' && Date.now() - missingSince < 30000) return
@@ -869,9 +925,16 @@ export function usePdaSaleForm(initialValues = {}, printing = null) {
 				if (!validation.ok) return { code: 400, msg: validation.msg }
 				missingSince = 0
 				recoveryDelay = 4500
-				const checked = await revalidateBeforeSubmit()
-				if (checked.code !== 0) return checked
-				frozenSubmission.value = { operationId: draftId, payload: cloneMobileSale(buildMobileSalePayload({ ...form.value, depositRows: checked.depositRows }, { ...options, vehicleTicket: claimed ? vehicleTicket : '', customer: checked.customer })), attempted: false }
+				if (form.value.appendSource) {
+					const source = form.value.appendSource
+					const { outRows, backRows } = buildMobileSalePayload(form.value)
+					frozenSubmission.value = { kind: 'append', operationId: vehicleTicket, attempted: false,
+						payload: { sale_id: source.id, base_version: source.version, outRows, backRows } }
+				} else {
+					const checked = await revalidateBeforeSubmit()
+					if (checked.code !== 0) return checked
+					frozenSubmission.value = { operationId: draftId, payload: cloneMobileSale(buildMobileSalePayload({ ...form.value, depositRows: checked.depositRows }, { ...options, vehicleTicket: claimed ? vehicleTicket : '', customer: checked.customer })), attempted: false }
+				}
 				receipt.value = mobileSaleReceipt({ msg: '正在保存本次提交，请勿另建相同单据' }, frozenSubmission.value.operationId)
 			}
 			const previouslyAttempted = Boolean(frozenSubmission.value.attempted)
@@ -892,9 +955,10 @@ export function usePdaSaleForm(initialValues = {}, printing = null) {
 			}
 			if (!ownerMatches()) return { code: 401, msg: '账号已变化，原提交未发送' }
 			const { operationId, payload } = frozenSubmission.value
-			if (!previouslyAttempted) printing?.arm(operationId)
+			if (!previouslyAttempted && form.value.settlementMode !== 'customer_flow') printing?.arm(operationId)
 			const current = () => !disposed && ownerMatches() && frozenSubmission.value?.operationId === operationId
-			const result = await createMobileSale(operationId, cloneMobileSale(payload), current)
+			const send = frozenSubmission.value.kind === 'append' ? submitMobileAppend : createMobileSale
+			const result = await send(operationId, cloneMobileSale(payload), current)
 			if (!current()) return { code: 499, msg: '已退出本单，原记录保留。' }
 			return acceptResponse(result)
 		} catch (error) {
@@ -907,7 +971,7 @@ export function usePdaSaleForm(initialValues = {}, printing = null) {
 	return {
 		crewNotice, crewSyncing, contextIssue, vehicleRevoked, termsNotice, vehicleNotice, boundVehicleOnly, claimVehicle, releaseVehicle, restartContext, setForeground,
 		invalidateAsyncWork,
-		getDraftId: () => draftId,
+		openAppend, getDraftId: () => draftId,
 		pdaStep,
 		draftStep,
 		draftStatus,

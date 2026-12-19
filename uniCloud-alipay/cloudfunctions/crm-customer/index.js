@@ -1,5 +1,6 @@
 const { readComplete } = require('./financialReadLocal')
 'use strict'
+const terms = require('./mobileSaleTermsLocal')
 
 let ensureActionAcl = null
 let isSuperAdmin = null
@@ -321,6 +322,7 @@ async function attachDepositCounts(items = [], { includeDeposit = true } = {}) {
 				_id: true,
 				name: true,
 				default_unit_price: true,
+				mobile_back_weight_deferred: true, mobile_hide_price_on_receipt: true,
 				default_price_unit: true
 			})
 			.get()
@@ -335,18 +337,19 @@ async function attachDepositCounts(items = [], { includeDeposit = true } = {}) {
 			const settlementCustomer = settlementMap.get(normalizeString(base.settlement_customer_id)) || null
 			const deliveryPricing = resolveCustomerDefaultPricing(item)
 			const settlementPricing = settlementCustomer ? resolveCustomerDefaultPricing(settlementCustomer) : null
-			const effectivePricing = deliveryPricing || settlementPricing || {
-				unit_price: null,
-				price_unit: normalizePriceUnit(item && item.default_price_unit) || 'kg'
-			}
+			const refs = { deliveryCustomer: item, billingCustomer: settlementCustomer || item }
+			const { priceUnit, unitPrice } = terms.pricing(refs)
+			const options = terms.options(refs)
 			return {
 				...base,
 				effective_settlement_customer_name: settlementCustomer
 					? normalizeString(settlementCustomer.name)
 					: base.effective_settlement_customer_name,
-				effective_default_unit_price: effectivePricing.unit_price,
-				effective_default_price_unit: effectivePricing.price_unit,
-				effective_price_source: deliveryPricing ? 'delivery' : (settlementPricing ? 'settlement' : ''),
+				effective_default_unit_price: unitPrice || (priceUnit === 'm3' ? 0 : null),
+				effective_mobile_back_weight_deferred: options.mobile_back_weight_deferred,
+				effective_mobile_hide_price_on_receipt: options.mobile_hide_price_on_receipt,
+				effective_default_price_unit: priceUnit,
+				effective_price_source: deliveryPricing ? 'delivery' : (unitPrice ? 'settlement' : ''),
 				settlement_default_unit_price: settlementPricing ? settlementPricing.unit_price : null,
 				settlement_default_price_unit: settlementPricing ? settlementPricing.price_unit : '',
 				deposit_count: includeDeposit ? Number(countMap[normalizeString(item && item._id)]?.count || 0) : null,
@@ -398,7 +401,8 @@ async function resolveUniqueCustomerByQrCode(rawQrCode) {
 			contact: true,
 			phone: true,
 			is_active: true,
-			default_price_unit: true,
+			mobile_back_weight_deferred: true, mobile_hide_price_on_receipt: true,
+				default_price_unit: true,
 			default_unit_price: true,
 			settlement_customer_id: true,
 			settlement_customer_name: true,
@@ -427,6 +431,9 @@ async function resolveUniqueCustomerByQrCode(rawQrCode) {
 			customer: customer
 				? {
 						_id: customer._id,
+						...terms.fields(customer),
+						effective_mobile_back_weight_deferred: customer.effective_mobile_back_weight_deferred,
+						effective_mobile_hide_price_on_receipt: customer.effective_mobile_hide_price_on_receipt,
 						name: customer.name,
 						contact: customer.contact,
 						phone: customer.phone,
@@ -700,7 +707,9 @@ async function createV1(user, data, requestId) {
 	if (!settlementRef.ok) return { code: settlementRef.code || 400, msg: settlementRef.msg }
 
 	const now = Date.now()
+	if (Object.values(terms.fields(data)).some(x => x !== null && typeof x !== 'boolean')) return { code: 400, msg: '手机销售选项无效' }
 	const doc = {
+		...terms.fields(data),
 		uniq_key: uniqKey,
 		name,
 		short_name: normalizeString(data.short_name),
@@ -765,7 +774,8 @@ async function updateV1(user, data, requestId) {
 	if (!existing) return { code: 404, msg: '客户不存在' }
 	if (docIsHiddenCustomer(existing) && !currentIsSuperAdmin(user)) return { code: 404, msg: '客户不存在' }
 
-	const patch = {}
+	if (Object.values(terms.fields(data)).some(x => x !== null && typeof x !== 'boolean')) return { code: 400, msg: '手机销售选项无效' }
+	const patch = terms.fields(data)
 	if (Object.prototype.hasOwnProperty.call(data, 'region')) {
 		if (typeof data.region !== 'string' || (data.region && !regions.includes(data.region))) return { code: 400, msg: '客户区域无效' }
 		patch.region = data.region

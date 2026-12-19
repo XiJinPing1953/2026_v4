@@ -17,6 +17,8 @@
     "updated_at"
   ],
   "properties": {
+    "mobile_back_weight_deferred": {"bsonType": ["bool", "null"]},
+    "mobile_hide_price_on_receipt": {"bsonType": ["bool", "null"]},
     "_id": {
       "bsonType": "string"
     },
