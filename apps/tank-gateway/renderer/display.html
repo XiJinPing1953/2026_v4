@@ -5,52 +5,56 @@
 		<meta name="viewport" content="width=device-width, initial-scale=1.0" />
 		<title>新拓储罐监控屏</title>
 		<link rel="stylesheet" href="./display.css" />
+		<link rel="stylesheet" href="./bnZk.css" />
 	</head>
 	<body>
-		<main class="monitor-shell">
+		<main id="monitorShell" class="monitor-shell" data-layout="split">
 			<header class="monitor-header">
 				<div>
-					<p class="eyebrow">新拓能源 · 储罐监控</p>
-					<h1>储罐运行状态</h1>
+					<p class="eyebrow">新拓能源</p>
+					<h1>站区运行监控</h1>
 				</div>
 				<div class="header-actions">
+					<span>储罐</span>
 					<span id="connectionStatus" class="status-badge">等待采集</span>
 					<button id="soundBtn" type="button">测试声音</button>
-					<button id="muteBtn" type="button">静音</button>
+					<button id="muteBtn" type="button" title="仅控制本屏声音">静音</button>
 					<button id="closeBtn" type="button">退出监控</button>
 				</div>
 			</header>
 
 			<section id="alarmBanner" class="alarm-banner alarm-banner--hidden" aria-live="assertive">
 				<div class="alarm-copy">
-					<strong id="alarmTitle">系统正常</strong>
-					<span id="alarmMessage">暂无报警</span>
+					<span>储罐报警</span>
+					<strong id="alarmTitle">等待采集</strong>
+					<span id="alarmMessage"></span>
 				</div>
 				<button id="acknowledgeBtn" type="button" disabled>确认报警</button>
 			</section>
 
-			<section class="monitor-grid">
+			<div class="monitor-columns">
+			<section class="monitor-grid" aria-label="储罐监控">
 				<section class="tank-panel">
 					<div class="tank-shell">
 						<div id="tankFill" class="tank-fill"></div>
 						<strong id="levelPercent">--%</strong>
 					</div>
-					<div class="tank-legs"><span></span><span></span></div>
+					<div class="tank-legs" aria-hidden="true"><span></span><span></span></div>
 					<p class="tank-label">储罐液位</p>
 				</section>
 
 				<section class="readings-panel">
 					<div class="reading-card">
-						<span>液位信号</span>
-						<strong id="levelKpa">-- kPa</strong>
+						<span>液位信号 <small>kPa</small></span>
+						<strong id="levelKpa">--</strong>
 					</div>
 					<div class="reading-card">
-						<span>储罐压力</span>
-						<strong id="pressureMpa">-- MPa</strong>
+						<span>储罐压力 <small>MPa</small></span>
+						<strong id="pressureMpa">--</strong>
 					</div>
 					<div class="reading-card">
-						<span>LNG 重量</span>
-						<strong id="weightT">-- t</strong>
+						<span>LNG 重量 <small>t</small></span>
+						<strong id="weightT">--</strong>
 					</div>
 					<div class="reading-card reading-card--meta">
 						<span>最近采集</span>
@@ -60,11 +64,28 @@
 				</section>
 			</section>
 
+			<section class="gas-panel">
+				<div class="gas-overview">
+					<div class="bn-heading"><h2>气体报警器</h2><span id="bnSummary" class="bn-summary">等待采集</span></div>
+					<p id="bnError" class="bn-error" role="status"></p>
+					<div class="gas-system">
+						<p class="bn-time">末次采集 <time id="bnTime">—</time></p>
+						<dl id="bnFacts" class="bn-facts"></dl>
+					</div>
+				</div>
+				<div class="bn-details">
+					<dl id="bnControls" class="bn-facts"></dl>
+					<div id="bnProbes" class="bn-probes"></div>
+				</div>
+			</section>
+			</div>
+
 			<footer class="monitor-footer">
 				<span id="footerMessage">网关未启动</span>
 				<span>声音报警仅用于辅助提醒</span>
 			</footer>
 		</main>
+		<script src="./bnZkView.js"></script>
 		<script src="./display.js"></script>
 	</body>
 </html>

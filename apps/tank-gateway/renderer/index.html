@@ -5,6 +5,7 @@
 		<meta name="viewport" content="width=device-width, initial-scale=1.0" />
 		<title>新拓储罐网关</title>
 		<link rel="stylesheet" href="./styles.css" />
+		<link rel="stylesheet" href="./bnZk.css" />
 	</head>
 	<body>
 		<main class="app-shell">
@@ -134,6 +135,24 @@
 						<input id="communicationAlarmEnabled" name="communicationAlarmEnabled" type="checkbox" />
 						<span>通信中断声音报警</span>
 					</label>
+					<details class="bn-settings span-2">
+						<summary>BN-ZK 串口设置</summary>
+						<div class="bn-fields">
+							<label><input id="bnEnabled" type="checkbox" /> 启用采集</label>
+							<label>串口 <input id="bnPort" type="text" placeholder="COM3" /></label>
+							<label>站号 <input id="bnStation" type="number" min="1" max="255" /></label>
+							<label>波特率 <select id="bnBaud"><option>1200</option><option>2400</option><option>4800</option><option>9600</option></select></label>
+							<label>采集周期 ms <input id="bnInterval" type="number" min="250" /></label>
+							<label>事务超时 ms <input id="bnTimeout" type="number" min="500" max="1000" /></label>
+							<label><input id="bnRemote" type="checkbox" /> 允许控制器远控</label>
+							<label><input id="bnDebug" type="checkbox" /> DEBUG 原始帧</label>
+						</div>
+						<details class="bn-name-settings">
+							<summary>自定义点位名称</summary>
+							<p>留空可清除该通道名称。点击“保存设置”后，两块屏幕同步更新。</p>
+							<div id="bnPointNames" class="bn-name-grid"></div>
+						</details>
+					</details>
 					<div class="form-row span-2">
 						<button id="saveConfigBtn" type="submit">保存设置</button>
 					</div>
@@ -166,7 +185,7 @@
 				</section>
 
 				<section class="panel telemetry">
-					<h2>当前读数</h2>
+					<details open><summary>当前储罐读数</summary>
 					<div class="gauge-row">
 						<div class="tank">
 							<div id="tankFill" class="tank-fill"></div>
@@ -193,6 +212,23 @@
 							</div>
 						</div>
 					</div>
+					</details>
+				</section>
+
+				<section class="panel span-2 bn-management">
+					<label>对外屏布局 <select id="displayLayout"><option value="split">双栏</option><option value="tank">储罐详显</option><option value="gas">报警器详显</option></select></label>
+					<div class="bn-heading"><h2>气体报警器</h2><span id="bnSummary" class="bn-summary">等待采集</span></div>
+					<p id="bnError" class="bn-error" role="status"></p>
+					<details class="bn-details"><summary>主屏气体监控明细</summary>
+						<p class="bn-time">末次采集 <time id="bnTime">—</time></p>
+						<dl id="bnFacts" class="bn-facts"></dl>
+						<dl id="bnControls" class="bn-facts"></dl>
+						<div id="bnProbes" class="bn-probes"></div>
+					</details>
+					<div class="button-row">
+						<button id="bnMute" type="button" disabled>控制器消音</button>
+						<button id="bnReset" type="button" disabled>控制器复位</button>
+					</div>
 				</section>
 
 				<section class="panel log-panel span-2">
@@ -201,6 +237,7 @@
 				</section>
 			</section>
 		</main>
+		<script src="./bnZkView.js"></script>
 		<script src="./renderer.js"></script>
 	</body>
 </html>

@@ -6,12 +6,21 @@ directories:
   output: release/tank-gateway
 extraMetadata:
   main: apps/tank-gateway/main.cjs
-  version: 1.0.3
+  version: 1.0.4-rc.2
 files:
   - apps/tank-gateway/**/*
   - scripts/tankTelemetryCore.cjs
   - node_modules/nodes7/**/*
   - node_modules/keytar/**/*
+  - node_modules/serialport/**/*
+  - node_modules/@serialport/**/*
+  # node-gyp-build prefers build/Release over platform prebuilds.
+  - "!node_modules/@serialport/bindings-cpp/build/**"
+  - "!node_modules/@serialport/bindings-cpp/prebuilds/!(win32-x64)/**"
+  - node_modules/modbus-serial/utils/crc16.js
+asarUnpack:
+  - node_modules/keytar/build/Release/keytar.node
+  - node_modules/@serialport/bindings-cpp/prebuilds/win32-x64/*.node
 win:
   target:
     - target: nsis

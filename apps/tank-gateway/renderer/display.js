@@ -135,6 +135,8 @@ function updateAlarmSound(alarms = []) {
 
 function renderState(state = {}) {
 	latestState = state || {}
+	document.getElementById('monitorShell').dataset.layout = state.displayLayout || 'split'
+	renderBnZk(state.bnZk)
 	const statusMap = {
 		idle: ['等待采集', 'status-badge--idle'],
 		ready: ['已连接', 'status-badge--online'],
@@ -156,16 +158,16 @@ function renderState(state = {}) {
 		els.tankFill.style.height = `${percent == null ? 0 : percent}%`
 		els.levelPercent.textContent = `${formatNumber(percent)}%`
 		const estimateAvailable = telemetry.display_filter_status !== 'invalid'
-		els.levelKpa.textContent = `${formatNumber(estimateAvailable ? telemetry.corrected_level_kpa : null)} kPa`
-		els.pressureMpa.textContent = `${formatNumber(telemetry.pressure_mpa)} MPa`
-		els.weightT.textContent = `${formatNumber(estimateAvailable ? telemetry.estimated_weight_t : null, 3)} t`
+		els.levelKpa.textContent = formatNumber(estimateAvailable ? telemetry.corrected_level_kpa : null)
+		els.pressureMpa.textContent = formatNumber(telemetry.pressure_mpa)
+		els.weightT.textContent = formatNumber(estimateAvailable ? telemetry.estimated_weight_t : null, 3)
 		els.sampledAt.textContent = formatTime(telemetry.display_sampled_at)
 	} else {
 		els.tankFill.style.height = '0%'
 		els.levelPercent.textContent = '--%'
-		els.levelKpa.textContent = '-- kPa'
-		els.pressureMpa.textContent = '-- MPa'
-		els.weightT.textContent = '-- t'
+		els.levelKpa.textContent = '--'
+		els.pressureMpa.textContent = '--'
+		els.weightT.textContent = '--'
 		els.sampledAt.textContent = '--'
 		els.ageText.textContent = '暂无数据'
 	}
@@ -184,8 +186,8 @@ function renderState(state = {}) {
 		els.acknowledgeBtn.textContent = unacknowledgedAlarms.length ? '确认报警' : '已确认，等待复位'
 	} else {
 		els.alarmBanner.className = 'alarm-banner alarm-banner--hidden'
-		els.alarmTitle.textContent = '系统正常'
-		els.alarmMessage.textContent = '暂无报警'
+		els.alarmTitle.textContent = telemetry ? '暂无活动报警' : '等待采集'
+		els.alarmMessage.textContent = ''
 		els.acknowledgeBtn.disabled = true
 		els.acknowledgeBtn.textContent = '确认报警'
 		muted = false

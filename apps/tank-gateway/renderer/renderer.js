@@ -63,6 +63,19 @@ const els = {
 }
 
 const fields = Object.fromEntries(fieldIds.map((id) => [id, document.getElementById(id)]))
+const bnFields = Object.fromEntries(Object.entries({
+	enabled: 'bnEnabled', port: 'bnPort', station: 'bnStation', baudRate: 'bnBaud', intervalMs: 'bnInterval',
+	timeoutMs: 'bnTimeout', enable_remote_control: 'bnRemote', debug: 'bnDebug'
+}).map(([key, id]) => [key, document.getElementById(id)]))
+const layoutSelect = document.getElementById('displayLayout')
+const muteButton = document.getElementById('bnMute')
+const resetButton = document.getElementById('bnReset')
+const pointNameGrid = document.getElementById('bnPointNames')
+const defaultPointKeys = Array.from({ length: 9 }, (_, i) => '1:' + (i + 1))
+let pointKeys = defaultPointKeys
+const pointInputs = new Map()
+const pointEdits = new Map()
+let controlBusy = false
 const logs = []
 let latestState = {}
 let latestConfig = {}
@@ -87,8 +100,37 @@ function setBusy(isBusy) {
 	renderState(latestState)
 }
 
+function renderPointInputs(device = {}) {
+	const channels = device.snapshot?.channels
+	// Keep the last known channel list during a transient communication error.
+	if (channels) pointKeys = channels.map(ch => ch.loop + ':' + ch.channel)
+	else if (!['error', 'connecting'].includes(device.status)) pointKeys = defaultPointKeys
+	if (pointKeys.length === pointInputs.size && pointKeys.every(key => pointInputs.has(key))) return
+	pointInputs.clear()
+	const labels = pointKeys.map(key => {
+		const [loop, channel] = key.split(':')
+		const label = document.createElement('label')
+		label.className = 'field'
+		const caption = document.createElement('span')
+		caption.textContent = '回路 ' + loop + ' · CH' + channel.padStart(2, '0')
+		const input = document.createElement('input')
+		input.type = 'text'
+		input.dataset.pointKey = key
+		input.value = pointEdits.get(key) ?? latestConfig.bnZk?.pointNames?.[key] ?? ''
+		input.addEventListener('input', () => pointEdits.set(key, input.value))
+		pointInputs.set(key, input)
+		label.append(caption, input)
+		return label
+	})
+	pointNameGrid.replaceChildren(...labels)
+}
+
 function readConfigForm() {
 	return {
+		bnZk: {
+			...latestConfig.bnZk,
+			...Object.fromEntries(Object.entries(bnFields).map(([key, el]) => [key, el.type === 'checkbox' ? el.checked : el.value]))
+		},
 		gatewayUrl: fields.gatewayUrl.value,
 		gatewayId: fields.gatewayId.value,
 		host: fields.host.value,
@@ -125,6 +167,14 @@ function readConfigForm() {
 }
 
 function fillConfigForm(config = {}) {
+	for (const [key, input] of pointInputs) {
+		input.value = pointEdits.get(key) ?? config.bnZk?.pointNames?.[key] ?? ''
+	}
+	for (const [key, el] of Object.entries(bnFields)) {
+		const value = config.bnZk?.[key]
+		if (el.type === 'checkbox') el.checked = value === true
+		else el.value = value ?? ''
+	}
 	fieldIds.forEach((id) => {
 		if (!fields[id]) return
 		if (fields[id].type === 'checkbox') {
@@ -182,6 +232,10 @@ function renderTelemetry(telemetry) {
 
 function renderState(state = {}) {
 	latestState = state || {}
+	layoutSelect.value = state.displayLayout || 'split'
+	muteButton.disabled = resetButton.disabled = controlBusy || !state.bnZk?.canControl
+	renderBnZk(state.bnZk)
+	renderPointInputs(state.bnZk)
 	const statusMap = {
 		idle: '未启动',
 		ready: '已登录',
@@ -234,8 +288,19 @@ setInterval(refreshFreshness, 1000)
 els.form.addEventListener('submit', async (event) => {
 	event.preventDefault()
 	await runAction('保存设置', async () => {
-		const config = await window.tankGateway.saveConfig(readConfigForm())
+		const form = readConfigForm()
+		const edits = new Map(pointEdits)
+		const names = { ...form.bnZk.pointNames }
+		for (const [key, value] of edits) {
+			if (value.trim()) names[key] = value.trim()
+			else delete names[key]
+		}
+		form.bnZk.pointNames = names
+		const config = await window.tankGateway.saveConfig(form)
 		latestConfig = config
+		for (const [key, value] of edits) {
+			if (pointEdits.get(key) === value) pointEdits.delete(key)
+		}
 		fillConfigForm(config)
 	})
 })
@@ -293,9 +358,28 @@ els.stopBtn.addEventListener('click', async () => {
 	await runAction('停止', () => window.tankGateway.stop())
 })
 
+layoutSelect.addEventListener('change', async () => {
+	try { await window.tankGateway.setDisplayLayout(layoutSelect.value) }
+	catch (err) { layoutSelect.value = latestState.displayLayout; appendLog(err.message) }
+})
+async function deviceControl(command) {
+	if (controlBusy) return
+	controlBusy = true
+	muteButton.disabled = resetButton.disabled = true
+	try { await command() } catch (err) { appendLog(err.message) }
+	finally { controlBusy = false; renderState(latestState) }
+}
+muteButton.addEventListener('click', () => deviceControl(window.tankGateway.muteController))
+resetButton.addEventListener('click', () => deviceControl(window.tankGateway.resetController))
+window.tankGateway.onBnLog(line => {
+	logs.unshift(line)
+	if (logs.length > 120) logs.pop()
+	els.logList.textContent = logs.join('\n')
+})
 window.tankGateway.onState((state) => {
+	const previous = latestState
 	renderState(state)
-	if (state.message) appendLog(state.message)
+	if (state.message && (previous.message !== state.message || previous.lastUploadAt !== state.lastUploadAt || previous.lastErrorAt !== state.lastErrorAt)) appendLog(state.message)
 })
 
 window.tankGateway.getInitialState().then(({ config, state }) => {

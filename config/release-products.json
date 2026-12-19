@@ -67,9 +67,9 @@
       }
     },
     "tank-gateway": {
-      "version": "1.0.3",
+      "version": "1.0.4-rc.2",
       "output": "release/tank-gateway",
-      "acceptance": "EMA30 applies only to current tank display. Preserve raw telemetry, operation logs, alarms, fixed weight formula and business quantities. CRM and Windows use the same display snapshot; employee wording stays unchanged. Windows onsite installation and employee-screen acceptance are recorded separately.",
+      "acceptance": "保留储罐原始遥测、用量、换算和报警，核对 BN-ZK 串口、探头名称、管理窗和员工屏。",
       "deploymentScope": {
         "functions": [
           "crm-dashboard",
@@ -114,23 +114,30 @@
       "integrityScope": "deployment"
     },
     "pda": {
-      "version": "1.0.91",
+      "version": "1.0.106",
       "output": "release/pda",
-      "acceptance": "1.0.90 原生基座上，销售页空闲不轮询，开始录瓶、确认和保存时取当前车辆与价格。",
+      "acceptance": "正式 APK 与 WGT 同版，保留销售补录、延期回瓶和厂站巡检。核对覆盖安装后的账号与草稿。",
       "deploymentScope": {
-        "baseCommit": "e02ad24b510e5937260d51bc382c449909786891",
+        "baseCommit": "32a9b0165fb5c52b5af24208f0995ae88fdb3d48",
         "sourceFiles": [
+          "src/components/domain/pda/PdaDeferredBackWeighView.vue",
+          "src/components/domain/pda/PdaMovementQueryView.vue",
           "src/components/domain/pda/PdaNativeSaleView.vue",
+          "src/components/domain/pda/PdaSaleRecordsView.vue",
           "src/composables/pda/usePdaNativeSale.js",
           "src/composables/pda/usePdaSaleForm.js",
-          "src/manifest.json"
+          "src/manifest.json",
+          "src/services/pda/customer.js",
+          "src/services/pda/sale.js",
+          "src/services/pda/salePrint.js",
+          "src/services/pda/saleRecords.js"
         ],
         "functions": [],
         "databaseFiles": []
       },
       "integrityScope": "deployment",
       "artifactType": "wgt",
-      "publishedSourceCommit": "a820637c3d658ff63388571a8708c12fce257436"
+      "publishedSourceCommit": "0ede12b09bce708a65c7a6c5959f472429957725"
     }
   }
 }

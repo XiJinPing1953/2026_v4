@@ -61,7 +61,7 @@ function mainHarness(rawTelemetry) {
 	vm.runInContext(`${fs.readFileSync(mainPath, 'utf8')}\n` +
 		`currentConfig = { ...defaultConfig(), gatewayUrl: 'https://example.test', levelCorrectionKpa: 1, levelHighKpa: 22.5, alarmDelayMs: 0 };\n` +
 		`currentToken = 'test-token';\n` +
-		`globalThis.testApi = { probeOnce, runCycle, stopGateway, saveConfig, getConfig: () => currentConfig, getState: () => state, start: () => { isRunning = true } };`, context)
+		`globalThis.testApi = { probeOnce, runCycle, stopGateway, saveConfig, getConfig: () => currentConfig, getState: () => state, deviceStatus: (bnZk) => emitState({bnZk}), start: () => { isRunning = true } };`, context)
 	return {
 		api: context.testApi, alarmInputs, uploads,
 		setTelemetry: (raw) => { nextRead = raw },
@@ -73,14 +73,16 @@ function rendererHarness(file, config = {}) {
 	const elements = new Map()
 	const context = vm.createContext({
 		document: {
+			createElement() { return { dataset: {}, addEventListener() {}, append() {} } },
 			getElementById(id) {
-				if (!elements.has(id)) elements.set(id, { textContent: '', style: {}, value: '', addEventListener() {} })
+				if (!elements.has(id)) elements.set(id, { textContent: '', style: {}, dataset: {}, value: '', replaceChildren() {}, addEventListener() {} })
 				return elements.get(id)
 			}
 		},
-		window: { tankGateway: { onState() {}, onTestSound() {}, getInitialState: () => ({ then: (fn) => fn({ config, state: {} }) }) } },
+		window: { tankGateway: { onState() {}, onBnLog() {}, onTestSound() {}, getInitialState: () => ({ then: (fn) => fn({ config, state: {} }) }) } },
 		setInterval() {}
 	})
+	vm.runInContext(fs.readFileSync(path.join(root, 'apps/tank-gateway/renderer/bnZkView.js'), 'utf8'), context)
 	vm.runInContext(fs.readFileSync(path.join(root, 'apps/tank-gateway/renderer', file), 'utf8'), context)
 	return {
 		elements,
@@ -214,9 +216,9 @@ test('both windows show identical derived values, with raw references only in ma
 	const monitor = rendererHarness('display.js')
 	for (const ui of [management, monitor]) {
 		ui.render(telemetry)
-		assert.equal(ui.elements.get('levelKpa').textContent, '22.24 kPa')
-		assert.equal(ui.elements.get('weightT').textContent, '11.430 t')
-		assert.equal(ui.elements.get('pressureMpa').textContent, '0.72 MPa')
+		assert.equal(ui.elements.get('levelKpa').textContent, ui === monitor ? '22.24' : '22.24 kPa')
+		assert.equal(ui.elements.get('weightT').textContent, ui === monitor ? '11.430' : '11.430 t')
+		assert.equal(ui.elements.get('pressureMpa').textContent, ui === monitor ? '0.72' : '0.72 MPa')
 		assert.equal(ui.elements.get('levelPercent').textContent, '44.43%')
 		assert.equal(ui.elements.get('sampledAt').textContent, new Date(telemetry.display_sampled_at).toLocaleString('zh-CN', { hour12: false }))
 	}
@@ -230,13 +232,13 @@ test('missing or unavailable derived values display dashes rather than old PLC w
 	for (const file of ['renderer.js', 'display.js']) {
 		const ui = rendererHarness(file, { levelCorrectionKpa: 1, pressureCorrectionMpa: 0.1 })
 		ui.render(sample({ corrected_level_kpa: null, estimated_weight_t: null, pressure_mpa: null, level_percent: null }))
-		assert.equal(ui.elements.get('levelKpa').textContent, '-- kPa')
-		assert.equal(ui.elements.get('weightT').textContent, '-- t')
-		assert.equal(ui.elements.get('pressureMpa').textContent, '-- MPa')
+		assert.equal(ui.elements.get('levelKpa').textContent, file === 'display.js' ? '--' : '-- kPa')
+		assert.equal(ui.elements.get('weightT').textContent, file === 'display.js' ? '--' : '-- t')
+		assert.equal(ui.elements.get('pressureMpa').textContent, file === 'display.js' ? '--' : '-- MPa')
 		assert.equal(ui.elements.get('levelPercent').textContent, '--%')
 		assert.equal(ui.elements.get('tankFill').style.height, '0%')
 		ui.render(null)
-		assert.equal(ui.elements.get('weightT').textContent, '-- t')
+		assert.equal(ui.elements.get('weightT').textContent, file === 'display.js' ? '--' : '-- t')
 	}
 })
 
@@ -265,8 +267,27 @@ test('both windows display committed time while pending and flag stale or invali
 		assert.equal(ui.elements.get('sampledAt').textContent, new Date(base).toLocaleString('zh-CN', { hour12: false }))
 		assert.equal(ui.elements.get(file === 'display.js' ? 'connectionStatus' : 'statusText').textContent, '数据延迟')
 		ui.render({ ...telemetry, display_filter_status: 'invalid', display_sampled_at: null })
-		assert.equal(ui.elements.get('levelKpa').textContent, '-- kPa')
-		assert.equal(ui.elements.get('weightT').textContent, '-- t')
+		assert.equal(ui.elements.get('levelKpa').textContent, file === 'display.js' ? '--' : '-- kPa')
+		assert.equal(ui.elements.get('weightT').textContent, file === 'display.js' ? '--' : '-- t')
 		assert.equal(ui.elements.get('sampledAt').textContent, '--')
 	}
+})
+
+test('BN errors leave tank acquisition, alarm evaluation and cloud ingestion independent', async () => {
+	const raw = sample()
+	const h = mainHarness(raw)
+	h.api.start()
+	h.api.deviceStatus({ status: 'error', snapshot: null, message: 'BN-ZK CRC 错误' })
+	await h.api.runCycle()
+	const state = h.api.getState()
+	assert.equal(state.status, 'online')
+	assert.equal(state.bnZk.status, 'error')
+	assert.equal(state.lastTelemetry.level_kpa, raw.level_kpa)
+	assert.equal(h.uploads[0].data.bnZk, undefined)
+	assert.ok(h.alarmInputs.every(input => input === raw))
+	h.failUpload(new Error('cloud disconnected'))
+	h.api.deviceStatus({ status: 'online', snapshot: { alarmCount: 1 } })
+	await h.api.runCycle()
+	assert.equal(h.api.getState().status, 'error')
+	assert.equal(h.api.getState().bnZk.snapshot.alarmCount, 1)
 })

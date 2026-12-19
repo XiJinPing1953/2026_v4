@@ -3,7 +3,10 @@
 const fs = require('fs')
 const os = require('os')
 const path = require('path')
-const { app, BrowserWindow, ipcMain, safeStorage, screen } = require('electron')
+const { pathToFileURL } = require('node:url')
+const { normalizeConfig: normalizeBnZkConfig } = require('./bnZkProtocol.cjs')
+const { createBnZkDriver } = require('./bnZkDriver.cjs')
+const { app, BrowserWindow, dialog, ipcMain, safeStorage, screen } = require('electron')
 const {
 	DEFAULT_TANK_CONFIG,
 	normalizeString,
@@ -62,12 +65,26 @@ let state = {
 	credentialBackend: 'none',
 	passwordSaved: false,
 	alarms: [],
-	alarmActive: false
+	alarmActive: false,
+	displayLayout: 'split',
+	bnZk: { status: 'disabled', sampledAt: null, snapshot: null, canControl: false }
 }
+
+let controlPending = false
+const bnDriver = createBnZkDriver({
+	onState: publishBnState,
+	log(entry) {
+		const line = `[${entry.time}] [${entry.level}] BN-ZK ${entry.port} 站 ${entry.station} ${entry.message}`
+		if (entry.level === 'WARN') console.warn(line)
+		else console.info(line)
+		if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('bn-zk:log', line)
+	}
+})
 
 function defaultConfig() {
 	return {
 		configVersion: CONFIG_VERSION,
+		bnZk: normalizeBnZkConfig(),
 		gatewayUrl: '',
 		host: DEFAULT_TANK_CONFIG.host,
 		port: 102,
@@ -153,8 +170,11 @@ function normalizeAppConfig(input = {}, options = {}) {
 		merged.pressureAlarmEnabled = false
 	}
 	const gateway = validateGatewayConfig(normalizeGatewayConfig(merged))
+	const bnZk = normalizeBnZkConfig(merged.bnZk)
+	for (const key of Object.keys(bnZk.pointNames)) bnZk.pointNames[key] = bnZk.pointNames[key].trim()
 	return {
 		configVersion: CONFIG_VERSION,
+		bnZk,
 		gatewayUrl: normalizeString(merged.gatewayUrl || merged.gateway_url),
 		host: gateway.host,
 		port: gateway.port,
@@ -175,7 +195,16 @@ function normalizeAppConfig(input = {}, options = {}) {
 
 function loadConfig() {
 	const storedConfig = readJsonFile(getConfigPath(), defaultConfig())
+	try {
+		normalizeBnZkConfig(storedConfig.bnZk)
+	} catch (err) {
+		// Keep the original file for correction; an invalid optional device cannot stop S7.
+		currentConfig = normalizeAppConfig({ ...storedConfig, bnZk: {} }, { migrateLegacy: true })
+		state.bnZk = { ...state.bnZk, status: 'error', message: err.message }
+		return currentConfig
+	}
 	currentConfig = normalizeAppConfig(storedConfig, { migrateLegacy: true })
+	if (currentConfig.bnZk.enabled) state.bnZk = { ...state.bnZk, status: 'stopped' }
 	ensureConfigDir()
 	fs.writeFileSync(getConfigPath(), JSON.stringify(currentConfig, null, 2))
 	if (
@@ -187,15 +216,34 @@ function loadConfig() {
 	return currentConfig
 }
 
+// A point name belongs to the local display. It must not participate in serial session identity.
+function bnDriverConfig({ pointNames, ...settings }) {
+	return settings
+}
+
+function publishBnState(device) {
+	const snapshot = device.snapshot
+	if (!snapshot) return emitState({ bnZk: device })
+	const names = currentConfig.bnZk.pointNames
+	const channels = snapshot.channels.map(ch => ({ ...ch, name: names[ch.loop + ':' + ch.channel] || '' }))
+	return emitState({ bnZk: { ...device, snapshot: { ...snapshot, channels } } })
+}
+
 function saveConfig(config) {
-	const nextConfig = normalizeAppConfig(config)
+	const nextConfig = normalizeAppConfig({ ...config, bnZk: config.bnZk ?? currentConfig?.bnZk })
+	const settings = bnDriverConfig(nextConfig.bnZk)
+	const bnChanged = !currentConfig || JSON.stringify(settings) !== JSON.stringify(bnDriverConfig(currentConfig.bnZk))
+	const namesChanged = JSON.stringify(nextConfig.bnZk.pointNames) !== JSON.stringify(currentConfig?.bnZk.pointNames)
 	if (currentConfig && telemetrySourceKey(currentConfig) !== telemetrySourceKey(nextConfig)) {
 		resetDisplayFilter()
 		emitState({ status: 'idle', message: '采集设置已变化，等待新读数', lastTelemetry: unavailableDisplayTelemetry(state.lastTelemetry) })
 	}
-	currentConfig = nextConfig
 	ensureConfigDir()
-	fs.writeFileSync(getConfigPath(), JSON.stringify(currentConfig, null, 2))
+	fs.writeFileSync(getConfigPath(), JSON.stringify(nextConfig, null, 2))
+	currentConfig = nextConfig
+	if (bnChanged && isRunning) bnDriver.start(settings)
+	else if (bnChanged) emitState({ bnZk: { status: nextConfig.bnZk.enabled ? 'stopped' : 'disabled', sampledAt: null, snapshot: null, canControl: false } })
+	else if (namesChanged) publishBnState(state.bnZk)
 	return currentConfig
 }
 
@@ -476,12 +524,14 @@ function startGateway(configInput = null) {
 	if (isRunning) return state
 	isRunning = true
 	emitState({ status: 'starting', message: '正在启动' })
+	bnDriver.start(bnDriverConfig((currentConfig || loadConfig()).bnZk))
 	void runCycle()
 	return state
 }
 
 function stopGateway() {
 	isRunning = false
+	void bnDriver.stop()
 	resetDisplayFilter()
 	alarmRuntime = {}
 	alarmAcknowledgedCodes = new Set()
@@ -565,42 +615,79 @@ function createWindow() {
 	mainWindow.loadFile(path.join(__dirname, 'renderer', 'index.html'))
 }
 
+function managementOnly(handler) {
+	return (event, ...args) => {
+		const contents = mainWindow && !mainWindow.isDestroyed() && mainWindow.webContents
+		const frame = event.senderFrame
+		const page = pathToFileURL(path.join(__dirname, 'renderer', 'index.html')).href
+		if (!contents || event.sender !== contents || !frame || frame !== contents.mainFrame || frame.url !== page) {
+			throw new Error('此操作仅限本机管理窗口')
+		}
+		return handler(event, ...args)
+	}
+}
+
+async function confirmControl(label, command) {
+	const before = state.bnZk
+	if (!before.canControl || controlPending) throw new Error('请检查远控开关、设备连接及待确认操作')
+	controlPending = true
+	try {
+		const answer = await dialog.showMessageBox(mainWindow, {
+			type: 'warning', buttons: ['取消', '确认' + label], defaultId: 0, cancelId: 0,
+			message: '确认对 BN-ZK 控制器执行' + label + '？',
+			detail: currentConfig.bnZk.port + ' · 站号 ' + currentConfig.bnZk.station
+		})
+		if (answer.response !== 1) return false
+		if (!state.bnZk.canControl || state.bnZk.connectionId !== before.connectionId) throw new Error('设备连接已变更，请重新确认')
+		await command()
+		return true
+	} finally { controlPending = false }
+}
+
+ipcMain.handle('bn-zk:mute', managementOnly(() => confirmControl('消音', bnDriver.mute)))
+ipcMain.handle('bn-zk:reset', managementOnly(() => confirmControl('复位', bnDriver.reset)))
+ipcMain.handle('display:layout', managementOnly((_event, layout) => {
+	if (!['split', 'tank', 'gas'].includes(layout)) throw new Error('无效监控布局')
+	emitState({ displayLayout: layout })
+	return layout
+}))
+
 ipcMain.handle('app:getInitialState', async () => {
 	const config = currentConfig || loadConfig()
 	await refreshCredentialState()
 	return { config, state }
 })
 
-ipcMain.handle('config:save', async (_event, config) => {
+ipcMain.handle('config:save', managementOnly(async (_event, config) => {
 	return saveConfig(config || {})
-})
+}))
 
-ipcMain.handle('credential:clear', async () => {
+ipcMain.handle('credential:clear', managementOnly(async () => {
 	await deleteStoredPassword()
 	currentToken = ''
 	await refreshCredentialState()
 	return state
-})
+}))
 
-ipcMain.handle('gateway:login', async (_event, payload = {}) => {
+ipcMain.handle('gateway:login', managementOnly(async (_event, payload = {}) => {
 	return loginGateway(payload.password, {
 		config: payload.config,
 		savePassword: payload.savePassword !== false
 	})
-})
+}))
 
-ipcMain.handle('gateway:probe', async (_event, config) => {
+ipcMain.handle('gateway:probe', managementOnly(async (_event, config) => {
 	return probeOnce(config)
-})
+}))
 
-ipcMain.handle('gateway:start', async (_event, config) => {
+ipcMain.handle('gateway:start', managementOnly(async (_event, config) => {
 	startGateway(config)
 	return state
-})
+}))
 
-ipcMain.handle('gateway:stop', async () => {
+ipcMain.handle('gateway:stop', managementOnly(async () => {
 	return stopGateway()
-})
+}))
 
 ipcMain.handle('display:open', async () => openDisplayWindow())
 ipcMain.handle('display:close', async () => closeDisplayWindow())
@@ -629,6 +716,8 @@ app.whenReady().then(async () => {
 		if (BrowserWindow.getAllWindows().length === 0) createWindow()
 	})
 })
+
+app.on('before-quit', () => { void bnDriver.stop() })
 
 app.on('window-all-closed', () => {
 	stopGateway()
