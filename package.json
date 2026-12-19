@@ -55,6 +55,8 @@
     "filling:permit:gateway:test": "node --test scripts/filling-permit-gateway/*.test.cjs",
     "filling:permit:gateway:dist:win": "electron-builder --config electron-builder.filling-permit.yml --win nsis --x64",
     "filling:permit:password": "node scripts/generateFillingPermitGatewayPasswordHash.cjs",
+    "release:pda": "node scripts/releasePda.cjs",
+    "test:pda-release": "node --test scripts/releasePda.test.cjs scripts/pdaWindowsInstaller.test.cjs scripts/pdaAppUpdate.test.cjs",
     "release:web": "node scripts/releaseWeb.cjs",
     "check:release": "node scripts/checkReleaseIntegrity.cjs",
     "release:manifest": "node scripts/createReleaseManifest.cjs",

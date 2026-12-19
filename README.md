@@ -22,6 +22,8 @@ npm run build:mp-alipay     # 构建支付宝小程序
 
 其他平台：`mp-weixin`、`mp-baidu`、`mp-qq`、`mp-toutiao` 等。
 
+PDA 每次正式发布（含仅更新页面或 WGT）都必须按[发布流程](docs/PDA_RELEASE.md)使用 `npm run release:pda` 同步发布同版正式签名完整 APK。不得单独切换 WGT 指针。两域完整包、WGT 和两份清单回读一致后才能报告发布完成，无需用户另行提醒。
+
 ## 环境变量
 
 - `SUPERADMIN_USERNAME`：超级管理员账号（必填）

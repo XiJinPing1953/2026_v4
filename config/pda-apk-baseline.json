@@ -1,0 +1,31 @@
+{
+  "schema": 1,
+  "environment": {
+    "provider": "alipay",
+    "spaceId": "env-00jxuffegf2n",
+    "remoteDir": "pda-updates",
+    "manifestFile": "apk-latest.json",
+    "domains": [
+      "https://env-00jxuffegf2n-static.normal.cloudstatic.cn",
+      "https://xintuonengyuan.com"
+    ]
+  },
+  "app": {
+    "name": "新拓能源",
+    "appid": "__UNI__756A841",
+    "packageName": "uni.app.UNI756A841",
+    "platform": "android",
+    "signingCertSha256": "ba03517b257135aa6195a6d0011b307c4b69fe05871220e7ab2cc2fbcd386bb0"
+  },
+  "baseline": {
+    "versionName": "1.0.90",
+    "versionCode": 191,
+    "minHotUpdateNativeVersion": "1.0.90",
+    "sourceCommit": "e02ad24b510e",
+    "localApkPath": "outputs/trust-audit/2026-11-21-pda-amap-090/新拓能源-1.0.90-191.apk",
+    "remoteFile": "Xintuo-CRM-1.0.90-191.apk",
+    "size": 17511526,
+    "sha256": "7fef3b284797b919aa18ff9c75dcb6c9d76a1304844700b4fca94d1406c0ee25",
+    "notes": "正式 Android 底包（含高德网络定位、蓝牙称重、扫码与打印原生插件）；安装后在首页点“检查更新”即可热更至最新资源版。"
+  }
+}
