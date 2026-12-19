@@ -309,3 +309,47 @@ test('retained ACL copies must exist and match the pinned canonical source; unli
 	fs.unlinkSync(path.join(root, copy))
 	assert.throws(() => run(), /缺少历史 ACL 副本/)
 })
+
+test('整合版客户端必须匹配已发布源码差异，拒绝基线外改动', t => {
+	const { root, write, git, baseCommit: published } = fixture(t)
+	write('src/accounting.js', 'export const version = 2\n')
+	git('add', 'src')
+	git('-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', 'commit', '-m', 'integrated')
+	const scope = { functions: [], databaseFiles: [], baseCommit: git('rev-parse', 'HEAD'),
+		clientSourceCommit: published, sourceFiles: ['src/accounting.js'] }
+	const configure = () => write('config/release-products.json', JSON.stringify({ products: {
+		web: { integrityScope: 'deployment', publishedSourceCommit: published, deploymentScope: scope },
+		pda: { integrityScope: 'deployment', publishedSourceCommit: published, deploymentScope: scope }
+	} }))
+	configure()
+	for (const product of ['web','pda']) assert.deepEqual(resolveReleaseScope(root, product), scope)
+	scope.sourceFiles = ['src/other.js']; configure()
+	assert.throws(() => resolveReleaseScope(root, 'web'), /范围不匹配/)
+	scope.sourceFiles = ['src/accounting.js']; configure()
+	write('src/accounting.js', 'export const version = 3\n')
+	assert.throws(() => resolveReleaseScope(root, 'pda'), /整合基线/)
+	write('src/accounting.js', 'export const version = 2\n')
+	write('uniCloud-alipay/cloudfunctions/crm-other/index.js', 'unexpected')
+	assert.throws(() => resolveReleaseScope(root, 'web'), /整合基线/)
+})
+
+test('只有储罐可按精确版本和锁文件增加串口依赖', t => {
+	const { root, write, baseCommit } = fixture(t)
+	const version = '13.0.0'
+	const dependencies = { example: '1', serialport: version }
+	const lock = JSON.stringify({ packages: { '': { dependencies }, 'node_modules/serialport': { version } } })
+	const change = { from: null, to: version, lockSha256: crypto.createHash('sha256').update(lock).digest('hex') }
+	const scope = { functions: ['crm-target'], databaseFiles: [], baseCommit, sourceFiles: ['package-lock.json'],
+		dependencyChanges: { 'dependencies.serialport': change } }
+	const product = { integrityScope: 'deployment', deploymentScope: scope }
+	write('config/release-products.json', JSON.stringify({ products: { 'tank-gateway': product, cloud: product } }))
+	write('package.json', JSON.stringify({ dependencies }))
+	write('package-lock.json', lock)
+	assert.deepEqual(resolveReleaseScope(root, 'tank-gateway'), scope)
+	assert.throws(() => resolveReleaseScope(root, 'cloud'), /未授权变更依赖/)
+	write('package-lock.json', lock + '\n')
+	assert.throws(() => resolveReleaseScope(root, 'tank-gateway'), /锁文件/)
+	write('package-lock.json', lock)
+	write('package.json', JSON.stringify({ dependencies: { ...dependencies, extra: '1' } }))
+	assert.throws(() => resolveReleaseScope(root, 'tank-gateway'), /串口依赖/)
+})

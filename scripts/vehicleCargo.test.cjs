@@ -529,3 +529,22 @@ test('same-truck empty bottle sold directly to next customer releases truck clai
   assert.equal(h.table(claims)[0].vehicleId, 'B')
   assert.equal(h.table(claims)[0].kind, 'empty')
 })
+
+test('正式车手工卸空保留来源单，重试不重复记账，重瓶不生成卸空标记', async () => {
+  const h = fixture()
+  h.table(heads).push({ _id: 'A', revision: 3, bottles: [
+    { ...bottle(10), kind: 'empty', saleId: 'original' }, { ...bottle(11), kind: 'full' }
+  ] })
+  for (const id of [10, 11]) h.table(claims).push({ _id: 'b' + id, vehicleId: 'A' })
+  const packet = h.packet('A', 'unload', 3, 10, 11)
+  const result = await h.save(packet)
+  assert.equal(result.code, 0, result.msg)
+  assert.deepEqual((await h.save(packet)).data, result.data)
+  assert.equal(h.table(claims).length, 0)
+  assert.equal(h.table(batches).length, 1)
+  const [batch] = h.table(batches)
+  assert.equal(batch.bottles[0].saleId, 'original')
+  assert.deepEqual(h.table('crm_vehicle_cargo_pilot'), [
+    { _id: 'unload-b10', at: batch.at, receivedFrom: 'original', vehicleId: 'A' }
+  ])
+})

@@ -1,8 +1,9 @@
 'use strict'
 const fs = require('fs')
+const { createHash } = require('node:crypto')
 const path = require('path')
 const { execFileSync } = require('child_process')
-const RUNTIME_ROOTS = ['src', 'uniCloud-alipay/cloudfunctions', 'uniCloud-alipay/database', 'index.html', 'vite.config.js', 'package-lock.json', 'nativeplugins', 'apps']
+const RUNTIME_ROOTS = ['electron-builder.tank.yml', 'scripts/tankTelemetryCore.cjs', 'src', 'uniCloud-alipay/cloudfunctions', 'uniCloud-alipay/database', 'index.html', 'vite.config.js', 'package-lock.json', 'nativeplugins', 'apps']
 
 function resolveReleaseScope(root, product, requested) {
 	const file = path.join(root, 'config/release-products.json')
@@ -60,6 +61,20 @@ function resolveReleaseScope(root, product, requested) {
 			const actualChanges = {}
 			for (const key of ['dependencies', 'devDependencies', 'optionalDependencies', 'overrides', 'resolutions', 'engines', 'packageManager']) {
 				if (JSON.stringify(previous[key]) === JSON.stringify(current[key])) continue
+				if (product === 'tank-gateway' && key === 'dependencies') {
+					const change = declared['dependencies.serialport']
+					const lock = fs.readFileSync(path.join(root, 'package-lock.json'))
+					const packages = JSON.parse(lock).packages
+					const expected = { ...previous.dependencies, serialport: '13.0.0' }
+					if (previous.dependencies?.serialport !== undefined || change?.from !== null || change.to !== expected.serialport ||
+						!require('node:util').isDeepStrictEqual(current.dependencies, expected) ||
+						createHash('sha256').update(lock).digest('hex') !== change.lockSha256 ||
+						packages?.['']?.dependencies?.serialport !== change.to || packages?.['node_modules/serialport']?.version !== change.to) {
+						throw new Error('储罐串口依赖或锁文件与清单不符')
+					}
+					actualChanges['dependencies.serialport'] = change
+					continue
+				}
 				if (!(product === 'pda' && config.products?.pda?.artifactType === 'apk' && ['dependencies', 'devDependencies'].includes(key))) throw new Error(`独立发布未授权变更依赖：package.json.${key}`)
 				for (const name of new Set([...Object.keys(previous[key] || {}), ...Object.keys(current[key] || {})])) {
 					if (previous[key]?.[name] === current[key]?.[name]) continue
@@ -73,6 +88,17 @@ function resolveReleaseScope(root, product, requested) {
 		}
 		const changed = git(['diff', '--name-only', scope.baseCommit, '--', ...RUNTIME_ROOTS]).split('\n').filter(Boolean)
 		const untracked = git(['ls-files', '--others', '--exclude-standard', '--', ...RUNTIME_ROOTS]).split('\n').filter(Boolean)
+		// An integrated client snapshot must have zero runtime drift from the reviewed main tree.
+		// Its source list records the exact client delta from the last published client.
+		if (scope.clientSourceCommit !== undefined) {
+			const published = scope.clientSourceCommit
+			if (!(webFrontendOnly || pdaResourcesOnly) || !/^[0-9a-f]{40}$/.test(published) ||
+				published !== config.products[product].publishedSourceCommit) throw new Error('客户端发布来源无效')
+			git(['merge-base', '--is-ancestor', published, scope.baseCommit])
+			if (changed.length || untracked.length) throw new Error('整合基线存在清单外改动：' + [...changed, ...untracked].join('、'))
+			const roots = product === 'web' ? ['src', 'index.html', 'vite.config.js'] : ['src', 'nativeplugins']
+			changed.push(...git(['diff', '--name-only', published, scope.baseCommit, '--', ...roots]).split('\n').filter(Boolean))
+		}
 		const actual = [...new Set([...changed, ...untracked])].sort()
 		const expected = [...scope.sourceFiles].sort()
 		if (JSON.stringify(actual) !== JSON.stringify(expected)) throw new Error(`发布源码范围不匹配；清单外：${actual.filter((f) => !expected.includes(f)).join('、')}；清单中未变化：${expected.filter((f) => !actual.includes(f)).join('、')}`)
@@ -86,6 +112,6 @@ function resolveReleaseScope(root, product, requested) {
 			}
 		}
 	}
-	return { functions: [...scope.functions], databaseFiles: [...scope.databaseFiles], ...(scope.dependencyChanges ? { dependencyChanges: scope.dependencyChanges } : {}), ...(scope.baseCommit ? { baseCommit: scope.baseCommit, sourceFiles: [...scope.sourceFiles] } : {}), ...(Object.keys(aclRevisions).length ? { aclCanonicalRevisions: aclRevisions } : {}), ...(Object.keys(contractRevisions).length ? { contractCanonicalRevisions: contractRevisions } : {}) }
+	return { functions: [...scope.functions], databaseFiles: [...scope.databaseFiles], ...(scope.dependencyChanges ? { dependencyChanges: scope.dependencyChanges } : {}), ...(scope.baseCommit ? { baseCommit: scope.baseCommit, sourceFiles: [...scope.sourceFiles], ...(scope.clientSourceCommit ? { clientSourceCommit: scope.clientSourceCommit } : {}) } : {}), ...(Object.keys(aclRevisions).length ? { aclCanonicalRevisions: aclRevisions } : {}), ...(Object.keys(contractRevisions).length ? { contractCanonicalRevisions: contractRevisions } : {}) }
 }
 module.exports = { resolveReleaseScope }

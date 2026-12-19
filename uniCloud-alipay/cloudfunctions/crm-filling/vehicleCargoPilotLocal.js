@@ -46,7 +46,7 @@ async function select(db, user, input) {
 
 // Sales and their bottle references commit together, before customer and movement projections.
 // Read the same primary-key ranges used by saleBottleIndex. Every new sale has these links.
-async function recentSaleForBottle(tx, command, number, since, excluding) {
+async function recentSaleForBottle(tx, command, number, since, excluding, byBusinessDay = false) {
   const prefix = createHash('sha256').update(number).digest('hex').slice(0, 32)
   let cursor = prefix, newest = null
   for (;;) {
@@ -65,7 +65,7 @@ async function recentSaleForBottle(tx, command, number, since, excluding) {
       const keys = ids.map(id => ({ _id: id }))
       const where = keys.length === 1 ? keys[0] : command.or(keys)
       const rows = (await tx.collection('crm_sale_records').where(where).field({
-        _id: true, created_at: true, updated_at: true, pda_append_revision: true, customer_id: true, delivery_customer_id: true,
+        _id: true, date: true, created_at: true, updated_at: true, pda_append_revision: true, customer_id: true, delivery_customer_id: true,
         out_items: true, back_items: true
       }).limit(ids.length).get()).data
       const found = new Set((rows || []).map(row => row._id))
@@ -82,9 +82,13 @@ async function recentSaleForBottle(tx, command, number, since, excluding) {
           if (events.length === 1 && batches.length < 100) at = Number(events[0].at)
           else if (sale.updated_at >= since) refuse(number + ' 历史补录时间不明，请先核对')
         }
-        if (!(at >= since) || (newest && at < newest.at)) continue
-        if (newest?.at === at || (out && back)) refuse(number + ' 同时有多笔销售依据，请先核对')
-        newest = { at, back: !!back, customerId: customer(sale) }
+        if (!(at >= since)) continue
+        // A prior day's return can be entered after the next delivery. Only customer
+        // returns follow business days. Station and weighing boundaries use real time.
+        const day = byBusinessDay ? (sale.date || new Date(at + 8 * 3600000).toISOString().slice(0, 10)) : ''
+        if (newest && (day < newest.day || (day === newest.day && at < newest.at))) continue
+        if ((newest?.day === day && newest.at === at) || (out && back)) refuse(number + ' 同时有多笔销售依据，请先核对')
+        newest = { day, at, back: !!back, customerId: customer(sale) }
       }
     }
   }
@@ -231,17 +235,19 @@ async function applySale(tx, command, before, after, saleId, onForeignReturn, fr
       if (direction === 'sale_out') {
         const row = aboard.get(bottle._id)
         if (!row || claim?.vehicleId !== vehicle._id) continue
-        if ((row.kind ?? 'full') !== 'full' || (claim.kind ?? 'full') !== 'full') continue
-        if (tracking.stationPilot && (row.kind !== 'full' || claim.pilotRevision !== tracking.revision)) continue
+        const rowKind = row.kind ?? 'full'
+        const claimKind = claim.kind ?? 'full'
+        if (rowKind !== claimKind || !['full', 'empty'].includes(rowKind)) continue
+        if (tracking.stationPilot && claim.pilotRevision !== tracking.revision) continue
         if ((await tx.collection(CLAIMS).doc(bottle._id).remove()).deleted !== 1) refuse('钢瓶归属已变化')
         aboard.delete(bottle._id)
-        bottles.push({ ...row, kind: 'full' })
+        bottles.push({ ...row, kind: rowKind })
       } else {
         const owner = bottle.current_customer_id
         if (!owner || !customer(after) || (owner !== customer(after) && !await onForeignReturn?.(owner, bottle))) {
           refuse(number + ' 不在本单送达客户名下')
         }
-        const latest = await recentSaleForBottle(tx, command, number, tracking.changedAt, saleId)
+        const latest = await recentSaleForBottle(tx, command, number, tracking.changedAt, saleId, true)
         if (latest && (latest.back || latest.customerId !== owner)) refuse(number + ' 最新正式销售单与本次客户回瓶不符')
         const lastUnload = await one(tx, CONTROL, 'unload-' + bottle._id)
         if (lastUnload) {

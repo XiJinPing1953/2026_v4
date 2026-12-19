@@ -55,9 +55,9 @@ PDA 每次正式发布（含仅更新页面或 WGT）都必须按[发布流程](
 ```bash
 npm test                         # 当前入口/归档、账务反例、web/cloud源码发布范围检查
 npm run test:accounting-release   # 账务、客户隔离及发布反例
-npm run check:release -- --product=cloud
+npm run check:release -- --product=cloud --require-clean
 ```
 
-检查使用 `config/release-products.json` 的明确发布范围，保留生产权限历史来源。领域规则副本与schema兼容副本按规范源码同步；实际部署仍须核对线上结构并增量应用。`--scope=all`保留为全仓诊断，结果不能用单次发布范围检查替代。
+检查使用 `config/release-products.json` 的明确发布范围，保留生产权限历史来源。按产品选择 `cloud`、`web`、`pda` 或 `tank-gateway`。整合后的网页和 PDA 用 `clientSourceCommit` 对照各自上次发布的客户端源码，同时验证运行代码与整合基线一致。储罐清单单独核验串口依赖版本及锁文件摘要。领域规则副本与schema兼容副本按规范源码同步；实际部署仍须核对线上结构并增量应用。`--scope=all`保留为全仓诊断，结果不能用单次发布范围检查替代。
 
 `release:web`会实际上传，日常合并/测试不运行它。只读网页回读使用 `scripts/verifyWebReadback.cjs`，需显式传入已构建目录和回执路径；历史CSS交付清单按构建及双哈希绑定，不适用于任意新构建。

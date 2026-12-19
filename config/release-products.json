@@ -6,54 +6,73 @@
   },
   "products": {
     "web": {
-      "version": "2026.12.03-customer-region.1",
+      "version": "2026.12.20-integrated",
       "output": "dist/build/web",
-      "acceptance": "客户档案、客户对账按客户区域筛选；核对列表、统计、未分区及客户区域归属。",
+      "acceptance": "整合源码与 12 月 17 日正式 H5 分开核对。验证销售特例、调度和巡检入口。",
       "deploymentScope": {
-        "baseCommit": "f34b050d6016755b874c15886119fe8d50f6b82a",
+        "baseCommit": "06c5b1d3366c839b4aa548e35bd5d90124a6a8a3",
+        "clientSourceCommit": "16d409ffe0a3ba616dd246fcb88594fffe29288b",
         "sourceFiles": [
-          "src/components/domain/customer/CustomerEditView.vue",
-          "src/components/domain/customer/CustomerListView.vue",
-          "src/components/domain/customer/exportCustomerListWorkbook.js",
-          "src/services/customer.js",
-          "uniCloud-alipay/cloudfunctions/crm-customer/index.js",
-          "uniCloud-alipay/cloudfunctions/crm-customer/regions.json",
-          "uniCloud-alipay/database/crm_customers.schema.json",
-          "uniCloud-alipay/database/schema/crm_customers.schema.json"
+          "src/components/domain/pda/PdaHangingScaleReadings.vue",
+          "src/components/domain/pda/PdaHebeiSubmissionStatus.vue",
+          "src/components/domain/pda/PdaHomeView.vue",
+          "src/components/domain/pda/PdaReweighRecordsView.vue",
+          "src/components/domain/pda/PdaReweighView.vue",
+          "src/components/domain/safetyManagement/SafetyManagementDailyView.vue",
+          "src/components/domain/stationSafetyInspection/StationSafetyInspectionDetailView.vue",
+          "src/components/domain/stationSafetyInspection/StationSafetyInspectionFormView.vue",
+          "src/components/domain/stationSafetyInspection/StationSafetyInspectionHomeView.vue",
+          "src/components/domain/stationSafetyInspection/StationSafetyPhotoField.vue",
+          "src/components/domain/stationSafetyInspection/StationSafetyPointsView.vue",
+          "src/components/domain/stationSafetyInspection/StationSafetyScanPointCard.vue",
+          "src/composables/pda/useHangingScaleReadings.js",
+          "src/composables/pda/usePdaReweigh.js",
+          "src/composables/pda/usePdaStationSafetyScan.js",
+          "src/manifest.json",
+          "src/pages.json",
+          "src/pages/station-safety-inspection/form.vue",
+          "src/pages/station-safety-inspection/points.vue",
+          "src/services/api/hebeiFilling.js",
+          "src/services/api/reweigh.js",
+          "src/services/pda/appUpdate.js",
+          "src/services/pda/bleScaleCore.js",
+          "src/services/pda/bottle.js",
+          "src/services/pda/entry.js",
+          "src/services/pda/floorScaleProtocol.js",
+          "src/services/pda/reweighDraft.js",
+          "src/services/qrcodeMatrix.js",
+          "src/services/stationSafetyCheckinHelper.js",
+          "src/services/stationSafetyInspection.js",
+          "src/services/stationSafetyInspectionMedia.js",
+          "src/services/stationSafetyOfflineMedia.js",
+          "src/services/stationSafetyPointCache.js",
+          "src/services/stationSafetySignageExport.js",
+          "src/static/logo.png"
         ],
-        "functions": [
-          "crm-customer"
-        ],
-        "databaseFiles": [
-          "crm_customers.schema.json"
-        ],
-        "aclCanonicalRevisions": {
-          "crm-customer": {
-            "registry": {
-              "commit": "1d3c9b4335c0afc1df787bff7dd9e74cb3672ad8",
-              "sha256": "2feb03820918c5f08340a690efaed39388c5927007639ca4cbb2a34628b84756"
-            }
-          }
-        }
+        "functions": [],
+        "databaseFiles": []
       },
-      "integrityScope": "deployment"
+      "integrityScope": "deployment",
+      "publishedSourceCommit": "16d409ffe0a3ba616dd246fcb88594fffe29288b"
     },
     "cloud": {
-      "version": "2026.12.03-sale-bottle-owner.1",
+      "version": "2026.12.20-vehicle-filling.1",
       "output": "release/cloud",
-      "acceptance": "销售保存与历史改单以实际出回瓶和灌装流水核定瓶档归属，核对旧存瓶清单、单独补录和保存重试。",
+      "acceptance": "延期回瓶可回放，手工卸空记录原销售单，保留跨日回瓶、同车转售与灌装互斥保护。核对两函数共 40 个文件及灌装定时器。",
       "integrityScope": "deployment",
       "deploymentScope": {
-        "baseCommit": "05caa76840ee461790cb2d487a13edfb97a79c4d",
+        "baseCommit": "505cb7c2cf9dd88f64e5ebb3a3ad51cf0fd31858",
         "sourceFiles": [
-          "uniCloud-alipay/cloudfunctions/crm-sale/index.js"
+          "uniCloud-alipay/cloudfunctions/crm-filling/vehicleCargoPilotLocal.js",
+          "uniCloud-alipay/cloudfunctions/crm-vehicle/cargo.js"
         ],
         "functions": [
-          "crm-sale"
+          "crm-vehicle",
+          "crm-filling"
         ],
         "databaseFiles": [],
         "aclCanonicalRevisions": {
-          "crm-sale": {
+          "crm-vehicle": {
             "helper": {
               "commit": "e162288e34345b0bf223a46d5c898c303feb16dd",
               "sha256": "2b7c980403ffb09218bd751f43999e12e82d8e263e060bfa47c4266a70ce0edb"
@@ -61,6 +80,12 @@
             "registry": {
               "commit": "e162288e34345b0bf223a46d5c898c303feb16dd",
               "sha256": "c5414274da0b0eab175341df8e9ecfa3c219e61860df64613aff1599dd7dd641"
+            }
+          },
+          "crm-filling": {
+            "registry": {
+              "commit": "1636a3cc6a2c54346c5304c646865e3760852cf0",
+              "sha256": "839ca630591d5646c70c4a1dcc0f9cd9052417c598a8b9e4a7a1d4938aebc2d0"
             }
           }
         }
@@ -78,36 +103,29 @@
         "databaseFiles": [
           "crm_tank_telemetry.schema.json"
         ],
-        "baseCommit": "61626b93670572c915cc369954c9e117beb25fae",
+        "baseCommit": "a4eca0a4d73173c168840d7fbf4f2729c481c282",
         "sourceFiles": [
           "apps/tank-gateway/README.md",
+          "apps/tank-gateway/bnZkDriver.cjs",
+          "apps/tank-gateway/bnZkProtocol.cjs",
           "apps/tank-gateway/main.cjs",
+          "apps/tank-gateway/preload.cjs",
+          "apps/tank-gateway/renderer/bnZk.css",
+          "apps/tank-gateway/renderer/bnZkView.js",
+          "apps/tank-gateway/renderer/display.css",
+          "apps/tank-gateway/renderer/display.html",
           "apps/tank-gateway/renderer/display.js",
+          "apps/tank-gateway/renderer/index.html",
           "apps/tank-gateway/renderer/renderer.js",
-          "apps/tank-gateway/tankDisplayFilter.js",
-          "apps/tank-gateway/tankTelemetryLocal.cjs",
-          "src/components/domain/dashboard/DashboardHome.vue",
-          "src/services/mappers/tankDisplay.js",
-          "uniCloud-alipay/cloudfunctions/common/tankDisplayFilter.js",
-          "uniCloud-alipay/cloudfunctions/common/tankTelemetry.js",
-          "uniCloud-alipay/cloudfunctions/crm-bottle-movement/tankDisplayFilter.js",
-          "uniCloud-alipay/cloudfunctions/crm-bottle-movement/tankTelemetryLocal.js",
-          "uniCloud-alipay/cloudfunctions/crm-dashboard/pageAclRegistry.js",
-          "uniCloud-alipay/cloudfunctions/crm-dashboard/pageAclRegistryLocal.js",
-          "uniCloud-alipay/cloudfunctions/crm-dashboard/tankDisplayFilter.js",
-          "uniCloud-alipay/cloudfunctions/crm-dashboard/tankTelemetry.js",
-          "uniCloud-alipay/cloudfunctions/crm-gas-in/tankDisplayFilter.js",
-          "uniCloud-alipay/cloudfunctions/crm-gas-in/tankTelemetryLocal.js",
-          "uniCloud-alipay/cloudfunctions/crm-tank-gateway/tankDisplayFilter.js",
-          "uniCloud-alipay/cloudfunctions/crm-tank-gateway/tankTelemetry.js",
-          "uniCloud-alipay/database/crm_tank_telemetry.schema.json"
+          "apps/tank-gateway/renderer/styles.css",
+          "electron-builder.tank.yml",
+          "package-lock.json"
         ],
-        "aclCanonicalRevisions": {
-          "crm-dashboard": {
-            "registry": {
-              "commit": "df4c4cbe38a5afc9ad92e1520a4d141991b5e055",
-              "sha256": "7025381e8ed80ac6205cf1208784f8690414791b1a9791be12c54754dd6f3cd4"
-            }
+        "dependencyChanges": {
+          "dependencies.serialport": {
+            "to": "13.0.0",
+            "lockSha256": "1595d553ff0a52c6f1c9d2a44c9f32645c4d26ec2eddc001c2fd89357226ebcf",
+            "from": null
           }
         }
       },
@@ -118,19 +136,66 @@
       "output": "release/pda",
       "acceptance": "正式 APK 与 WGT 同版，保留销售补录、延期回瓶和厂站巡检。核对覆盖安装后的账号与草稿。",
       "deploymentScope": {
-        "baseCommit": "32a9b0165fb5c52b5af24208f0995ae88fdb3d48",
+        "baseCommit": "06c5b1d3366c839b4aa548e35bd5d90124a6a8a3",
+        "clientSourceCommit": "0ede12b09bce708a65c7a6c5959f472429957725",
         "sourceFiles": [
-          "src/components/domain/pda/PdaDeferredBackWeighView.vue",
-          "src/components/domain/pda/PdaMovementQueryView.vue",
-          "src/components/domain/pda/PdaNativeSaleView.vue",
-          "src/components/domain/pda/PdaSaleRecordsView.vue",
-          "src/composables/pda/usePdaNativeSale.js",
-          "src/composables/pda/usePdaSaleForm.js",
-          "src/manifest.json",
-          "src/services/pda/customer.js",
-          "src/services/pda/sale.js",
-          "src/services/pda/salePrint.js",
-          "src/services/pda/saleRecords.js"
+          "src/components/base/AppBottleQueryFloat.vue",
+          "src/components/base/AppButton.vue",
+          "src/components/base/AppPage.vue",
+          "src/components/base/AppStatCard.vue",
+          "src/components/domain/accounting/reconciliation/ReconciliationCenterView.vue",
+          "src/components/domain/boiler/BoilerGasCard.vue",
+          "src/components/domain/boiler/BoilerLedger.vue",
+          "src/components/domain/boiler/BoilerReadingForm.vue",
+          "src/components/domain/bottle/BottleInspectionView.vue",
+          "src/components/domain/bottle/BottleMovementTimelineView.vue",
+          "src/components/domain/bottle/BottleMovementView.vue",
+          "src/components/domain/customer/CashierReceiptIntakeView.vue",
+          "src/components/domain/customer/CustomerEditView.vue",
+          "src/components/domain/customer/CustomerListView.vue",
+          "src/components/domain/customer/exportCustomerListWorkbook.js",
+          "src/components/domain/customer/statement/CustomerStatementModule.vue",
+          "src/components/domain/dashboard/CustomerDirectorySwitch.vue",
+          "src/components/domain/dashboard/DashboardHome.vue",
+          "src/components/domain/dashboard/OperatingBrief.vue",
+          "src/components/domain/dashboard/OperatingBriefInsights.vue",
+          "src/components/domain/dashboard/OperatingOutflowChart.vue",
+          "src/components/domain/dispatch/FleetDispatchView.vue",
+          "src/components/domain/filling/FillingEditView.vue",
+          "src/components/domain/filling/FillingListView.vue",
+          "src/components/domain/filling/FillingTimePicker.vue",
+          "src/components/domain/pda/PdaSaleCreateView.vue",
+          "src/components/domain/pda/PdaVehicleCargoView.vue",
+          "src/components/domain/sale/SaleBottleLinesCard.vue",
+          "src/components/domain/sale/SaleDetailView.vue",
+          "src/components/domain/sale/SaleEditView.vue",
+          "src/components/domain/sale/SaleListView.vue",
+          "src/components/domain/vehicle/VehicleCargoDetails.vue",
+          "src/components/domain/vehicle/VehicleCargoPanel.vue",
+          "src/components/domain/vehicle/VehicleCargoPilotControl.vue",
+          "src/components/domain/vehicle/VehicleEditView.vue",
+          "src/components/domain/vehicle/VehicleListView.vue",
+          "src/composables/dashboard/useOperatingBrief.js",
+          "src/composables/pda/useVehicleCargo.js",
+          "src/composables/useVehicleCargoBoard.js",
+          "src/pages.json",
+          "src/pages/boiler/ledger.vue",
+          "src/pages/bottle/inspection.vue",
+          "src/pages/vehicle/dispatch.vue",
+          "src/services/api/boiler.js",
+          "src/services/api/callCloud.js",
+          "src/services/api/dashboard.js",
+          "src/services/api/fleetDispatch.js",
+          "src/services/auth.js",
+          "src/services/customer.js",
+          "src/services/dashboardNavigation.js",
+          "src/services/mappers/dashboardError.js",
+          "src/services/mappers/operatingBrief.js",
+          "src/services/mappers/tankCardState.js",
+          "src/services/mappers/tankDisplay.js",
+          "src/services/pageAclRegistry.js",
+          "src/services/pda/vehicleCargoPrint.js",
+          "src/services/sale.js"
         ],
         "functions": [],
         "databaseFiles": []
