@@ -434,6 +434,34 @@ function createCargoService(db, acl) {
             const removed = new Set(ids)
             receipt.onboardBottles = receipt.onboardBottles.filter(b => !removed.has(b.id))
           }
+          // 现场先装重瓶、紧接着在出车前（下一次销售或装车前）卸下原有空瓶时，自动标出后续卸车空瓶供打印剔除
+          const loadedIds = new Set((row.bottles || []).map(b => b.id))
+          const emptyOnboardIds = new Set(
+            receipt.onboardBottles
+              .filter(b => b.kind === 'empty' && !loadedIds.has(b.id))
+              .map(b => b.id)
+          )
+          if (emptyOnboardIds.size) {
+            const afterRows = (await db.collection(BATCHES)
+              .where({ vehicleId: row.vehicleId, revision: db.command.gt(row.revision) })
+              .field({ revision: true, direction: true, bottles: true })
+              .orderBy('revision', 'asc')
+              .limit(20)
+              .get()).data || []
+            const unloadedAfterLoadIds = []
+            let expectedRev = row.revision + 1
+            for (const next of afterRows) {
+              if (next.revision !== expectedRev || next.direction !== 'unload') break
+              expectedRev++
+              for (const b of next.bottles || []) {
+                if (b?.id && emptyOnboardIds.has(b.id)) {
+                  emptyOnboardIds.delete(b.id)
+                  unloadedAfterLoadIds.push(b.id)
+                }
+              }
+            }
+            if (unloadedAfterLoadIds.length) receipt.unloadedAfterLoadIds = unloadedAfterLoadIds
+          }
         }
         return { code: 0, data: receipt }
       }

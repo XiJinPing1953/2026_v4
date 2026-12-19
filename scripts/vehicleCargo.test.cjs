@@ -386,3 +386,31 @@ test('web sale appears in subsequent vehicle receipts and drops off after phone 
     assert.deepEqual(rows.map(row=>row.no),want)
   }
 })
+
+test('cargoReceipt automatically excludes empty bottles unloaded immediately after load and stops at sales', async () => {
+  const h = fixture(), vehicleId = 'A', saleId = 's-auto-unload'
+  const add = (rev, direction, list, extra = {}) => {
+    const id = String(rev).padStart(32, '0')
+    h.table(batches).push({ _id: id, vehicleId, direction, at: 10 * rev, revision: rev, phoneStation: true, bottles: list, ...extra })
+    return id
+  }
+  const e1 = { ...bottle(1), kind: 'empty' }, e2 = { ...bottle(2), kind: 'empty' }
+  const f3 = { ...bottle(3), kind: 'full' }, f4 = { ...bottle(4), kind: 'full' }
+  add(1, 'sale_back', [e1, e2], { saleId, saleChannel: 'web' })
+  const loadRev2 = add(2, 'load', [f3])
+  add(3, 'unload', [e1])
+  add(4, 'sale_out', [f3], { saleId, saleChannel: 'web' })
+  add(5, 'unload', [e2])
+  const loadRev6 = add(6, 'load', [f4])
+  h.table('crm_vehicle_cargo_pilot').push({ _id: 'fleet-A', vehicleId, changedAt: 1 })
+  h.table('crm_sale_records').push({ _id: saleId, source: 'manual-v4', car_no: '车A' })
+
+  // rev 2 后紧跟 rev 3 卸下 e1 -> 仅剔除 e1；rev 5 卸下 e2 发生在 rev 4 销售出库之后 -> 不剔除 e2
+  const r2 = (await h.run('A', 'cargoReceipt', { id: loadRev2, vehicleId, includeInventory: true })).data
+  assert.deepEqual(r2.onboardBottles.map(b => b.id), ['b1', 'b2', 'b3'])
+  assert.deepEqual(r2.unloadedAfterLoadIds, ['b1'])
+  // rev 6 车上无空瓶 -> unloadedAfterLoadIds 保持 undefined
+  const r6 = (await h.run('A', 'cargoReceipt', { id: loadRev6, vehicleId, includeInventory: true })).data
+  assert.deepEqual(r6.onboardBottles.map(b => b.id), ['b4'])
+  assert.equal(r6.unloadedAfterLoadIds, undefined)
+})
