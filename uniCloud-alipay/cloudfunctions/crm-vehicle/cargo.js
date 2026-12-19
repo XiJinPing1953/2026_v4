@@ -225,7 +225,10 @@ async function phoneInventory(db, vehicleId, revision, asOf, fleet) {
         aboard.set(row.id, inventoryRow(row))
       } else if (event.direction === 'unload') aboard.delete(row.id)
       else if (event.direction === 'sale_out' || event.direction === 'claim_release') {
-        if ((aboard.get(row.id)?.kind || 'full') === 'full') aboard.delete(row.id)
+        const curKind = aboard.get(row.id)?.kind || 'full'
+        if (curKind === 'full' || (event.direction === 'sale_out' && row.kind === 'empty' && curKind === 'empty')) {
+          aboard.delete(row.id)
+        }
       } else if (!aboard.has(row.id)) aboard.set(row.id, { id:row.id, no:row.no, kind:'empty' })
     }
   }

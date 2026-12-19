@@ -439,3 +439,50 @@ test('销售回瓶按业务日识别跨日补录，同日仍拦截重复回瓶',
     assert.equal((await pilot.recentSaleForBottle(h.db,h.db.command,'12',1)).at,20)
   }
 })
+
+test('same-truck empty bottle sold directly to next customer releases truck claim, replays cleanly on receipt, and allows later return', async () => {
+  const pilot = require('../uniCloud-alipay/cloudfunctions/crm-sale/vehicleCargoPilotLocal')
+  const { phoneInventory } = require('../uniCloud-alipay/cloudfunctions/crm-vehicle/cargo')
+  const h = fixture()
+  h.table('crm_vehicle_cargo_pilot').push(
+    { _id: 'fleet-A', vehicleId: 'A', plate: '车A', changedAt: 1, revision: 1 },
+    { _id: 'fleet-B', vehicleId: 'B', plate: '车B', changedAt: 1, revision: 1 }
+  )
+  const b5 = h.table('crm_bottles').find(b => b._id === 'b5')
+  b5.current_customer_id = 'cust-A'
+  const item = { bottle_no: '5', bottle_id: 'b5' }
+
+  // 1. 车 A 从客户 A 回瓶 5 -> 5 挂在车 A 车上清单（空瓶）
+  await pilot.applySale(h.db, h.db.command, null, {
+    biz_mode: 'bottle', vehicle_id: 'A', customer_id: 'cust-A', date: '2026-12-19',
+    back_items: [item], created_by: 'A'
+  }, 'sale-a-back', null, true)
+  h.table('crm_sale_records').push({ _id: 'sale-a-back', source: 'mobile-sale-v1', vehicle_id: 'A' })
+  assert.equal(h.table(claims).length, 1)
+  assert.equal(h.table(claims)[0].kind, 'empty')
+  assert.equal(h.table('crm_vehicle_cargo_heads')[0].bottles.length, 1)
+
+  // 2. 不回站卸车，车 A 直接把 5 送给客户 B -> 自动释放车 A 空瓶占用，不写 unload-<id>
+  await pilot.applySale(h.db, h.db.command, null, {
+    biz_mode: 'bottle', vehicle_id: 'A', customer_id: 'cust-B', date: '2026-12-19',
+    out_items: [item], created_by: 'A'
+  }, 'sale-b-out', null, true)
+  h.table('crm_sale_records').push({ _id: 'sale-b-out', source: 'mobile-sale-v1', vehicle_id: 'A' })
+  assert.equal(h.table(claims).length, 0)
+  assert.equal(h.table('crm_vehicle_cargo_heads')[0].bottles.length, 0)
+  assert.equal(h.table('crm_vehicle_cargo_pilot').some(d => d._id === 'unload-b5'), false)
+
+  // 3. 装车单重放 phoneInventory 在 rev 2 后车上为 0 瓶（不留幽灵空瓶）
+  const invAfterTransfer = await phoneInventory(h.db, 'A', 2, Date.now(), { changedAt: 1 })
+  assert.deepEqual(invAfterTransfer, [])
+
+  // 4. 后续由另一辆车 B 从客户 B 正常回瓶 5 -> 顺畅落入车 B 车上清单
+  b5.current_customer_id = 'cust-B'
+  await pilot.applySale(h.db, h.db.command, null, {
+    biz_mode: 'bottle', vehicle_id: 'B', customer_id: 'cust-B', date: '2026-12-20',
+    back_items: [item], created_by: 'B'
+  }, 'sale-b-back', null, true)
+  assert.equal(h.table(claims).length, 1)
+  assert.equal(h.table(claims)[0].vehicleId, 'B')
+  assert.equal(h.table(claims)[0].kind, 'empty')
+})

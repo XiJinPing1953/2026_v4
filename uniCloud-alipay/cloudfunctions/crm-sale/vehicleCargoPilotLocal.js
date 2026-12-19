@@ -235,11 +235,13 @@ async function applySale(tx, command, before, after, saleId, onForeignReturn, fr
       if (direction === 'sale_out') {
         const row = aboard.get(bottle._id)
         if (!row || claim?.vehicleId !== vehicle._id) continue
-        if ((row.kind ?? 'full') !== 'full' || (claim.kind ?? 'full') !== 'full') continue
-        if (tracking.stationPilot && (row.kind !== 'full' || claim.pilotRevision !== tracking.revision)) continue
+        const rowKind = row.kind ?? 'full'
+        const claimKind = claim.kind ?? 'full'
+        if (rowKind !== claimKind || !['full', 'empty'].includes(rowKind)) continue
+        if (tracking.stationPilot && claim.pilotRevision !== tracking.revision) continue
         if ((await tx.collection(CLAIMS).doc(bottle._id).remove()).deleted !== 1) refuse('钢瓶归属已变化')
         aboard.delete(bottle._id)
-        bottles.push({ ...row, kind: 'full' })
+        bottles.push({ ...row, kind: rowKind })
       } else {
         const owner = bottle.current_customer_id
         if (!owner || !customer(after) || (owner !== customer(after) && !await onForeignReturn?.(owner, bottle))) {
