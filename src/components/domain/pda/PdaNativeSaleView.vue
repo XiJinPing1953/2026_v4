@@ -63,6 +63,10 @@
 					<text v-if="sale.termsNotice.value" class="customer-line">{{ sale.termsNotice.value }}</text>
 					<text v-if="pricingWarning" class="error">{{ pricingWarning }}</text>
 				</AppSection>
+				<view v-if="nonTodayDate" class="notice">
+					<text class="error">当前销售日期为 {{ form.date }}，不是今天（{{ currentDate }}），请核对日期后再开单。</text>
+					<AppButton kind="outline" :disabled="busy || locked" @click="useTodayDate">改为今天（{{ currentDate }}）</AppButton>
+				</view>
 				<AppButton kind="outline" :disabled="busy || locked" @click="otherOpen = !otherOpen">其他信息 {{ otherOpen ? '收起' : '展开' }}</AppButton>
 				<view v-if="otherOpen" class="details">
 					<AppButton v-if="supportsNetworkLocation && locationConsent" kind="outline" @click="manageLocationConsent">{{ locationConsent === 'amap' ? '撤回定位授权' : '授权出回瓶定位' }}</AppButton>
@@ -105,7 +109,11 @@
 			</template>
 			<template v-else>
 				<view v-if="form.appendSource" class="details"><text class="strong">原单明细</text><view v-for="group in originalGroups" :key="group.title"><text>{{ group.title }} {{ group.rows.length }} 瓶</text><view v-for="row in group.rows" :key="row.bottle_no"><text>{{ row.bottle_no }} 号　毛 {{ row.gross }}　皮 {{ row.tare }}　净 {{ row.net }} kg</text></view></view><text class="strong">本次新增</text></view>
-				<view class="customer"><text class="strong">{{ form.customerName }}</text><text>出瓶 {{ originalGroups[0].rows.length + outRows.length }} 瓶 · 回瓶 {{ originalGroups[1].rows.length + backRows.length }} 瓶</text><text v-if="form.appendSource">补录后净售 {{ combinedNet.toFixed(1) }} kg</text><text v-if="sale.termsNotice.value">{{ sale.termsNotice.value }}</text><text>结算客户：{{ selectedCustomer?.effective_settlement_customer_name || form.customerName }}</text><text v-if="!flow && !form.mobileHidePriceOnReceipt">单价 {{ form.unitPrice }} 元/kg · {{ form.appendSource ? '补录后整单气款' : '预计气款' }} {{ previewAmount }} 元</text></view>
+				<view class="customer"><text class="strong">{{ form.customerName }}</text><text>销售日期：{{ form.date }}</text><text>出瓶 {{ originalGroups[0].rows.length + outRows.length }} 瓶 · 回瓶 {{ originalGroups[1].rows.length + backRows.length }} 瓶</text><text v-if="form.appendSource">补录后净售 {{ combinedNet.toFixed(1) }} kg</text><text v-if="sale.termsNotice.value">{{ sale.termsNotice.value }}</text><text>结算客户：{{ selectedCustomer?.effective_settlement_customer_name || form.customerName }}</text><text v-if="!flow && !form.mobileHidePriceOnReceipt">单价 {{ form.unitPrice }} 元/kg · {{ form.appendSource ? '补录后整单气款' : '预计气款' }} {{ previewAmount }} 元</text></view>
+				<view v-if="nonTodayDate" class="notice">
+					<text class="error">当前销售日期为 {{ form.date }}，不是今天（{{ currentDate }}），请核对日期后再保存。</text>
+					<AppButton kind="outline" :disabled="busy || locked" @click="useTodayDate">改为今天（{{ currentDate }}）</AppButton>
+				</view>
 				<text v-if="flow">本单不收款、不出票，流量在网页端结算。</text><text v-else>保存后直接打印两联：留底联、客户联，底部可签名。</text>
 				<view v-for="group in previewGroups" :key="group.title" class="details">
 					<text class="strong">{{ group.title }} {{ group.rows.length }} 瓶</text>
@@ -144,6 +152,7 @@ import { usePdaNativeSale } from '@/composables/pda/usePdaNativeSale'
 import { listPdaCustomers, resolvePdaCustomerPricing } from '@/services/pda/customer'
 import { listPdaDeliveries } from '@/services/pda/delivery'
 import { listPdaVehicles } from '@/services/pda/vehicle'
+import { todayDate } from '@/services/pda/shared'
 
 const iosSale = uni.getSystemInfoSync().platform === 'ios'
 const supportsNetworkLocation = !iosSale
@@ -179,6 +188,10 @@ const otherOpen = ref(false)
 const previewDetailsOpen = ref(false)
 const bottleInput = ref('')
 const keyboardOpen = ref(false)
+const currentDate = ref(todayDate())
+const nonTodayDate = computed(() => !form.value.appendSource && Boolean(form.value.date) && form.value.date !== currentDate.value)
+function refreshCurrentDate() { currentDate.value = todayDate() }
+function useTodayDate() { refreshCurrentDate(); sale.resetDateToToday() }
 const flow = computed(() => form.value.settlementMode === 'customer_flow')
 const deferred = computed(() => step.value === 3 && form.value.mobileBackWeightDeferred)
 const pendingManual = computed(() => manualOpen.value && Boolean(bottleInput.value.trim()))
@@ -187,6 +200,7 @@ function toggleManual() {
 	if (!manualOpen.value) { bottleInput.value = ''; uni.hideKeyboard() }
 }
 async function changeStep(next) {
+	refreshCurrentDate()
 	await go(next)
 	if (step.value === next) { manualOpen.value = false; bottleInput.value = ''; recordsOpen.value = false }
 }
@@ -234,7 +248,8 @@ async function openNext() { if (await nextSale()) { manualOpen.value = false; re
 function keyboardChanged(event) { keyboardOpen.value = Number(event.height) > 0 }
 if (typeof uni.onKeyboardHeightChange === 'function') uni.onKeyboardHeightChange(keyboardChanged)
 onBeforeUnmount(() => { if (typeof uni.offKeyboardHeightChange === 'function') uni.offKeyboardHeightChange(keyboardChanged) })
-defineExpose({ activateBarcodeSession: activate, deactivateBarcodeSession: deactivate, startAppend })
+async function activateView() { refreshCurrentDate(); return activate() }
+defineExpose({ activateBarcodeSession: activateView, deactivateBarcodeSession: deactivate, startAppend })
 </script>
 
 <style lang="scss" scoped>

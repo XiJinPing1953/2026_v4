@@ -10,6 +10,10 @@ const { applyPickupSale } = require('./pilotBillingReturns')
 const { createGuard } = require('./mobileSaleMasters')
 const OPERATIONS = 'crm_mobile_sale_operations', SALES = 'crm_sale_records'
 const SOURCE = 'mobile-sale-v1'
+const BJT_OFFSET_MS = 8 * 3600000
+const MIDNIGHT_GRACE_MS = 30 * 60 * 1000
+const bjtDay = stamp => new Date(stamp + BJT_OFFSET_MS).toISOString().slice(0, 10)
+const bjtClockMs = stamp => ((stamp + BJT_OFFSET_MS) % 86400000 + 86400000) % 86400000
 const text = value => String(value == null ? '' : value).trim()
 const first = res => Array.isArray(res?.data) ? res.data[0] || null : res?.data || null
 const stable = value => Array.isArray(value) ? value.map(stable) : value && typeof value === 'object'
@@ -121,8 +125,27 @@ function processingGuard(doc, now = Date.now()) {
     msg: '手机销售正在保存关联内容，请稍后重试；可在销售单详情查看处理状态',
     data: { sale_id: doc._id, source_saved: true, processing_state: 'processing', retry_after_seconds: Math.ceil(remaining / 1000) } }
 }
-function createService({ db, createSale, verifyFillingLabel, resolveCustomerRefs, resolvePricing, isAdmin }) {
+function createService({ db, createSale, verifyFillingLabel, resolveCustomerRefs, resolvePricing, isAdmin, now = () => Date.now() }) {
   const masters = createGuard({ db, resolveCustomerRefs, resolvePricing, isAdmin, checkTicketReceipt })
+  function assertMobileBusinessDate(user, payload) {
+    if (typeof isAdmin === 'function' && isAdmin(user)) return
+    const currentMs = Number(now())
+    if (!Number.isFinite(currentMs) || currentMs <= 0) return
+    const today = bjtDay(currentMs)
+    const saleDate = payload.base.date
+    if (saleDate > today) {
+      fail(`销售日期（${saleDate}）不能晚于今天（${today}），请核对手机日期`, 400, 'MOBILE_SALE_INVALID_DATE')
+    }
+    if (saleDate < today) {
+      const yesterday = bjtDay(currentMs - 86400000)
+      const sampledOnSaleDate = [...payload.outRows, ...payload.backRows].some(row => {
+        const stamps = [row.weight_sampled_at, row.scan_location?.captured_at].filter(v => Number.isFinite(Number(v)) && Number(v) > 0)
+        return stamps.some(v => bjtDay(Number(v)) === saleDate)
+      })
+      if (saleDate === yesterday && bjtClockMs(currentMs) <= MIDNIGHT_GRACE_MS && sampledOnSaleDate) return
+      fail(`销售日期（${saleDate}）早于今天（${today}），请改为今天后再保存；确需补录历史日期请在网页端录入`, 400, 'MOBILE_SALE_STALE_DATE')
+    }
+  }
   // A released draft may still be open on an older PDA. Receipts survive source
   // deletion. Legacy saves with a rotated operation ID used a different sale ID,
   // but their digest includes the original vehicle ticket and both weighed rows.
@@ -337,14 +360,23 @@ function createService({ db, createSale, verifyFillingLabel, resolveCustomerRefs
       if (!verifyFillingLabel) fail('充装标签核对服务不可用',503,'FILLING_LABEL_INVALID')
       const response = await verifyFillingLabel({ token:row.filling_label_token, bottle_no:row.bottle_no, tare_weight:row.tare, gross_weight:row.gross, net_weight:row.net }, token)
       if (response?.result?.code !== 0) fail(response?.result?.msg || '充装标签无法核对，请重新称重', 409, 'FILLING_LABEL_INVALID')
-      labelChecks.push(response.result.data)
+      const proof = response.result.data
+      const fillingDay = String(proof?.filling_time || proof?.date || '').slice(0, 10)
+      if (/^\d{4}-\d{2}-\d{2}$/.test(fillingDay) && payload.base.date < fillingDay) {
+        fail(`钢瓶 ${row.bottle_no} 的销售日期（${payload.base.date}）早于灌装日期（${fillingDay}），请核对销售日期`, 400, 'MOBILE_SALE_STALE_DATE')
+      }
+      labelChecks.push(proof)
     }
     return labelChecks
   }
-  async function lockLabelProofs(tx, labelChecks) {
+  async function lockLabelProofs(tx, labelChecks, saleDate = '') {
     for (const proof of labelChecks) {
       const source = first(await tx.collection('crm_fillings').doc(proof.filling_id).get())
       if (!source || source.operation_id !== proof.operation_id || Number(source.source_version || 0) !== proof.source_version) fail('充装记录已变化，请重新扫码或称重',409,'FILLING_LABEL_INVALID')
+      const fillingDay = text(source.date)
+      if (/^\d{4}-\d{2}-\d{2}$/.test(fillingDay) && /^\d{4}-\d{2}-\d{2}$/.test(saleDate) && saleDate < fillingDay) {
+        fail(`钢瓶 ${proof.bottle_no} 的销售日期（${saleDate}）早于灌装日期（${fillingDay}），请核对销售日期`, 400, 'MOBILE_SALE_STALE_DATE')
+      }
       const newer = first(await tx.collection('crm_fillings').where({ bottle_no:proof.bottle_no, created_at:db.command.gt(source.created_at) }).limit(1).get())
       if (newer) fail('这只瓶已有新的充装，请重新扫码或称重',409,'FILLING_LABEL_INVALID')
       proof.filling_time = fillingPrintTime(source)
@@ -365,6 +397,7 @@ function createService({ db, createSale, verifyFillingLabel, resolveCustomerRefs
       const fingerprint = digest(payload)
       if (existing) return await existingResult(existing, user, fingerprint)
       uncertain = false
+      assertMobileBusinessDate(user, payload)
       // Pre-existing receipts must remain readable and idempotent under the new rule.
       const outgoing = new Set(payload.outRows.map(row => row.bottle_no))
       const repeated = payload.backRows.find(row => outgoing.has(row.bottle_no))
@@ -385,7 +418,7 @@ function createService({ db, createSale, verifyFillingLabel, resolveCustomerRefs
           await masters.lock(tx, user, payload, masterSignature, doc, id)
           await assertBottles(payload, tx)
           await guardSaleSource(tx, db.command, null, doc)
-          const proofs = await lockLabelProofs(tx, labelChecks)
+          const proofs = await lockLabelProofs(tx, labelChecks, doc.date)
           if (proofs.length) doc.mobile_filling_label_sources = proofs
           for (const row of [...doc.out_items, ...doc.back_items]) row.added_at = now
           if (payload.base.mobileHidePriceOnReceipt) doc.mobile_hide_price_on_receipt = true

@@ -39,8 +39,12 @@ const deferred = () => { let resolve; const promise = new Promise(done => { reso
 async function harness(t, options = {}) {
 	let now = 10000, owner = 'worker', onSnapshot, frameListener, scanner, session = 0, connected = false
 	const storage = options.storage || new Map(), requests = [], confirmations = []
+	const runtimeSales = options.todayDate
+		? load('src/services/pda/sale.js', ['createPdaBottleSaleForm', 'createPdaOutItem', 'createPdaBackItem', 'applyBottleToSaleRow', 'syncPdaBackRow', 'validatePdaBottleSaleForm', 'buildMobileSalePayload'], { ...display, ...shared, todayDate: options.todayDate, ...draft, ...pricing, ...location, ...model })
+		: sales
 	const runtime = {
-		...feedback, ...display, ...shared, ...draft, ...pricing, ...location, ...core, ...auto, ...sales, ...labelParsing,
+		...feedback, ...display, ...shared, ...draft, ...pricing, ...location, ...core, ...auto, ...runtimeSales, ...labelParsing,
+		...(options.todayDate ? { todayDate: options.todayDate } : {}),
   resolveFillingLabel: options.resolveLabel || (async () => ({ code:409, msg:'标签已失效' })),
 		ref: vue.ref, computed: vue.computed, watch: vue.watch, onBeforeUnmount() {},
 		Date: class extends Date { static now() { return now } },
@@ -993,4 +997,45 @@ test('station screen freezes the stable BLE batch before network I/O, resumes af
  assert.match(restored.notice.value,/已保存/)
  assert.equal(calls,1);assert.equal(queries,1);assert.equal(storage.size,0)
  cleanup()
+})
+
+test('blank sale refreshes stale date across midnight without overwriting manual date, and non-today submit requires confirmation', async t => {
+ let day = '2026-12-12'
+ const customShared = load('src/services/pda/shared.js', ['normalizeText', 'normalizeBottleNo', 'toNumber', 'todayDate', 'buildDepositPreviewRows'], {
+  Date: class extends Date { constructor(...a) { super(...(a.length ? a : [Date.parse(`${day}T09:00:00+08:00`)])) } }
+ })
+ const h = await harness(t, { todayDate: customShared.todayDate, confirm: false })
+ // 先让新建表单的默认值就是 2026-12-12
+ await h.panel.nextSale()
+ assert.equal(h.panel.sale.form.value.date, '2026-12-12')
+ // 1. 模拟跨夜：切后台再切回前台，空白默认表单自动把 date 刷新为新的一天
+ await h.panel.deactivate()
+ day = '2026-12-13'
+ await h.panel.activate()
+ assert.equal(h.panel.sale.form.value.date, '2026-12-13')
+
+ // 2. 手工改日期后切回前台，不能静默覆盖用户选择；提交时必须弹出二次确认，点取消不发送
+ h.panel.sale.form.value.date = '2026-12-12'
+ await h.panel.deactivate()
+ await h.panel.activate()
+ assert.equal(h.panel.sale.form.value.date, '2026-12-12')
+
+ await h.start(2)
+ await h.scan('BT1|1|100')
+ h.frames(150)
+ await h.panel.go(3)
+ await h.panel.go(4)
+ assert.equal(h.panel.sale.form.value.date, '2026-12-12')
+ const blocked = await h.panel.save(false)
+ assert.equal(blocked, false)
+ assert.equal(h.requests.length, 0)
+ assert.ok(h.confirmations.includes('销售日期不是今天'))
+
+ // 3. 点击改为今天后，可直接提交成功且不再弹非当天确认
+ assert.equal(h.panel.sale.resetDateToToday(), true)
+ assert.equal(h.panel.sale.form.value.date, '2026-12-13')
+ const saved = await h.panel.save(false)
+ assert.equal(saved, true)
+ assert.equal(h.requests.length, 1)
+ assert.equal(h.requests[0].payload.base.date, '2026-12-13')
 })

@@ -84,25 +84,39 @@ function database(tables, hooks = {}) {
   }
   return { db, writes, calls }
 }
+const todayBjt = () => new Date(Date.now() + 8 * 3600000).toISOString().slice(0, 10)
 function payload() {
-  return { base: { date:'2026-10-15', customerId:'customer-1', settlementCustomerId:'customer-1', customerName:'Synthetic customer', delivery1:'Driver', delivery2:'', vehicleId:'', carNo:'TEST', remark:'',
+  return { base: { date:todayBjt(), customerId:'customer-1', settlementCustomerId:'customer-1', customerName:'Synthetic customer', delivery1:'Driver', delivery2:'', vehicleId:'', carNo:'TEST', remark:'',
     bizMode:'bottle', priceUnit:'kg', settlementMode:'sale', unitPrice:5, paymentStatus:'unpaid', paymentMethod:'on_account', amountReceived:0, roundingAmount:0, applyOffsetCredit:false, offsetEnabled:false },
     outRows:[{bottle_no:'B1',bottle_id:'bottle-1',gross:12.5,tare:2,net:10.5,weight_source:'web_ble',weight_sampled_at:1792000000000,scale_session_id:'session-1',scale_stable_seq:2,
       scan_location:{status:'failed',captured_at:1792000000000,source:'mobile_bottle_scan',error_code:'permission_denied',error_message:'定位被拒绝'}}],
     backRows:[], depositRows:[{bottle_no:'B1'}], agentSaleRows:[] }
 }
 function harness(hooks = {}) {
+  const todayMonth = todayBjt().slice(0, 7)
+  const periods = [{_id:'period-2026-10',period:'2026-10',status:'open',version:1,revision:1}]
+  if (todayMonth !== '2026-10') periods.push({_id:'period-'+todayMonth,period:todayMonth,status:'open',version:1,revision:1})
   const tables = { crm_users:[{_id:'operator-1',token:'operator',role:'pda_operator',mobile_sale_defaults:{vehicle_id:'vehicle-test',vehicle_no:'TEST'}}, {_id:'admin',token:'admin',role:'superadmin'},
     {_id:'other',token:'other',role:'pda_operator'}, {_id:'reader',token:'reader',role:'user',page_permissions:{'/pages/pda/sale-create':{view:true,create:false}}}],
     crm_accounts:['1122','6001','1001'].map(code=>({_id:'account-'+code,code,name:'Synthetic '+code,type:code==='6001'?'revenue':'asset',direction:code==='6001'?'credit':'debit',level:1,parent_code:null,is_active:true,version:1})),
-    crm_periods:[{_id:'period-2026-10',period:'2026-10',status:'open',version:1,revision:1}],
+    crm_periods:periods,
     crm_customers:[{_id:'customer-1',name:'Synthetic customer',default_price_unit:'kg',default_unit_price:5,is_active:true}],
     crm_bottles:[{_id:'bottle-1',bottle_no:'B1',tare_weight:2,is_active:true,status:'in_station'}], crm_sale_records:[], [M.OPERATIONS]:[] }
   const h=database(tables,hooks), filename=path.join(ROOT,'uniCloud-alipay/cloudfunctions/crm-sale/index.js')
+  let TestDate = Date
+  if (hooks.now != null) {
+    const RealDate=Date, realStart=RealDate.now()
+    const baseNow=typeof hooks.now==='number' ? hooks.now : RealDate.parse(hooks.now)
+    const currentNow=()=>baseNow+(RealDate.now()-realStart)
+    TestDate=class extends RealDate {
+      constructor(...args){ super(...(args.length ? args : [currentNow()])) }
+      static now(){ return currentNow() }
+    }
+  }
   const context={exports:{},require:createRequire(filename),uniCloud:{database:()=>h.db,callFunction:async request=>{
     h.calls.push(clone(request)); if(hooks.cloud) return hooks.cloud(request)
     return {result:{code:0,data:{job_id:'test-job',done:true,status:'completed',applied_amount:0,unresolved_count:0}}}
-  }},console:{log(){},warn(){},error(){}}, Date,Math,Set,Map,Buffer,process,setTimeout,clearTimeout}
+  }},console:{log(){},warn(){},error(){}}, Date:TestDate,Math,Set,Map,Buffer,process,setTimeout,clearTimeout}
   vm.runInNewContext(fs.readFileSync(filename,'utf8'),context,{filename})
   return {...h,tables,invoke:(action,data,token='operator')=>context.exports.main({action,data,token},{}),
     input:(operation='mobile-test-0001')=>({operation_id:operation,payload:payload()})}
@@ -384,7 +398,7 @@ test('changing billing parent never moves the delivery site’s physical bottle 
   assert.equal(ctx.data.customer.effective_settlement_customer_id,'new-parent')
   assert.equal(ctx.data.customer.default_unit_price,9)
   h.tables.crm_sale_records.push({_id:'other-sale',customer_id:'new-parent',delivery_customer_id:'unrelated-site',date:'2026-10-01',out_items:[{bottle_no:'OTHER'}]})
-  const inventory=await h.invoke('getCustomerDepositV1',{customerId:'customer-1',date:'2026-10-29'})
+  const inventory=await h.invoke('getCustomerDepositV1',{customerId:'customer-1',date:todayBjt()})
   assert.equal(inventory.data.customer_id,'customer-1')
   assert.ok(!inventory.data.bottles.includes('OTHER'))
 })
@@ -853,7 +867,10 @@ test('rotating pilot records a real PDA sale and historical customer return atom
   assert.equal((await station('load',4,'bottle-1','B1','stale')).code,422)
   const legacy = await run('cargoBoard',{vehicleId:truck})
   assert.deepEqual(Array.from(legacy.data.history, r => r.direction),['unload','load'])
+  h.tables.crm_bottles.push({_id:'bottle-ordinary',bottle_no:'B9',tare_weight:2,is_active:true,status:'in_station'})
   const ordinary=h.input('ordinary-sale-0002')
+  ordinary.payload.outRows[0]={...ordinary.payload.outRows[0],bottle_id:'bottle-ordinary',bottle_no:'B9'}
+  ordinary.payload.depositRows=[{bottle_no:'B9'}]
   ordinary.payload.ignore_bottle_flow_warning=true
   const unaffected=await h.invoke('createMobileV1',ordinary)
   assert.equal(unaffected.code,0,JSON.stringify(unaffected))
@@ -1595,4 +1612,69 @@ test('station receipt survives a lost transaction acknowledgement and recovers o
  assert.equal(recovered.data.followup_state,'completed')
  assert.equal(h.calls.length,1)
  assert.equal(h.tables.crm_vehicle_cargo_batches.length,1)
+})
+
+test('mobile sale business date guard blocks stale/future dates, allows midnight grace, preserves idempotency and admin override', async () => {
+  const staleInputOf = (h, op, date = '2026-10-15') => {
+    const inp = h.input(op)
+    inp.payload.base.date = date
+    return inp
+  }
+  // 1. 普通账号次日 09:25 提交前一天日期 → 拒绝且零写入
+  const stale = harness({ now: '2026-10-16T09:25:00+08:00' })
+  const staleInput = staleInputOf(stale, 'mobile-date-stale-01', '2026-10-15')
+  staleInput.payload.outRows[0].weight_sampled_at = Date.parse('2026-10-16T09:23:00+08:00')
+  const staleRes = await stale.invoke('createMobileV1', staleInput)
+  assert.equal(staleRes.code, 400)
+  assert.equal(staleRes.error_code, 'MOBILE_SALE_STALE_DATE')
+  assert.equal(staleRes.data.source_saved, false)
+  assert.equal(stale.tables.crm_sale_records.length, 0)
+  assert.equal(stale.tables[M.OPERATIONS].length, 0)
+
+  // 2. 普通账号提交未来日期 → 拒绝且零写入
+  const future = harness({ now: '2026-10-14T10:00:00+08:00' })
+  const futureRes = await future.invoke('createMobileV1', staleInputOf(future, 'mobile-date-future-01', '2026-10-15'))
+  assert.equal(futureRes.code, 400)
+  assert.equal(futureRes.error_code, 'MOBILE_SALE_INVALID_DATE')
+  assert.equal(future.tables.crm_sale_records.length, 0)
+
+  // 3. 跨午夜 00:15 宽限期内：昨天 23:55 称重 → 放行；今天 00:10 称重却写昨天日期 → 拒绝
+  const grace = harness({ now: '2026-10-16T00:15:00+08:00' })
+  const graceOk = staleInputOf(grace, 'mobile-date-grace-ok', '2026-10-15')
+  graceOk.payload.outRows[0].weight_sampled_at = Date.parse('2026-10-15T23:55:00+08:00')
+  assert.equal((await grace.invoke('createMobileV1', graceOk)).code, 0)
+
+  const graceBad = staleInputOf(grace, 'mobile-date-grace-bad', '2026-10-15')
+  graceBad.payload.outRows[0].weight_sampled_at = Date.parse('2026-10-16T00:10:00+08:00')
+  graceBad.payload.outRows[0].scan_location.captured_at = Date.parse('2026-10-16T00:10:00+08:00')
+  const graceBadRes = await grace.invoke('createMobileV1', graceBad)
+  assert.equal(graceBadRes.code, 400)
+  assert.equal(graceBadRes.error_code, 'MOBILE_SALE_STALE_DATE')
+
+  // 4. 管理员历史日期放行 + 已有操作号跨天幂等重试不受影响
+  const adminRes = await stale.invoke('createMobileV1', staleInputOf(stale, 'mobile-date-admin-01', '2026-10-15'), 'admin')
+  assert.equal(adminRes.code, 0)
+
+  const idem = harness({ now: '2026-10-15T23:50:00+08:00' })
+  const idemInput = staleInputOf(idem, 'mobile-date-idem-01', '2026-10-15')
+  const created = await idem.invoke('createMobileV1', idemInput)
+  assert.equal(created.code, 0)
+  const retry = await idem.invoke('createMobileV1', idemInput)
+  assert.equal(retry.code, 0)
+  assert.equal(retry.data.sale_id, created.data.sale_id)
+
+  // 5. 销售日期早于灌装标签日期 → 拒绝
+  const fillDate = harness({
+    now: '2026-10-15T10:00:00+08:00',
+    cloud: async req => req.name === 'crm-filling' && req.data?.action === 'resolveFillingLabelV1'
+      ? { result: { code: 0, data: { filling_id: 'fill-later', operation_id: 'fill-op-later', source_version: 1, label_token: 'b'.repeat(48), bottle_no: 'B1', tare_weight: 2, gross_weight: 12.5, net_weight: 10.5, filling_time: '2026-10-16 08:00' } } }
+      : { result: { code: 0, data: { job_id: 'test-job', done: true, status: 'completed', applied_amount: 0, unresolved_count: 0 } } }
+  })
+  fillDate.tables.crm_fillings = [{ _id: 'fill-later', operation_id: 'fill-op-later', source_version: 1, bottle_no: 'B1', date: '2026-10-16', created_at: 100 }]
+  const fillInput = staleInputOf(fillDate, 'mobile-date-fill-01', '2026-10-15')
+  fillInput.payload.outRows[0] = { bottle_no: 'B1', bottle_id: 'bottle-1', gross: 12.5, tare: 2, net: 10.5, weight_source: 'filling_reweigh', filling_label_token: 'b'.repeat(48) }
+  const fillRes = await fillDate.invoke('createMobileV1', fillInput)
+  assert.equal(fillRes.code, 400)
+  assert.equal(fillRes.error_code, 'MOBILE_SALE_STALE_DATE')
+  assert.equal(fillDate.tables.crm_sale_records.length, 0)
 })

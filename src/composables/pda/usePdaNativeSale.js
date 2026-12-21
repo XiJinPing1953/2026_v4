@@ -22,7 +22,7 @@ import {
 	normalizePdaScanLocation
 } from '@/services/pda/location'
 import { validatePdaBottleSaleForm } from '@/services/pda/sale'
-import { normalizeBottleNo } from '@/services/pda/shared'
+import { normalizeBottleNo, todayDate } from '@/services/pda/shared'
 
 export function isNativeSaleRowWeighed(row, type) {
 	return Boolean(row?.bottleId && row?.bottleNo && row?.weightSource && Number(row.gross) > 0
@@ -374,6 +374,7 @@ export function usePdaNativeSale({ locate, stopLocation }) {
 	}
 	async function go(next) {
 		if (!editable() || next < (form.value.appendSource ? 2 : 1) || next > 4) return false
+		sale.syncDefaultDateIfUntouched()
 		if (next < step.value) { selectStep(next); return true }
 		if (next !== step.value + 1) return false
 		if ((next === 2 && form.value.customerId) || next === 4) {
@@ -451,6 +452,20 @@ export function usePdaNativeSale({ locate, stopLocation }) {
 		if (!retry && (step.value !== 4 || locked.value)) return false
 		freeze(); error.value = ''
 		const ticket = context()
+		if (!retry && !form.value.appendSource && !sale.submissionFrozen.value) {
+			const today = todayDate()
+			if (form.value.date && today && form.value.date !== today) {
+				busy.value = true
+				let confirmedDate = false
+				try {
+					confirmedDate = await confirm(
+						'销售日期不是今天',
+						`当前销售日期为 ${form.value.date}，今天是 ${today}。如果这是今天现场送气，请点取消并改为今天；确认要按 ${form.value.date} 保存吗？`
+					)
+				} finally { busy.value = false }
+				if (!confirmedDate || !same(ticket)) return false
+			}
+		}
 		let result = await sale.submit()
 		if (!active.value || !ownerMatches()) return false
 		if (result?.error_code === 'MOBILE_SALE_PRICING_CHANGED' && result.data?.source_saved === false && same(ticket)) {

@@ -25,7 +25,7 @@ const dbCmd = db.command
 const { createService: createMobileSaleService } = require('./mobileSaleCreate')
 const { createMobileSaleContext } = require('./mobileSaleContext')
 const mobileSaleContext = createMobileSaleContext({ db, resolveCustomerRefs: resolveSaleCustomerRefs, resolvePricing: resolveSaleDefaultPricing, hasPermission: (...args) => hasPagePermission(...args), isAdmin: user => isSuperAdmin(user) })
-const mobileSaleService = createMobileSaleService({ db, createSale: createV2, resolveCustomerRefs: resolveSaleCustomerRefs, resolvePricing: resolveSaleDefaultPricing, isAdmin: user => isSuperAdmin(user), verifyFillingLabel: (data, token) => uniCloud.callFunction({ name:'crm-filling', data:{ action:'resolveFillingLabelV1', data, token } }) })
+const mobileSaleService = createMobileSaleService({ db, createSale: createV2, resolveCustomerRefs: resolveSaleCustomerRefs, resolvePricing: resolveSaleDefaultPricing, isAdmin: user => isSuperAdmin(user), now: () => Date.now(), verifyFillingLabel: (data, token) => uniCloud.callFunction({ name:'crm-filling', data:{ action:'resolveFillingLabelV1', data, token } }) })
 const {
 	fetchHiddenCustomerIds,
 	docIsHiddenCustomer

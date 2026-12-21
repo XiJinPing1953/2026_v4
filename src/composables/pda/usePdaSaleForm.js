@@ -22,7 +22,7 @@ import {
 } from '@/services/pda/sale'
 import { PDA_BLE_SCALE_DISPLAY_DECIMALS, PDA_BLE_SCALE_DIVISION_STEP_KG, quantizeBleScaleWeightKg } from '@/services/pda/bleScale'
 import { normalizePdaScanLocation } from '@/services/pda/location'
-import { normalizeBottleNo, normalizeText, toNumber } from '@/services/pda/shared'
+import { normalizeBottleNo, normalizeText, toNumber, todayDate } from '@/services/pda/shared'
 import { canReleaseMobileSubmission, cloneMobileSale, createMobileSaleDraftStore, createMobileSaleId, mobileSaleReceipt } from '@/services/pda/mobileSaleDraft'
 
 const SCALE_SAMPLE_MAX_AGE_MS = 3000
@@ -412,10 +412,35 @@ export function usePdaSaleForm(initialValues = {}, printing = null) {
 		}).catch(() => false)
 	}
 	function networkChanged(state) { online = state.isConnected !== false; restartContext() }
+	function syncDefaultDateIfUntouched() {
+		if (form.value.appendSource || frozenSubmission.value || receipt.value || draftStatus.value.available || !canEdit()) return false
+		const draft = { draftId, vehicleTicket, claimRequested, defaultsAtStart, form: form.value, customer: selectedCustomer.value, step: draftStep.value, ...(pdaStep.value ? { pdaStep: pdaStep.value } : {}), submission: frozenSubmission.value, receipt: receipt.value }
+		if (hasDraftInput(draft, defaultsAtStart)) return false
+		const today = todayDate()
+		if (!today || form.value.date !== defaultsAtStart.date || form.value.date === today) return false
+		form.value.date = today
+		defaultsAtStart = { ...defaultsAtStart, date: today }
+		return true
+	}
+
+	function resetDateToToday() {
+		if (form.value.appendSource || !canEdit()) return false
+		const today = todayDate()
+		if (!today) return false
+		form.value.date = today
+		defaultsAtStart = { ...defaultsAtStart, date: today }
+		persistDraft()
+		return true
+	}
+
 	function setForeground(value) {
 		if (foreground === value) return
 		foreground = value
-		if (value) { online = !isOffline(); uni.onNetworkStatusChange?.(networkChanged) }
+		if (value) {
+			syncDefaultDateIfUntouched()
+			online = !isOffline()
+			uni.onNetworkStatusChange?.(networkChanged)
+		}
 		else uni.offNetworkStatusChange?.(networkChanged)
 		restartContext()
 	}
@@ -480,6 +505,7 @@ export function usePdaSaleForm(initialValues = {}, printing = null) {
 
 	function applySelectedCustomer(customer) {
 		if (!canEdit()) return
+		syncDefaultDateIfUntouched()
 		termsNotice.value = ''
 		selectedCustomer.value = customer || null
 		form.value.customerId = normalizeText(customer?._id)
@@ -520,6 +546,7 @@ export function usePdaSaleForm(initialValues = {}, printing = null) {
 
 	function setCustomerKeyword(keyword = '') {
 		if (!canEdit()) return
+		syncDefaultDateIfUntouched()
 		const text = normalizeText(keyword)
 		const currentName = normalizeText(selectedCustomer.value?.name)
 		customerKeyword.value = text
@@ -970,6 +997,7 @@ export function usePdaSaleForm(initialValues = {}, printing = null) {
 
 	return {
 		crewNotice, crewSyncing, contextIssue, vehicleRevoked, termsNotice, vehicleNotice, boundVehicleOnly, claimVehicle, releaseVehicle, restartContext, setForeground,
+		syncDefaultDateIfUntouched, resetDateToToday,
 		invalidateAsyncWork,
 		openAppend, getDraftId: () => draftId,
 		pdaStep,
