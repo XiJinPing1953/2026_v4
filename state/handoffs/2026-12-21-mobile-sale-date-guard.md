@@ -27,4 +27,12 @@
   - 回归测试：`scripts/mobileSaleCreate.test.cjs`、`scripts/mobileSaleDraft.test.cjs`、`scripts/pdaNativeSale.test.cjs` 共 **152/152 通过**。
   - `crm-sale` 云函数已发布至支付宝正式空间 `env-00jxuffegf2n`（审计包 `outputs/trust-audit/2026-12-21-mobile-sale-date-guard/`）：`before === preupload` 36/36 SHA-256 一致；仅替换 `index.js`（`83d4a01f8774` → `91337921c83a`）与 `mobileSaleCreate.js`（`2c68372da588` → `f9954c8a84f8`）；上传后 `readback === candidate` **36/36 SHA-256 全量一致**；线上只读真接口 `listV2` 与 `getCustomerDepositV1` 回放 `code: 0`。
   - 未改数据库结构/索引；未修改历史销售单与账务。
-  - 客户端发布边界：服务端已强制兜底，不升级旧手机也能立即拦截隔夜旧日期写入；新版 PDA 完整 APK+WGT（需升版 1.0.107/208 并按 `docs/PDA_RELEASE.md` 同版双发）与 H5 前端按需另行发布。
+
+## 三、PDA WGT 热更新 1.0.107（208）发布与双域回读
+
+- 版本与范围：`versionName: "1.0.107"`、`versionCode: 208`，适配现有底包 `minNativeVersion: "1.0.90"` ～ `maxNativeVersion: "1.0.106"`。
+- 包校验：`verifyPdaWgtCloud.py` 校验 appid（`__UNI__756A841`）、版本（`1.0.107`）与正式云空间 `env-00jxuffegf2n` 初始化通过；与线上 1.0.106 WGT 文件数完全一致（51/51，无增删）。
+- 审计与回读（`outputs/trust-audit/pda-wgt-1.0.107-20261221/release-readback.json`）：
+  - `crm-pda-1.0.107-861831cb1717.wgt`（`646,965` 字节，SHA-256 `861831cb1717d628d281ca32642ca5b00189f7ed4ea8fe2033f291643a7ab053`）：双域（`env-00jxuffegf2n-static.normal.cloudstatic.cn`、`xintuonengyuan.com`）HTTP 200 与 SHA-256 一致；
+  - `pda-updates/latest.json`（`546` 字节，SHA-256 `7118a64f5dc07f95292ed5894247557fb35c507431387da68f88d87c631b957e`）：双域 HTTP 200 与 SHA-256 一致；
+  - 完整 APK 仍保持 `1.0.106 / 207` 未变更；真机点击「检查更新」升级及现场验收待进行。
