@@ -103,7 +103,11 @@ const PAGE_ACTION_RULES = {
 	batchUpdateInspectionV1: [{ pagePath: '/pages/bottle/list', action: 'update' }],
 	batchUpdateInspectionV2: [{ pagePath: '/pages/bottle/inspection', action: 'update' }],
 	rebuildCurrentStatusV1: [{ pagePath: '/pages/bottle/list', action: 'update' }],
-	backfillRegFieldsV1: [{ pagePath: '/pages/bottle/list', action: 'update' }]
+	backfillRegFieldsV1: [{ pagePath: '/pages/bottle/list', action: 'update' }],
+	cyclePolicyGetV1: [
+		{ pagePath: '/pages/bottle/loss', action: 'view' },
+		{ pagePath: '/pages/bottle/list', action: 'view' }
+	]
 }
 const SUPERADMIN_ONLY_ACTIONS = [
 	'repairGaugeCyclesV1',
@@ -113,7 +117,10 @@ const SUPERADMIN_ONLY_ACTIONS = [
 	'auditUniqueFieldsV1',
 	'rebuildCurrentStatusV1',
 	'cleanupDuplicatesV1',
-	'backfillRegFieldsV1'
+	'backfillRegFieldsV1',
+	'cycleAdminResetV1',
+	'cyclePolicyUpdateV1',
+	'cycleBootstrapRunV1'
 ]
 
 async function getUserByToken(token) {
@@ -3233,6 +3240,10 @@ exports.main = async (event, context) => {
 	if (action === 'backfillRegFieldsV1') return backfillRegFieldsV1(user, data, requestId)
 	if (action === 'auditUniqueFieldsV1') return auditUniqueFieldsV1(user, data)
 	if (action === 'cleanupDuplicatesV1') return cleanupDuplicatesV1(user, data, requestId)
+	if (action === 'cycleAdminResetV1') return require('./cycleAdminOps').createCycleAdminOps({ db, recordLog }).cycleAdminResetV1(user, data, requestId)
+	if (action === 'cyclePolicyGetV1') return require('./cycleAdminOps').createCycleAdminOps({ db, recordLog }).cyclePolicyGetV1(user)
+	if (action === 'cyclePolicyUpdateV1') return require('./cycleAdminOps').createCycleAdminOps({ db, recordLog }).cyclePolicyUpdateV1(user, data, requestId)
+	if (action === 'cycleBootstrapRunV1') return require('./cycleAdminOps').createCycleAdminOps({ db, recordLog }).cycleBootstrapRunV1(user, data, requestId)
 
 	return { code: 400, msg: '未知 action' }
 }

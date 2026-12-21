@@ -341,7 +341,7 @@ test('empty recovery queue does not scan or change historical source or accounti
   const snapshot = JSON.stringify(h.tables)
   await h.drain()
   assert.equal(JSON.stringify(h.tables), snapshot); assert.equal(h.writes.length, 0)
-  assert.deepEqual([...new Set(reads)], ['crm_web_sale_operations'])
+  assert.deepEqual([...new Set(reads)], ['crm_web_sale_operations', 'crm_sale_delete_tasks'])
 })
 
 test('updateV2 preserves authoritative row scan_location for legacy clients, respects managed omissions and clears on car change', async () => {
@@ -510,7 +510,9 @@ test('backdated physical sale and a standalone deposit respect later physical mo
   const h = make()
   const row = h.tables.crm_bottles[0]
   row.bottle_no = '348'
-  const event = { _id: 'later', type: 'out', date: '2026-11-15', event_at: 1794700800000,
+  const futureMs = Date.now() + 30 * 86400000
+  const futureDate = new Date(futureMs + 8 * 3600000).toISOString().slice(0, 10)
+  const event = { _id: 'later', type: 'out', date: futureDate, event_at: futureMs,
     bottle_no: 348, customer_id: 'other', customer_name: 'Other delivery site' }
   h.tables.crm_bottle_movements = [event]
   const data = input(h)

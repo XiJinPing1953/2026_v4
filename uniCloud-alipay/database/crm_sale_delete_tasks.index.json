@@ -1,0 +1,35 @@
+[
+  {
+    "IndexName": "idx_sale_delete_tasks_status_updated",
+    "MgoKeySchema": {
+      "MgoIndexKeys": [
+        { "Name": "status", "Direction": "1" },
+        { "Name": "updated_at", "Direction": "1" }
+      ],
+      "MgoIsUnique": false
+    }
+  },
+  {
+    "IndexName": "idx_sale_delete_tasks_status_retry",
+    "MgoKeySchema": {
+      "MgoIndexKeys": [
+        { "Name": "status", "Direction": "1" },
+        { "Name": "next_retry_at", "Direction": "1" },
+        { "Name": "updated_at", "Direction": "1" }
+      ],
+      "MgoIsUnique": false
+    }
+  },
+  {
+    "IndexName": "idx_sale_delete_due_cursor",
+    "MgoKeySchema": {
+      "MgoIndexKeys": [
+        { "Name": "status", "Direction": "1" },
+        { "Name": "_id", "Direction": "1" },
+        { "Name": "next_retry_at", "Direction": "1" },
+        { "Name": "lease_until", "Direction": "1" }
+      ],
+      "MgoIsUnique": false
+    }
+  }
+]

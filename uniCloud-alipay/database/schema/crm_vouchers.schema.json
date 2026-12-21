@@ -21,7 +21,7 @@
     "period": { "bsonType": "string" },
     "voucher_no": { "bsonType": "string" },
     "summary": { "bsonType": "string" },
-    "status": { "bsonType": "string", "enum": ["draft", "posted"] },
+    "status": { "bsonType": "string", "enum": ["draft", "posted", "deleting"] },
     "total_debit": { "bsonType": "number" },
     "total_credit": { "bsonType": "number" },
     "created_at": { "bsonType": "number" },

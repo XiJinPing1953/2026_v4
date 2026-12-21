@@ -66,9 +66,29 @@
           "saleId": { "bsonType": "string" },
           "fillingId": {
             "bsonType": "string"
+          },
+          "physicalAt": {
+            "bsonType": "number"
+          },
+          "pilotRevision": {
+            "bsonType": "number"
           }
         }
       }
+    },
+    "phoneStation": { "bsonType": "bool" },
+    "reversalOfDirection": {
+      "bsonType": "string"
+    },
+    "reversedBatchId": {
+      "bsonType": "string"
+    },
+    "saleChannel": {
+      "bsonType": "string"
+    },
+    "bottleKinds": {
+      "description": "卸车时最终判定的各钢瓶满空类型映射 (bottleId -> full|empty)",
+      "bsonType": "object"
     },
     "onboardBottles": {
       "description": "本批装车完成时的车上清单，随原单保存供两联打印。",

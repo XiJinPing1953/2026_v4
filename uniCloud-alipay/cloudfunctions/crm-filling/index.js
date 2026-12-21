@@ -1,4 +1,5 @@
 'use strict'
+const { createTxDeadlineMs, assertTxWithinBudget } = require('./bottleCycleReplayLocal')
 const { authorizeMobileSaleEffect } = require('./mobileSaleEffectsLocal')
 
 const { inventoryTon, kgToTon } = require('./gasInventoryPrecisionLocal')
@@ -567,10 +568,11 @@ function buildFillingGasMovementPayload({ sourceId, date, bottleNo = '', recordT
 	}
 }
 
-async function replaceGasInventoryMovementForFilling({ sourceId, date, bottleNo = '', recordType, fillWeight, remark = '', now = Date.now(), user = null }) {
+async function replaceGasInventoryMovementForFilling({ sourceId, date, bottleNo = '', recordType, fillWeight, remark = '', now = Date.now(), user = null, txOrDb = db }) {
 	const normalizedSourceId = normalizeString(sourceId)
 	if (!normalizedSourceId) return
-	await gasInventoryMovements.where({ source_type: 'filling', source_id: normalizedSourceId }).remove()
+	const col = txOrDb.collection('crm_gas_inventory_movements')
+	await col.where({ source_type: 'filling', source_id: normalizedSourceId }).remove()
 	const payload = buildFillingGasMovementPayload({
 		sourceId: normalizedSourceId,
 		date,
@@ -582,18 +584,29 @@ async function replaceGasInventoryMovementForFilling({ sourceId, date, bottleNo 
 		user
 	})
 	if (!payload) return
-	await gasInventoryMovements.add(payload)
+	await col.add(payload)
 }
 
-async function updateGasInventoryMovementDateForFilling({ sourceId, date, now = Date.now() }) {
+async function updateGasInventoryMovementDateForFilling({ sourceId, liveRow, date, now = Date.now(), txOrDb = db }) {
 	const normalizedSourceId = normalizeString(sourceId)
 	if (!normalizedSourceId) return
-	await gasInventoryMovements
+	const col = txOrDb.collection('crm_gas_inventory_movements')
+	const existingRes = await col.where({ source_type: 'filling', source_id: normalizedSourceId }).limit(5).get()
+	const existingRows = Array.isArray(existingRes?.data) ? existingRes.data : []
+	const required = Boolean(buildFillingGasMovementPayload({ sourceId, date, recordType: liveRow.record_type, fillWeight: liveRow.fill_weight }))
+	if (!Array.isArray(existingRes?.data) || existingRows.length !== Number(required)) {
+		throw Object.assign(new Error('库存流水缺失或重复，请先核对原灌装单'), { code: 409, cycleCode: 409 })
+	}
+	if (!required) return
+	const upd = await col
 		.where({ source_type: 'filling', source_id: normalizedSourceId })
 		.update({
 			event_day: normalizeEventDay(date, now),
 			event_at: parseEventAt(date, now)
 		})
+	if (upd?.updated !== 1) {
+		throw Object.assign(new Error('库存流水日期更新受并发影响，请重试'), { code: 409, cycleCode: 409 })
+	}
 }
 
 async function removeGasInventoryMovementForFilling(sourceId) {
@@ -1063,6 +1076,7 @@ async function fetchFillingsByWhere(where, limit = BATCH_UPDATE_LIMIT) {
 				actual_net_weight: true,
 				created_at: true,
 				updated_at: true,
+				source_version: true,
 				created_by: true,
 				created_by_name: true
 			})
@@ -2301,6 +2315,7 @@ async function writeFillingStartLossAdjustment(fillingId, desired, guard = null)
 			const count = Number(removed && removed.deleted) || 0
 			return { write: count ? 'removed' : 'unchanged', docs_removed: count, docs_created: 0 }
 		}
+		const deadline = createTxDeadlineMs()
 		const tx = await db.startTransaction()
 		let existingInTx = []
 		try {
@@ -2316,6 +2331,7 @@ async function writeFillingStartLossAdjustment(fillingId, desired, guard = null)
 				if (fillingInDb) {
 					const dbFillingGen = Math.max(Number(fillingInDb.updated_at || 0), Number(fillingInDb.created_at || 0))
 					if (dbFillingGen > guard.fillingGen) {
+						assertTxWithinBudget(deadline, '上秤差')
 						await tx.commit()
 						return { write: 'unchanged', docs_removed: 0, docs_created: 0, stale: true, reason: 'filling_input_stale' }
 					}
@@ -2325,6 +2341,7 @@ async function writeFillingStartLossAdjustment(fillingId, desired, guard = null)
 				// corrupt (for example a copied adjustment) and must not block repair
 				// when the transaction has confirmed this input is still current.
 				if (!fillingInDb && existingFillingGen > guard.fillingGen) {
+					assertTxWithinBudget(deadline, '上秤差')
 					await tx.commit()
 					return { write: 'unchanged', docs_removed: 0, docs_created: 0, stale: true }
 				}
@@ -2336,6 +2353,7 @@ async function writeFillingStartLossAdjustment(fillingId, desired, guard = null)
 					const basisStillValid = saleDoc && saleDoc._id &&
 						pickBasisFromSaleDocByBottleNo(saleDoc, normalizeBottleNo(guard.bottleNo), guard.fillingDate) != null
 					if (basisStillValid) {
+						assertTxWithinBudget(deadline, '上秤差')
 						await tx.commit()
 						return { write: 'unchanged', docs_removed: 0, docs_created: 0, stale: true }
 					}
@@ -2345,6 +2363,7 @@ async function writeFillingStartLossAdjustment(fillingId, desired, guard = null)
 				const removed = await collection.doc(row._id).remove()
 				if (Number(removed && removed.deleted) !== 1) throw new Error('上秤差派生流水已被并发修改，稍后重试')
 			}
+			assertTxWithinBudget(deadline, '上秤差')
 			await tx.commit()
 		} catch (error) {
 			await tx.rollback().catch(() => {})
@@ -2363,6 +2382,7 @@ async function writeFillingStartLossAdjustment(fillingId, desired, guard = null)
 	}
 	const id = startLossAdjustId(fillingId)
 	const keep = desired ? existing.find((row) => row._id === id) : null
+	const deadline = createTxDeadlineMs()
 	const tx = await db.startTransaction()
 	let existingInTx = []
 	try {
@@ -2382,6 +2402,7 @@ async function writeFillingStartLossAdjustment(fillingId, desired, guard = null)
 			if (fillingInDb) {
 				const dbFillingGen = Math.max(Number(fillingInDb.updated_at || 0), Number(fillingInDb.created_at || 0))
 				if (dbFillingGen > desiredFillingGen) {
+					assertTxWithinBudget(deadline, '上秤差')
 					await tx.commit()
 					return { write: 'unchanged', docs_removed: 0, docs_created: 0, stale: true, reason: 'filling_input_stale' }
 				}
@@ -2391,6 +2412,7 @@ async function writeFillingStartLossAdjustment(fillingId, desired, guard = null)
 			if (existingInTx.length === 1) {
 				const existingFillingGen = Number(existingInTx[0].context?.filling_generation || 0)
 				if (!fillingInDb && existingFillingGen > desiredFillingGen) {
+					assertTxWithinBudget(deadline, '上秤差')
 					await tx.commit()
 					return { write: 'unchanged', docs_removed: 0, docs_created: 0, adjust_id: existingInTx[0]._id, stale: true }
 				}
@@ -2406,6 +2428,7 @@ async function writeFillingStartLossAdjustment(fillingId, desired, guard = null)
 					const basisStillValid = saleDoc && saleDoc._id &&
 						pickBasisFromSaleDocByBottleNo(saleDoc, normalizeBottleNo(guard.bottleNo), guard.fillingDate) != null
 					if (basisStillValid) {
+						assertTxWithinBudget(deadline, '上秤差')
 						await tx.commit()
 						return { write: 'unchanged', docs_removed: 0, docs_created: 0, adjust_id: existingInTx[0]._id, stale: true }
 					}
@@ -2425,6 +2448,7 @@ async function writeFillingStartLossAdjustment(fillingId, desired, guard = null)
 		} else if (desired) {
 			await collection.add({ ...desired, _id: id })
 		}
+		assertTxWithinBudget(deadline, '上秤差')
 		await tx.commit()
 	} catch (error) {
 		await tx.rollback().catch(() => {})
@@ -2463,6 +2487,15 @@ async function replaceFillingStartLossAdjustmentForDoc(fillingDoc = {}, user = n
 	}
 	if (!isInventoryLinkedRecordType(recordType)) return finish({ status: 'skipped', reason: 'record_type_not_inventory_linked' })
 	if (!bottleNo || !date) return finish({ status: 'skipped', reason: 'missing_bottle_or_date' })
+	// Single authoritative cutover guard for ALL start-loss callers (sync, update, batch date adjust, sale job).
+	// P0-07: Use finish(..., null) so moving a filling across cutoff_day cleans up any leftover unapproved legacy start-loss adjustment!
+	if (!confirmedBasis && !ctx?.deferred) {
+		const cycleStore = require('./bottleCycleStoreLocal')
+		const cutover = await cycleStore.filterLegacyBottleNosByCutover(db, dbCmd, [bottleNo], date)
+		if (cutover.legacyBottleNos.length === 0) {
+			return finish({ status: 'skipped', reason: 'migrated_to_bottle_cycle_closure', bottle_no: bottleNo }, null)
+		}
+	}
 	if (!(typeof weightStart === 'number' && Number.isFinite(weightStart) && weightStart > 0)) {
 		return finish({ status: 'skipped', reason: 'missing_weight_start' })
 	}
@@ -3260,10 +3293,13 @@ async function createV1(user, data, requestId, token) {
 			return { code: 409, msg: '同日期同瓶号记录已存在，请勿重复录入' }
 		}
 	}
-	const bottleFlowWarningResult = inventoryLinked && bottleNo
+	const createWarningBottleNos = inventoryLinked && bottleNo
+		? (await require('./bottleCycleStoreLocal').filterLegacyBottleNosByCutover(db, dbCmd, [bottleNo], date)).legacyBottleNos
+		: []
+	const bottleFlowWarningResult = createWarningBottleNos.length
 		? await collectFillingBottleFlowWarningsSafely({
 			date,
-			bottleNos: [bottleNo]
+			bottleNos: createWarningBottleNos
 		})
 		: { ok: true, data: [] }
 	if (!bottleFlowWarningResult.ok) return bottleFlowWarningResult
@@ -3307,6 +3343,52 @@ async function createV1(user, data, requestId, token) {
 		bottle_flow_warning_overridden: ignoreBottleFlowWarning && bottleFlowWarnings.length > 0,
 		bottle_flow_warning_count: bottleFlowWarnings.length
 	})
+}
+
+function firstTxDoc(res) {
+	return (Array.isArray(res?.data) ? res.data[0] : res?.data) || null
+}
+
+async function rebuildFillingCyclesByNosInTx(tx, bottleNos = [], deadlineMs = 0) {
+	const uniqueNos = [...new Set((bottleNos || []).map(no => normalizeBottleNo(no)).filter(Boolean))]
+	if (!uniqueNos.length) return
+	const cycleStore = require('./bottleCycleStoreLocal')
+	const policy = await cycleStore.readPolicy(tx)
+	if (policy.enabled === false) return
+	const replayMod = require('./bottleCycleReplayLocal')
+	for (const no of uniqueNos) {
+		const nums = /^\d+$/.test(no) ? [no, Number(no)] : [no]
+		const bRes = await tx.collection('crm_bottles').where({ bottle_no: dbCmd.in(nums) }).limit(2).get()
+		const bList = Array.isArray(bRes?.data) ? bRes.data : []
+		if (bList.length > 1) {
+			throw Object.assign(new Error(`瓶号 ${no} 存在多个档案，已中止并回滚闭环重放`), { code: 409, cycleCode: 409 })
+		}
+		if (bList.length === 0) {
+			const headRes = await tx.collection(cycleStore.COLLECTIONS.HEADS).where({ bottle_no: no }).limit(1).get()
+			if ((headRes?.data || []).length > 0) {
+				throw Object.assign(new Error(`瓶号 ${no} 存在闭环头表但缺少钢瓶档案，无法安全重放`), { code: 409, cycleCode: 409 })
+			}
+			continue
+		}
+		await replayMod.rebuildBottleCycleInTx(tx, dbCmd, bList[0], { policy, deadlineMs })
+	}
+}
+
+async function runInFillingTx(work) {
+	if (typeof db.startTransaction !== 'function') {
+		throw Object.assign(new Error('灌装源单与派生同步必须在数据库事务内执行'), { code: 500, cycleCode: 500 })
+	}
+	const deadlineMs = createTxDeadlineMs()
+	const tx = await db.startTransaction()
+	try {
+		const res = await work(tx, deadlineMs)
+		assertTxWithinBudget(deadlineMs, '灌装更新')
+		await tx.commit()
+		return res
+	} catch (error) {
+		await tx.rollback().catch(() => {})
+		throw error
+	}
 }
 
 async function updateV1(user, data, requestId, token) {
@@ -3375,10 +3457,13 @@ async function updateV1(user, data, requestId, token) {
 			return { code: 409, msg: '同日期同瓶号记录已存在，请修改日期或瓶号' }
 		}
 	}
-	const bottleFlowWarningResult = inventoryLinked && bottleNo
+	const updateWarningBottleNos = inventoryLinked && bottleNo
+		? (await require('./bottleCycleStoreLocal').filterLegacyBottleNosByCutover(db, dbCmd, [bottleNo], date)).legacyBottleNos
+		: []
+	const bottleFlowWarningResult = updateWarningBottleNos.length
 		? await collectFillingBottleFlowWarningsSafely({
 			date,
-			bottleNos: [bottleNo],
+			bottleNos: updateWarningBottleNos,
 			excludeFillingId: id
 		})
 		: { ok: true, data: [] }
@@ -3402,51 +3487,76 @@ async function updateV1(user, data, requestId, token) {
 		updated_at: now,
 		source_version: Number(oldDoc.source_version || 0) + 1
 	}
-	if (weighingCorrection.fields) {
-		const res = await fillings.where({
-			_id: id,
-			source_version: oldDoc.source_version == null ? dbCmd.exists(false) : oldDoc.source_version,
-			updated_at: oldDoc.updated_at == null ? dbCmd.exists(false) : oldDoc.updated_at
-		}).update(updateDoc)
-		if (!Number(res.updated)) return { code: 409, msg: '原记录已变化，请重新核对' }
-	} else {
-		await fillings.doc(id).update(updateDoc)
-	}
-
+	const cycleAffectedNos = []
+	if (oldInventoryLinked && oldBottleNo) cycleAffectedNos.push(oldBottleNo)
+	if (inventoryLinked && bottleNo) cycleAffectedNos.push(bottleNo)
+	const cycleRelevantChanged = Boolean(
+		weighingCorrection.fields
+		|| oldDoc.date !== date
+		|| oldDoc.filling_time !== fillingTime
+		|| oldBottleNo !== bottleNo
+		|| oldRecordType !== recordType
+		|| Number(oldDoc.fill_weight) !== Number(fillWeight)
+	)
 	const movementEventDay = normalizeEventDay(date, now)
 	const movementEventAt = parseEventAt(fillingTime || date, now)
-	await movements.where({ source_id: id, type: 'fill' }).remove()
-	if (inventoryLinked && bottleNo) {
-		await movements.add({
-			bottle_no: bottleNo,
-			type: 'fill',
-			date,
-			event_day: movementEventDay,
-			event_at: movementEventAt,
-			type_order: 20,
-			source_type: 'filling',
-			source_id: id,
-			customer_id: null,
-			customer_name: '',
-			net_weight: fillWeight,
-			loss_weight: null,
-			note: normalizeString(data.note || updateDoc.remark),
-			created_at: now,
-			created_by: user?._id || null,
-			created_by_name: user?.username || ''
+	const noteText = normalizeString(data.note || updateDoc.remark)
+	try {
+		// R4-05: Keep source filling CAS, fill bottle movement, gas inventory movement, and bottle cycle replay in ONE atomic tx!
+		await runInFillingTx(async (tx, deadlineMs) => {
+			const txFillings = tx.collection('crm_fillings')
+			const res = await txFillings.where({
+				_id: id,
+				source_version: oldDoc.source_version == null ? dbCmd.exists(false) : oldDoc.source_version,
+				updated_at: oldDoc.updated_at == null ? dbCmd.exists(false) : oldDoc.updated_at
+			}).update(updateDoc)
+			if (Number(res?.updated) !== 1) {
+				throw Object.assign(new Error('原记录已变化，请重新核对'), { code: 409, cycleCode: 409 })
+			}
+			const txMov = tx.collection('crm_bottle_movements')
+			await txMov.where({ source_id: id, type: 'fill' }).remove()
+			if (inventoryLinked && bottleNo) {
+				await txMov.add({
+					bottle_no: bottleNo,
+					type: 'fill',
+					date,
+					event_day: movementEventDay,
+					event_at: movementEventAt,
+					type_order: 20,
+					source_type: 'filling',
+					source_id: id,
+					customer_id: null,
+					customer_name: '',
+					net_weight: fillWeight,
+					loss_weight: null,
+					note: noteText,
+					created_at: now,
+					created_by: user?._id || null,
+					created_by_name: user?.username || ''
+				})
+			}
+			await replaceGasInventoryMovementForFilling({
+				sourceId: id,
+				date: fillingTime || date,
+				bottleNo,
+				recordType,
+				fillWeight,
+				remark: noteText,
+				now,
+				user,
+				txOrDb: tx
+			})
+			if (cycleRelevantChanged && cycleAffectedNos.length) {
+				await rebuildFillingCyclesByNosInTx(tx, cycleAffectedNos, deadlineMs)
+			}
 		})
+	} catch (error) {
+		if (error?.cycleCode || error?.code === 409 || error?.code === 422) {
+			return { code: error.cycleCode || error.code, msg: error.message || '灌装更新闭环校验失败' }
+		}
+		throw error
 	}
 	await replaceFillingStartLossAdjustmentForDoc({ ...oldDoc, ...updateDoc, _id: id }, user)
-	await replaceGasInventoryMovementForFilling({
-		sourceId: id,
-		date: fillingTime || date,
-		bottleNo,
-		recordType,
-		fillWeight,
-		remark: normalizeString(data.note || updateDoc.remark),
-		now,
-		user
-	})
 
 	const touchBottleNos = []
 	if (oldInventoryLinked && oldBottleNo) touchBottleNos.push(oldBottleNo)
@@ -3455,15 +3565,27 @@ async function updateV1(user, data, requestId, token) {
 	const touchTruckNos = []
 	if (shouldTouchTruckAnomalyForFilling(oldRecordType, oldBottleNo)) touchTruckNos.push(oldBottleNo)
 	if (shouldTouchTruckAnomalyForFilling(recordType, bottleNo)) touchTruckNos.push(bottleNo)
-	const touchRes = await triggerAnomalyTouchV2(
-		user,
-		token,
-		{
-			bottleNos: touchBottleNos,
-			truckNos: touchTruckNos
-		},
-		requestId
-	)
+	const updateLegacyBottleSet = new Set()
+	if (oldInventoryLinked && oldBottleNo) {
+		const c1 = await require('./bottleCycleStoreLocal').filterLegacyBottleNosByCutover(db, dbCmd, [oldBottleNo], oldDoc.date)
+		for (const no of c1.legacyBottleNos) updateLegacyBottleSet.add(no)
+	}
+	if (inventoryLinked && bottleNo) {
+		const c2 = await require('./bottleCycleStoreLocal').filterLegacyBottleNosByCutover(db, dbCmd, [bottleNo], date)
+		for (const no of c2.legacyBottleNos) updateLegacyBottleSet.add(no)
+	}
+	const updateLegacyBottleNos = [...updateLegacyBottleSet]
+	const touchRes = (updateLegacyBottleNos.length || touchTruckNos.length)
+		? await triggerAnomalyTouchV2(
+			user,
+			token,
+			{
+				bottleNos: updateLegacyBottleNos,
+				truckNos: touchTruckNos
+			},
+			requestId
+		)
+		: { ok: true, warning: '' }
 	const regWarnings = []
 	const uniqueTouchBottleNos = Array.from(new Set((touchBottleNos || []).map((item) => normalizeBottleNo(item)).filter(Boolean)))
 	const regEventWarning = await enqueueRegBridge(
@@ -3546,22 +3668,72 @@ async function removeV1(user, data, requestId, token) {
 	const oldBottleNo = normalizeBottleNo(oldDoc.bottle_no)
 	const oldRecordType = normalizeRecordType(oldDoc.record_type, DEFAULT_RECORD_TYPE)
 
-	await removeGasInventoryMovementForFilling(id)
-	await movements.where({ source_id: id, type: 'fill' }).remove()
-	await removeFillingStartLossAdjustments(id)
+	// P0-03: Execute filling removal, complete-paginated inventory/movement cleanup, version check, consumed_filling_id clear, and cycle replay in ONE atomic tx!
+	const replayMod = require('./bottleCycleReplayLocal')
+	const txDeadlineMs = createTxDeadlineMs()
+	const removeTx = await db.startTransaction()
+	const txFirst = res => (Array.isArray(res?.data) ? res.data[0] : res?.data) || null
+	try {
+		const currentDoc = txFirst(await removeTx.collection('crm_fillings').doc(id).get())
+		if (!currentDoc) {
+			throw Object.assign(new Error('记录不存在'), { code: 404, cycleCode: 404 })
+		}
+		if (currentDoc.source_version !== oldDoc.source_version || currentDoc.updated_at !== oldDoc.updated_at) {
+			throw Object.assign(new Error('原灌装记录已并发变化，请刷新后再删除'), { code: 409, cycleCode: 409 })
+		}
+		const txGasRows = await replayMod.readAllCompleteInTx(removeTx, dbCmd, 'crm_gas_inventory_movements', { source_type: 'filling', source_id: id }, { deadlineMs: txDeadlineMs })
+		for (const gDoc of txGasRows) {
+			if (gDoc?._id) await removeTx.collection('crm_gas_inventory_movements').doc(gDoc._id).remove()
+		}
+		const txFillMovRows = await replayMod.readAllCompleteInTx(removeTx, dbCmd, 'crm_bottle_movements', { source_id: id, type: 'fill' }, { deadlineMs: txDeadlineMs })
+		for (const mDoc of txFillMovRows) {
+			if (mDoc?._id) await removeTx.collection('crm_bottle_movements').doc(mDoc._id).remove()
+		}
+		const txAdjMovRows = await replayMod.readAllCompleteInTx(removeTx, dbCmd, 'crm_bottle_movements', { source_id: id, adjust_reason: FILLING_START_LOSS_ADJUST_REASON }, { deadlineMs: txDeadlineMs })
+		for (const aDoc of txAdjMovRows) {
+			if (aDoc?._id) await removeTx.collection('crm_bottle_movements').doc(aDoc._id).remove()
+		}
+		await removeTx.collection('crm_fillings').doc(id).remove()
+		if (isInventoryLinkedRecordType(oldRecordType) && oldBottleNo) {
+			const { bottleKey } = require('./returnReweighRules')
+			const retKey = bottleKey(oldBottleNo)
+			const retHead = txFirst(await removeTx.collection('crm_return_reweigh_state').doc(retKey).get())
+			if (retHead && retHead.consumed_filling_id === id) {
+				await removeTx.collection('crm_return_reweigh_state').doc(retKey).update({ consumed_filling_id: '' })
+			}
+			const nums = /^\d+$/.test(oldBottleNo) ? [oldBottleNo, Number(oldBottleNo)] : [oldBottleNo]
+			const bRes = await removeTx.collection('crm_bottles').where({ bottle_no: dbCmd.in(nums) }).limit(2).get()
+			const bList = Array.isArray(bRes?.data) ? bRes.data : []
+			if (bList.length !== 1) {
+				throw Object.assign(new Error(bList.length > 1 ? `瓶号 ${oldBottleNo} 存在多个档案，禁止静默跳过闭环重放` : `瓶号 ${oldBottleNo} 缺少钢瓶档案，无法安全重放闭环`), { code: 409, cycleCode: 409 })
+			}
+			await replayMod.rebuildBottleCycleInTx(removeTx, dbCmd, bList[0], { deadlineMs: txDeadlineMs })
+		}
+		assertTxWithinBudget(txDeadlineMs, '删除灌装')
+		await removeTx.commit()
+	} catch (error) {
+		await removeTx.rollback().catch(() => {})
+		if (error?.cycleCode) return { code: error.cycleCode, msg: error.message }
+		throw error
+	}
 	const bottleStatusSyncRes = await syncBottleCurrentStatusByBottleNos(
 		isInventoryLinkedRecordType(oldRecordType) && oldBottleNo ? [oldBottleNo] : []
 	)
-	await fillings.doc(id).remove()
-	const touchRes = await triggerAnomalyTouchV2(
-		user,
-		token,
-		{
-			bottleNos: isInventoryLinkedRecordType(oldRecordType) && oldBottleNo ? [oldBottleNo] : [],
-			truckNos: shouldTouchTruckAnomalyForFilling(oldRecordType, oldBottleNo) ? [oldBottleNo] : []
-		},
-		requestId
-	)
+	const removeBottleTargets = isInventoryLinkedRecordType(oldRecordType) && oldBottleNo
+		? (await require('./bottleCycleStoreLocal').filterLegacyBottleNosByCutover(db, dbCmd, [oldBottleNo], oldDoc.date)).legacyBottleNos
+		: []
+	const removeTruckTargets = shouldTouchTruckAnomalyForFilling(oldRecordType, oldBottleNo) ? [oldBottleNo] : []
+	const touchRes = (removeBottleTargets.length || removeTruckTargets.length)
+		? await triggerAnomalyTouchV2(
+			user,
+			token,
+			{
+				bottleNos: removeBottleTargets,
+				truckNos: removeTruckTargets
+			},
+			requestId
+		)
+		: { ok: true, warning: '' }
 	const regWarning = await enqueueRegBridge(
 		'enqueueSnapshotV1',
 		{
@@ -4216,6 +4388,8 @@ async function batchUpdateDateV1(user, data, requestId, token) {
 				weight_end: true,
 				actual_net_weight: true,
 				created_at: true,
+				updated_at: true,
+				source_version: true,
 				created_by: true,
 				created_by_name: true
 			})
@@ -4253,6 +4427,7 @@ async function batchUpdateDateV1(user, data, requestId, token) {
 	}))
 	let success = 0
 	const touchedBottleNos = []
+	const touchedBottleDatePairs = []
 	const touchedTruckNos = []
 	const now = Date.now()
 	const eventDay = normalizeEventDay(payload.new_date, now)
@@ -4296,29 +4471,57 @@ async function batchUpdateDateV1(user, data, requestId, token) {
 				}
 			}
 			const updatedAt = Date.now()
-			await fillings.doc(rowId).update({
+			const updatePayload = {
 				date: payload.new_date,
 				filling_time: payload.filling_time,
-				updated_at: updatedAt
-			})
-			if (inventoryLinked) {
-				await movements.where({ source_id: rowId, type: 'fill' }).update({
-					date: payload.new_date,
-					event_day: eventDay,
-					event_at: eventAt
-				})
-			} else {
-				await movements.where({ source_id: rowId, type: 'fill' }).remove()
+				updated_at: updatedAt,
+				source_version: Number(row.source_version || 0) + 1
 			}
-			await replaceFillingStartLossAdjustmentForDoc({ ...row, date: payload.new_date, filling_time: payload.filling_time, updated_at: updatedAt, _id: rowId }, user)
-			await updateGasInventoryMovementDateForFilling({
-				sourceId: rowId,
-				date: payload.filling_time || payload.new_date,
-				now
+			let actualOldDate = row.date
+			let actualBottleNo = bottleNo
+			await runInFillingTx(async (tx, deadlineMs) => {
+				const liveRow = firstTxDoc(await tx.collection('crm_fillings').doc(rowId).get())
+				if (!liveRow) throw Object.assign(new Error('原灌装记录已不存在'), { code: 404, cycleCode: 404 })
+				if (liveRow.source_version !== row.source_version || liveRow.updated_at !== row.updated_at) {
+					throw Object.assign(new Error('原灌装记录已并发变化，请刷新重试'), { code: 409, cycleCode: 409 })
+				}
+				actualOldDate = liveRow.date
+				actualBottleNo = normalizeBottleNo(liveRow.bottle_no)
+				const updRes = await tx.collection('crm_fillings').where({
+					_id: rowId,
+					source_version: liveRow.source_version == null ? dbCmd.exists(false) : liveRow.source_version,
+					updated_at: liveRow.updated_at == null ? dbCmd.exists(false) : liveRow.updated_at
+				}).update(updatePayload)
+				if (Number(updRes?.updated) !== 1) throw Object.assign(new Error('原灌装记录版本冲突'), { code: 409, cycleCode: 409 })
+				const liveInventoryLinked = isInventoryLinkedRecordType(normalizeRecordType(liveRow.record_type, DEFAULT_RECORD_TYPE))
+				const txMov = tx.collection('crm_bottle_movements')
+				if (liveInventoryLinked) {
+					await txMov.where({ source_id: rowId, type: 'fill' }).update({
+						date: payload.new_date,
+						event_day: eventDay,
+						event_at: eventAt
+					})
+				} else {
+					await txMov.where({ source_id: rowId, type: 'fill' }).remove()
+				}
+				await updateGasInventoryMovementDateForFilling({
+					liveRow,
+					sourceId: rowId,
+					date: payload.filling_time || payload.new_date,
+					now,
+					txOrDb: tx
+				})
+				if (liveInventoryLinked && actualBottleNo) {
+					await rebuildFillingCyclesByNosInTx(tx, [actualBottleNo], deadlineMs)
+				}
 			})
+			await replaceFillingStartLossAdjustmentForDoc({ ...row, date: payload.new_date, filling_time: payload.filling_time, updated_at: updatedAt, source_version: updatePayload.source_version, _id: rowId }, user)
 			success += 1
-			if (inventoryLinked && bottleNo) touchedBottleNos.push(bottleNo)
-			if (shouldTouchTruckAnomalyForFilling(rowRecordType, bottleNo)) touchedTruckNos.push(bottleNo)
+			if (inventoryLinked && actualBottleNo) {
+				touchedBottleNos.push(actualBottleNo)
+				touchedBottleDatePairs.push({ no: actualBottleNo, oldDate: actualOldDate, newDate: payload.new_date })
+			}
+			if (shouldTouchTruckAnomalyForFilling(rowRecordType, actualBottleNo)) touchedTruckNos.push(actualBottleNo)
 		} catch (err) {
 			failedItems.push({
 				_id: rowId,
@@ -4329,15 +4532,27 @@ async function batchUpdateDateV1(user, data, requestId, token) {
 	}
 
 	const bottleStatusSyncRes = await syncBottleCurrentStatusByBottleNos(touchedBottleNos)
-	const touchRes = await triggerAnomalyTouchV2(
-		user,
-		token,
-		{
-			bottleNos: touchedBottleNos,
-			truckNos: touchedTruckNos
-		},
-		requestId
-	)
+	const batchCycleStore = require('./bottleCycleStoreLocal')
+	const batchPolicy = await batchCycleStore.readPolicy(db)
+	const batchLegacySet = new Set()
+	for (const pair of touchedBottleDatePairs) {
+		for (const day of [pair.oldDate, pair.newDate].filter(Boolean)) {
+			const c = await batchCycleStore.filterLegacyBottleNosByCutover(db, dbCmd, [pair.no], day, { policy: batchPolicy })
+			for (const no of c.legacyBottleNos) batchLegacySet.add(no)
+		}
+	}
+	const batchLegacyBottleNos = [...batchLegacySet]
+	const touchRes = (batchLegacyBottleNos.length || touchedTruckNos.length)
+		? await triggerAnomalyTouchV2(
+			user,
+			token,
+			{
+				bottleNos: batchLegacyBottleNos,
+				truckNos: touchedTruckNos
+			},
+			requestId
+		)
+		: { ok: true, warning: '' }
 	await recordLog(
 		user,
 		'filling_batch_update_date_v1',
@@ -4473,23 +4688,46 @@ async function normalizeDatesV1(user, data, requestId, token) {
 			const now = Date.now()
 			const pendingEdit = await checkPendingFillingEditById(row._id)
 			if (pendingEdit) throw new Error(pendingEdit.msg)
-			await fillings.doc(row._id).update({
-				date: row.new_date,
-				updated_at: now
+			const origDoc = sourceRowsById.get(row._id) || row
+			const nextSourceVersion = Number(origDoc.source_version || 0) + 1
+			let actualBottleNo = normalizeBottleNo(row.bottle_no)
+			await runInFillingTx(async (tx, deadlineMs) => {
+				const liveRow = firstTxDoc(await tx.collection('crm_fillings').doc(row._id).get())
+				if (!liveRow) throw Object.assign(new Error('原灌装记录已不存在'), { code: 404, cycleCode: 404 })
+				if (liveRow.source_version !== origDoc.source_version || liveRow.updated_at !== origDoc.updated_at) {
+					throw Object.assign(new Error('原灌装记录已并发变化，请刷新重试'), { code: 409, cycleCode: 409 })
+				}
+				actualBottleNo = normalizeBottleNo(liveRow.bottle_no)
+				const updRes = await tx.collection('crm_fillings').where({
+					_id: row._id,
+					source_version: liveRow.source_version == null ? dbCmd.exists(false) : liveRow.source_version,
+					updated_at: liveRow.updated_at == null ? dbCmd.exists(false) : liveRow.updated_at
+				}).update({
+					date: row.new_date,
+					updated_at: now,
+					source_version: nextSourceVersion
+				})
+				if (Number(updRes?.updated) !== 1) throw Object.assign(new Error('原灌装记录版本冲突'), { code: 409, cycleCode: 409 })
+				await tx.collection('crm_bottle_movements').where({ source_id: row._id, type: 'fill' }).update({
+					date: row.new_date,
+					event_day: normalizeEventDay(row.new_date, now),
+					event_at: parseEventAt(row.new_date, now)
+				})
+				await updateGasInventoryMovementDateForFilling({
+					liveRow,
+					sourceId: row._id,
+					date: row.new_date,
+					now,
+					txOrDb: tx
+				})
+				const liveInv = isInventoryLinkedRecordType(normalizeRecordType(liveRow.record_type, DEFAULT_RECORD_TYPE))
+				if (liveInv && actualBottleNo) {
+					await rebuildFillingCyclesByNosInTx(tx, [actualBottleNo], deadlineMs)
+				}
 			})
-			await movements.where({ source_id: row._id, type: 'fill' }).update({
-				date: row.new_date,
-				event_day: normalizeEventDay(row.new_date, now),
-				event_at: parseEventAt(row.new_date, now)
-			})
-			await replaceFillingStartLossAdjustmentForDoc({ ...sourceRowsById.get(row._id), date: row.new_date, updated_at: now }, user)
-			await updateGasInventoryMovementDateForFilling({
-				sourceId: row._id,
-				date: row.new_date,
-				now
-			})
+			await replaceFillingStartLossAdjustmentForDoc({ ...origDoc, date: row.new_date, updated_at: now, source_version: nextSourceVersion }, user)
 			success += 1
-			if (inventoryLinked && row.bottle_no) touchedBottleNos.push(row.bottle_no)
+			if (inventoryLinked && actualBottleNo) touchedBottleNos.push(actualBottleNo)
 		} catch (err) {
 			failedItems.push({
 				_id: row._id,
@@ -4500,18 +4738,32 @@ async function normalizeDatesV1(user, data, requestId, token) {
 	}
 
 	const bottleStatusSyncRes = await syncBottleCurrentStatusByBottleNos(touchedBottleNos)
-	const touchRes = await triggerAnomalyTouchV2(
-		user,
-		token,
-		{
-			bottleNos: touchedBottleNos,
-			truckNos: executeCandidates
-				.filter((row) => shouldTouchTruckAnomalyForFilling(row && row.record_type, row && row.bottle_no))
-				.map((row) => normalizeBottleNo(row && row.bottle_no))
-				.filter(Boolean)
-		},
-		requestId
-	)
+	const normLegacyBottleSet = new Set()
+	const normCycleStore = require('./bottleCycleStoreLocal')
+	const normPolicy = await normCycleStore.readPolicy(db)
+	for (const row of executeCandidates) {
+		if (!isInventoryLinkedRecordType(row?.record_type) || !row?.bottle_no) continue
+		const origRow = sourceRowsById.get(row._id)
+		for (const day of [origRow?.date, row.new_date].filter(Boolean)) {
+			const c = await normCycleStore.filterLegacyBottleNosByCutover(db, dbCmd, [row.bottle_no], day, { policy: normPolicy })
+			for (const no of c.legacyBottleNos) normLegacyBottleSet.add(no)
+		}
+	}
+	const normTruckNos = executeCandidates
+		.filter((row) => shouldTouchTruckAnomalyForFilling(row && row.record_type, row && row.bottle_no))
+		.map((row) => normalizeBottleNo(row && row.bottle_no))
+		.filter(Boolean)
+	const touchRes = (normLegacyBottleSet.size || normTruckNos.length)
+		? await triggerAnomalyTouchV2(
+			user,
+			token,
+			{
+				bottleNos: [...normLegacyBottleSet],
+				truckNos: normTruckNos
+			},
+			requestId
+		)
+		: { ok: true, warning: '' }
 	await recordLog(
 		user,
 		'filling_normalize_dates_v1',
@@ -4576,11 +4828,20 @@ async function checkPendingFillingEditById(id) {
 async function submitPreparedFillings(user, input, docs, summary) {
 	const rows = docs.map((doc, index) => ({ ...doc, _id: stableFillingId(input.operation_id, index),
 		operation_id: input.operation_id, source_version: 1, consistency_status: 'pending' }))
+	const cycleStore = require('./bottleCycleStoreLocal')
+	const cyclePolicy = await cycleStore.readPolicy(db)
 	const targets = []
 	const seen = new Set()
 	for (const row of rows) {
 		const kind = shouldTouchTruckAnomalyForFilling(row.record_type, row.bottle_no) ? 'truck' : 'bottle'
 		if ((!isInventoryLinkedRecordType(row.record_type) && kind !== 'truck') || !row.bottle_no) continue
+		if (kind === 'bottle') {
+			const cutover = await cycleStore.filterLegacyBottleNosByCutover(db, dbCmd, [row.bottle_no], row.date, {
+				isSupportedPhysicalFlow: true,
+				policy: cyclePolicy
+			})
+			if (!cutover.legacyBottleNos.length) continue
+		}
 		const key = `${kind}:${row.bottle_no}`
 		if (!seen.has(key)) { seen.add(key); targets.push({ kind, bottle_no: row.bottle_no }) }
 	}
@@ -4590,8 +4851,13 @@ async function submitPreparedFillings(user, input, docs, summary) {
 async function saveOperationFillingRow(row, op, user) {
 	// Short per-row transaction: source + pending work + movement + inventory commit together.
 	// Frozen operations are persisted first; a crash before this transaction is recoverable.
-	const transaction = await db.startTransaction()
 	const started = Date.now()
+	const deadline = createTxDeadlineMs()
+	const checkBudget = () => {
+		assertTxWithinBudget(deadline, '灌装源单')
+		if (Date.now() - started >= 8000) throw new Error('源单事务接近时限，回滚后自动重试')
+	}
+	const transaction = await db.startTransaction()
 	let commitAttempted = false
 	// Transaction doc.get differs from ordinary queries in the uniCloud SDK.
 	const txDoc = async (query) => {
@@ -4610,7 +4876,7 @@ async function saveOperationFillingRow(row, op, user) {
 				previous.source_version !== before.source_version || previous.updated_at !== before.updated_at) {
 				throw Object.assign(new Error('原复秤单已变化或被删除，旧更正操作不能覆盖'), { permanent: true })
 			}
-			await reweighService.validateSources(row, transaction)
+			const validatedBottle = await reweighService.validateSources(row, transaction)
 			const { _id, _reweigh_before, _reweigh_guard, ...doc } = row
 			// The transaction read above and the commit conflict check protect this version.
 			const changed = await txFillings.doc(_id)
@@ -4628,7 +4894,8 @@ async function saveOperationFillingRow(row, op, user) {
 			const oldGas = await txDoc(gas.doc(gasId))
 			if (!inventory || !oldGas || oldGas.source_id !== row._id) throw Object.assign(new Error('原灌装库存依据缺失，请先核查'), { permanent: true })
 			await gas.doc(gasId).update({ ...inventory, source_version: row.source_version })
-			if (Date.now() - started >= 8000) throw new Error('复秤更正事务接近时限，回滚后重试')
+			await reweighService.recordCycleInTx(row, validatedBottle, transaction, { isCorrection: true, correctionId: op.operation_id, user })
+			checkBudget()
 			commitAttempted = true
 			await transaction.commit()
 			return { transaction_ms: Date.now() - started }
@@ -4640,7 +4907,7 @@ async function saveOperationFillingRow(row, op, user) {
 			await transaction.rollback()
 			return
 		}
-		if (row.entry_source === 'pda_reweigh') await reweighService.validateSources(row, transaction)
+		const validatedBottle = row.entry_source === 'pda_reweigh' ? await reweighService.validateSources(row, transaction) : null
 		if (Number(op.saved_cursor || 0) > Number(op.row_cursor || 0)) throw Object.assign(new Error('已保存源记录被删除，旧操作不会重建'), { permanent: true })
 		const inventoryLinked = isInventoryLinkedRecordType(row.record_type)
 		if (inventoryLinked && row.bottle_no) {
@@ -4673,9 +4940,65 @@ async function saveOperationFillingRow(row, op, user) {
 			recordType: row.record_type, fillWeight: row.fill_weight, remark: row.remark, now: row.created_at, user })
 		if (inventory) await transaction.collection('crm_gas_inventory_movements').add({ _id: `${row._id}_gas`, ...inventory, source_version: row.source_version })
 		const { _reweigh_before, _reweigh_guard, ...sourceRow } = row
+		let manualFillBottleDoc = null
+		let manualFillIsSupplement = Boolean(row.is_supplement)
+		if (row.entry_source !== 'pda_reweigh' && inventoryLinked && row.bottle_no) {
+			const nums = /^\d+$/.test(row.bottle_no) ? [row.bottle_no, Number(row.bottle_no)] : [row.bottle_no]
+			const bRes = await transaction.collection('crm_bottles').where({ bottle_no: dbCmd.in(nums) }).limit(2).get()
+			const bList = Array.isArray(bRes?.data) ? bRes.data : []
+			const cycleStore = require('./bottleCycleStoreLocal')
+			const policy = await cycleStore.readPolicy(transaction)
+			if (bList.length > 1) {
+				if (policy.enabled !== false) {
+					throw Object.assign(new Error(`瓶号 ${row.bottle_no} 存在多个档案，已中止灌装闭环写入`), { permanent: true, code: 409, cycleCode: 409 })
+				}
+			} else if (bList.length === 0) {
+				if (policy.enabled !== false) {
+					const headRes = await transaction.collection(cycleStore.COLLECTIONS.HEADS).where({ bottle_no: row.bottle_no }).limit(1).get()
+					if ((headRes?.data || []).length > 0) {
+						throw Object.assign(new Error(`瓶号 ${row.bottle_no} 存在闭环头表但缺少钢瓶档案，无法安全写入`), { permanent: true, code: 409, cycleCode: 409 })
+					}
+				}
+			} else {
+				manualFillBottleDoc = bList[0]
+				const currentHead = await cycleStore.readBottleHead(transaction, manualFillBottleDoc._id)
+				if (currentHead?.state === cycleStore.core.STATES.AT_STATION_FULL) {
+					manualFillIsSupplement = true
+					// P0-06: Persist is_supplement directly on crm_fillings so replay reproduces supplement fills identically!
+					sourceRow.is_supplement = true
+				}
+			}
+		}
 		await txFillings.add(sourceRow)
+		if (row.entry_source === 'pda_reweigh') {
+			await reweighService.recordCycleInTx(row, validatedBottle, transaction, { isCorrection: false, user })
+		} else if (manualFillBottleDoc) {
+			const cycleStore = require('./bottleCycleStoreLocal')
+			const grossEnd = toNumber(row.weight_end, null) ?? ((toNumber(row.weight_start, null) ?? toNumber(manualFillBottleDoc.tare_weight, null)) != null && toNumber(row.fill_weight, null) != null
+				? Number((toNumber(row.weight_start, toNumber(manualFillBottleDoc.tare_weight, 0)) + toNumber(row.fill_weight, 0)).toFixed(3))
+				: null)
+			if (grossEnd > 0) {
+				await cycleStore.applyEventInTx(transaction, {
+					type: cycleStore.core.EVENTS.FILL_REWEIGH,
+					bottle_id: manualFillBottleDoc._id,
+					bottle_no: row.bottle_no,
+					tare_weight: toNumber(manualFillBottleDoc.tare_weight, null),
+					gross_weight: grossEnd,
+					pre_fill_gross: toNumber(row.weight_start, null),
+					fill_weight: toNumber(row.fill_weight, null),
+					is_supplement: manualFillIsSupplement,
+					source_type: 'filling',
+					source_id: row._id,
+					channel: cycleStore.core.CHANNELS.WEB_MANUAL,
+					operator_id: user?._id || row.operator_id || '',
+					operator_name: user?.nickname || user?.username || row.operator || '',
+					business_day: row.date,
+					at: Number(row.ended_at || row.updated_at || row.created_at) || Date.now()
+				}, { command: dbCmd })
+			}
+		}
 		// Leave headroom for commit; never race an uncancelled write against a JS timer.
-		if (Date.now() - started >= 8000) throw new Error('源单事务接近时限，回滚后自动重试')
+		checkBudget()
 		commitAttempted = true
 		await transaction.commit()
 		return { transaction_ms: Date.now() - started }
@@ -4695,7 +5018,12 @@ async function synchronizeOperationFillingRow(row, op, user) {
 	// External facts were checked inside the source transaction. After commit, resume
 	// its frozen effects even if later sale/payment facts change; only source version gates replay.
 	if (isInventoryLinkedRecordType(row.record_type) && row.bottle_no) {
-		await replaceFillingStartLossAdjustmentForDoc(current, user)
+		const cycleStore = require('./bottleCycleStoreLocal')
+		const cutover = await cycleStore.filterLegacyBottleNosByCutover(db, dbCmd, [row.bottle_no], current.date)
+		// Avoid duplicating legacy filling_start_weight_loss once migrated bottle is governed by physical cycle closure (P1-10).
+		if (cutover.legacyBottleNos.length > 0) {
+			await replaceFillingStartLossAdjustmentForDoc(current, user)
+		}
 		await syncBottleCurrentStatusByBottleNos([row.bottle_no])
 	}
 	if (op.summary && op.summary.regulatory_enqueue) {

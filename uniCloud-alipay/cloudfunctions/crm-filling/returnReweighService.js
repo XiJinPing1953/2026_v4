@@ -1,8 +1,11 @@
 'use strict'
+const { createTxDeadlineMs, assertTxWithinBudget } = require('./bottleCycleReplayLocal')
 
 const { fingerprint } = require('./fillingPayloadLocal')
 const { bottleKey, maxFillWeightKg, outgoingFacts, manualFacts, returnWeights, canRecordReturn } = require('./returnReweighRules')
 const { touchBottleSources } = require('./bottleSourceGuardLocal')
+const bottleCycleStore = require('./bottleCycleStoreLocal')
+const { EVENTS: CYCLE_EVENTS, CHANNELS: CYCLE_CHANNELS } = bottleCycleStore.core
 const text = value => String(value == null ? '' : value).trim()
 const normalize = value => text(value).toUpperCase().replace(/\s+/g, '')
 const validId = value => /^[A-Za-z0-9_-]{12,128}$/.test(text(value))
@@ -27,6 +30,7 @@ function createReturnReweighService({ db, readInputs, now = Date.now }) {
 	async function roundStatus(user) { return { code: 0, data: { round: publicRound(await currentRound(user)) } } }
 	async function startRound(user, data) {
 		if (!validId(data.round_id)) return rejected('缺少有效轮次编号', 400)
+		const deadline = createTxDeadlineMs()
 		const tx = await db.startTransaction(); let committing = false
 		try {
 			const rounds = tx.collection('crm_return_reweigh_rounds'), states = tx.collection('crm_return_reweigh_state')
@@ -42,6 +46,7 @@ function createReturnReweighService({ db, readInputs, now = Date.now }) {
 			await rounds.add(row)
 			if (owner) await states.doc(owner._id).update({ round_id: row._id, updated_at: now() })
 			else await states.add({ _id: ownerKey(user._id), kind: 'owner', owner_id: user._id, round_id: row._id, updated_at: now() })
+			assertTxWithinBudget(deadline, '回瓶复秤')
 			committing = true; await tx.commit()
 			return { code: 0, data: { round: publicRound(row) } }
 		} catch (error) {
@@ -53,6 +58,7 @@ function createReturnReweighService({ db, readInputs, now = Date.now }) {
 	}
 	async function endRound(user, data) {
 		if (!validId(data.round_id)) return rejected('缺少有效轮次编号', 400)
+		const deadline = createTxDeadlineMs()
 		const tx = await db.startTransaction(); let committing = false
 		try {
 			const row = one(await tx.collection('crm_return_reweigh_rounds').doc(data.round_id).get())
@@ -67,6 +73,7 @@ function createReturnReweighService({ db, readInputs, now = Date.now }) {
 			// Uses the same owner document as save/start, so a late save and an
 			// end cannot both commit against the old active round.
 			await tx.collection('crm_return_reweigh_state').doc(ownerKey(user._id)).update({ round_id: '', updated_at: now() })
+			assertTxWithinBudget(deadline, '回瓶复秤')
 			committing = true; await tx.commit()
 			return { code: 0, data: { ended_round_id: row._id, round: null } }
 		} catch (error) {
@@ -157,6 +164,7 @@ function createReturnReweighService({ db, readInputs, now = Date.now }) {
 		const capture = data.capture
 		if (data.capture_method !== 'ble' || !capture || capture.stable !== true || !(Number(capture.sampled_at) > 0) ||
 			Number(capture.sampled_at) > now() + 60000 || !text(capture.measurement_id) || !(Number(capture.stable_seq) > 0)) return rejected('请使用本瓶蓝牙吊秤稳定读数', 400)
+		const deadline = createTxDeadlineMs()
 		const tx = await db.startTransaction(); let committing = false
 		const started = now()
 		try {
@@ -190,11 +198,30 @@ function createReturnReweighService({ db, readInputs, now = Date.now }) {
 			await tx.collection('crm_return_reweigh_rounds').doc(round._id).update({ bottle_ids: db.command.set(ids), updated_at: time })
 			// Serialize with starting a new round; no late save can enter a closed round.
 			await tx.collection('crm_return_reweigh_state').doc(ownerKey(user._id)).update({ updated_at: time })
+			await bottleCycleStore.applyEventInTx(tx, {
+				type: CYCLE_EVENTS.RETURN_REWEIGH,
+				bottle_id: inputs.bottle._id,
+				bottle_no: no,
+				tare_weight: result.data.tare_weight,
+				gross_weight: result.data.gross_weight,
+				net_weight: result.data.net_weight,
+				round_id: round._id,
+				source_type: 'return_reweigh',
+				source_id: row._id,
+				channel: CYCLE_CHANNELS.PDA_BLE,
+				device_id: row.capture.device_id,
+				operator_id: user._id,
+				operator_name: user.nickname || user.username || '',
+				business_day: row.date.slice(0, 10),
+				at: Number(capture.sampled_at) || time
+			}, { command: db.command })
 			if (now() - started >= 8000) throw new Error('回瓶复秤事务接近时限，已停止提交')
+			assertTxWithinBudget(deadline, '回瓶复秤')
 			committing = true; await tx.commit()
 			return receipt(row)
 		} catch (error) {
 			await tx.rollback().catch(() => {})
+			if (error && error.cycleCode) return rejected(error.message, error.cycleCode)
 			console.warn('[return-reweigh] save transaction:', error.message)
 			// Conflicts, timeouts and commit uncertainty retain the immutable request.
 			return { code: 503, msg: committing ? '回瓶复秤保存结果待确认，请查询原操作' : '回瓶复秤暂未完成，请用原操作重试' }

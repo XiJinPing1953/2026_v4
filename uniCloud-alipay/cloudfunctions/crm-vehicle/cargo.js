@@ -1,6 +1,9 @@
 'use strict'
 
 const pilot = require('./vehicleCargoPilotLocal')
+const bottleCycleStore = require('./bottleCycleStoreLocal')
+const bottleCycleReplay = require('./bottleCycleReplayLocal')
+const { EVENTS: CYCLE_EVENTS, CHANNELS: CYCLE_CHANNELS } = bottleCycleStore.core
 const { createHash } = require('crypto')
 const HEADS = 'crm_vehicle_cargo_heads'
 const CLAIMS = 'crm_vehicle_cargo_bottles'
@@ -22,8 +25,9 @@ async function updateOne(tx, table, id, patch) {
 }
 const one = async (db, table, id) => first(await db.collection(table).where({ _id: id }).limit(1).get())
 const readDoc = async (tx, table, id) => first(await tx.collection(table).doc(id).get())
-const publicBatch = ({ _id, vehicleId, plate, direction, revision, at, operator, bottles }) =>
-  ({ id: _id, vehicleId, plate, direction, revision, at, operator, bottles })
+const publicBatch = ({ _id, vehicleId, plate, direction, revision, at, operator, bottles, reversalOfDirection, reversedBatchId }) =>
+  ({ id: _id, vehicleId, plate, direction, revision, at, operator, bottles,
+    ...(direction === 'sale_reversal' ? { reversalOfDirection, reversedBatchId } : {}) })
 
 // Only the load-time bottle identity and its recorded state belong on a vehicle slip.
 function inventoryRow({ id, no, kind }) {
@@ -50,15 +54,26 @@ async function phoneInventory(db, vehicleId, revision, asOf, fleet) {
       if (page.length < 50) return rows
     }
   }
-  const station = [], drivers = new Map(), posted = new Map(), linkedSales = new Set()
+  const station = [], drivers = new Map(), posted = new Map(), firstPosted = new Map(), active = new Map()
   const postingKey = (saleId, direction, bottleId) => JSON.stringify([saleId, direction, bottleId])
   function rememberPosting(row) {
-    if (!row.saleId || !Array.isArray(row.bottles)) throw incomplete()
+    if (!row.saleId || !row.bottles?.length || !Array.isArray(row.bottles)) throw incomplete()
+    if (row.direction === 'sale_reversal') {
+      const original = active.get(row.reversedBatchId)
+      if (!pilot.validReversal(original, row)) throw incomplete()
+      for (const b of original.bottles) posted.delete(postingKey(row.saleId, original.direction, b.id))
+      active.delete(original._id)
+      return
+    }
+    if (!['sale_out','sale_back'].includes(row.direction)) return
     for (const bottle of row.bottles) {
       const key = postingKey(row.saleId, row.direction, bottle.id)
       if (posted.has(key)) throw incomplete()
-      posted.set(key, { revision:row.revision, at:row.at })
+      const info = { revision:row.revision, at:row.at }
+      posted.set(key, info)
+      if (!firstPosted.has(key)) firstPosted.set(key, info)
     }
+    active.set(row._id, row)
   }
   // Replay only explicitly confirmed office lines at their original truck revision.
   const corrections = new Map()
@@ -98,7 +113,7 @@ async function phoneInventory(db, vehicleId, revision, asOf, fleet) {
   while (readRevision < revision) {
     const count = Math.min(100, revision - readRevision)
     const rows = (await db.collection(BATCHES).where({ vehicleId, revision: cmd.gt(readRevision) })
-      .field({ _id:true, revision:true, direction:true, at:true, bottles:true, actorId:true, phoneStation:true, saleId:true, saleChannel:true, receiptCorrection:true, correctionId:true, reassignedVehicleId:true, receiptUnloadAdjustment:true })
+      .field({ _id:true, vehicleId:true, revision:true, direction:true, reversalOfDirection:true, reversedBatchId:true, at:true, bottles:true, actorId:true, phoneStation:true, saleId:true, saleChannel:true, receiptCorrection:true, correctionId:true, reassignedVehicleId:true, receiptUnloadAdjustment:true })
       .orderBy('revision','asc').limit(count).get()).data
     if (rows?.length !== count) throw incomplete()
     for (const row of rows) {
@@ -118,7 +133,11 @@ async function phoneInventory(db, vehicleId, revision, asOf, fleet) {
         // Older office batches only replay when explicitly reconciled.
         if (['web', 'phone'].includes(row.saleChannel) && !correction) station.push(row)
         rememberPosting(row)
-        linkedSales.add(row.saleId)
+        continue
+      }
+      if (row.direction === 'sale_reversal') {
+        rememberPosting(row)
+        if (['web', 'phone'].includes(row.saleChannel)) station.push(row)
         continue
       }
       if (row.direction === 'claim_release') {
@@ -156,19 +175,35 @@ async function phoneInventory(db, vehicleId, revision, asOf, fleet) {
   const sales = start <= asOf ? await pages('crm_sale_records', cmd.and([range, { created_at:cmd.lte(asOf) }]), fields) : []
   // An authorised reassignment may attach an earlier posting to a later original sale.
   const seen = new Set(sales.map(r => r._id))
-  const missing = [...linkedSales].filter(id => !seen.has(id))
+  const missing = [...new Set([...active.values()].map(b => b.saleId))].filter(id => !seen.has(id))
   for (let i = 0; i < missing.length; i += 8) {
     const records = await Promise.all(missing.slice(i,i+8).map(async id =>
       first(await db.collection('crm_sale_records').where({ _id:id }).field(fields).limit(1).get())))
-    if (records.some(r => !r)) throw incomplete()
-    sales.push(...records.filter(r => r.source === 'mobile-sale-v1' && r.vehicle_id === vehicleId))
+    for (const [j, record] of records.entries()) {
+      if (record) {
+        if (record.source === 'mobile-sale-v1' && record.vehicle_id === vehicleId) sales.push(record)
+        continue
+      }
+      // A later cancellation proves why the source vanished. Do not apply it to the earlier slip.
+      const saleId = missing[i + j]
+      const future = await pages(BATCHES, { vehicleId, saleId, direction:'sale_reversal', revision:cmd.gt(revision) },
+        { vehicleId:true, saleId:true, revision:true, reversedBatchId:true, reversalOfDirection:true, bottles:true })
+      for (const batch of active.values()) {
+        if (batch.saleId !== saleId) continue
+        const matches = future.filter(r => r.reversedBatchId === batch._id)
+        if (matches.length !== 1 || !pilot.validReversal(batch, matches[0])) throw incomplete()
+        // Legacy pre-shared mobile sale batches lack saleChannel so they were not added to station above.
+        // Once the source sale is deleted, replay the verified historical batch directly at its original revision.
+        if (!['web', 'phone'].includes(batch.saleChannel) && !corrections.has(batch.revision)) events.push(batch)
+      }
+    }
   }
   // A sale request can start before a load and commit after it. For posted bottles
   // the truck's committed revision determines which side of the load they belong on.
   for (let i = 0; i < sales.length; i += 25) {
     const later = await pages(BATCHES, { vehicleId, revision:cmd.gt(revision), saleId:cmd.in(sales.slice(i,i+25).map(r => r._id)) },
-      { saleId:true, direction:true, revision:true, at:true, bottles:true })
-    for (const row of later) rememberPosting(row)
+      { vehicleId:true, saleId:true, direction:true, revision:true, at:true, bottles:true, reversedBatchId:true, reversalOfDirection:true })
+    for (const row of later.sort((a,b) => a.revision - b.revision)) rememberPosting(row)
   }
   function saleEvent(id, after, before, at) {
     for (const [field, direction] of [['out_items','sale_out'], ['back_items','sale_back']]) {
@@ -178,7 +213,7 @@ async function phoneInventory(db, vehicleId, revision, asOf, fleet) {
       if (added.some(b => !b.bottle_id || !b.bottle_no || (!['ble_scale','filling_reweigh'].includes(b.weight_source) &&
         !(direction === 'sale_back' && b.deferred_back_weigh === true && b.weight_source === 'deferred_back_scan')))) throw incomplete()
       for (const b of added) {
-        const post = posted.get(postingKey(id, direction, b.bottle_id))
+        const post = firstPosted.get(postingKey(id, direction, b.bottle_id))
         if (post ? post.revision > revision : at < start || at > asOf) continue
         events.push({ at:post?.at ?? at, revision:post?.revision ?? 0, direction, bottles:[{ id:b.bottle_id, no:number(b.bottle_no) }] })
       }
@@ -225,7 +260,13 @@ async function phoneInventory(db, vehicleId, revision, asOf, fleet) {
         aboard.delete(row.id)
         aboard.set(row.id, inventoryRow(row))
       } else if (event.direction === 'unload') aboard.delete(row.id)
-      else if (event.direction === 'sale_out' || event.direction === 'claim_release') {
+      else if (event.direction === 'sale_reversal') {
+        if (event.reversalOfDirection === 'sale_out') {
+          aboard.set(row.id, inventoryRow(row))
+        } else if (event.reversalOfDirection === 'sale_back') {
+          aboard.delete(row.id)
+        }
+      } else if (event.direction === 'sale_out' || event.direction === 'claim_release') {
         const curKind = aboard.get(row.id)?.kind || 'full'
         if (curKind === 'full' || (event.direction === 'sale_out' && row.kind === 'empty' && curKind === 'empty')) {
           aboard.delete(row.id)
@@ -278,8 +319,9 @@ function createCargoService(db, acl) {
     }
     return replay(rejected, base.fingerprint)
   }
-  async function checkBottles(tx, input, aboard, trial) {
+  async function checkBottles(tx, input, aboard, trial, plate = '') {
     const rows = []
+    const meta = new Map()
     const loading = input.direction === 'load'
     for (let offset = 0; offset < input.bottles.length; offset += 40) {
       const group = input.bottles.slice(offset, offset + 40)
@@ -287,7 +329,7 @@ function createCargoService(db, acl) {
       const numbers = group.flatMap(({ no }) => /^\d+$/.test(no) ? [no, Number(no)] : [no])
       const archives = (await tx.collection('crm_bottles').where(db.command.or([
         { _id: db.command.in(ids) }, { bottle_no: db.command.in(numbers) }
-      ])).field({ bottle_no: true, is_active: true, current_customer_id: true, status: true, updated_at: true }).limit(group.length + 1).get()).data
+      ])).field({ bottle_no: true, is_active: true, current_customer_id: true, status: true, tare_weight: true, updated_at: true }).limit(group.length + 1).get()).data
       const claims = (await tx.collection(CLAIMS).where({ _id: db.command.in(ids) }).limit(group.length).get()).data
       if (!Array.isArray(archives) || !Array.isArray(claims)) throw Error('钢瓶档案读取不完整')
       if (archives.length > group.length) throw problem(422, '瓶号匹配到多个档案，请核对后重扫')
@@ -301,10 +343,20 @@ function createCargoService(db, acl) {
         if (!!claim !== aboard.has(row.id)) throw Error('车上清单与归属不一致')
         if (loading === !!claim) throw problem(422, row.no + (loading ? ' 已在本车' : ' 不在本车') + '，请核对本批清单')
         if (trial && claim && claim.pilotRevision !== trial.revision) throw problem(422, row.no + ' 与当前试点不符')
-        rows.push(trial ? await pilot.stationRow(tx, db.command, input.direction, row, bottle, aboard.get(row.id), trial) : row)
+        let missedUnload = null
+        if (!loading) {
+          const cycleHead = await bottleCycleStore.readBottleHead(tx, row.id)
+          missedUnload = bottleCycleStore.core.resolvePendingMissedUnload(cycleHead, input.vehicleId, plate)
+        }
+        meta.set(row.id, { tare_weight: bottle.tare_weight ?? null, missedUnload })
+        rows.push(trial
+          ? await pilot.stationRow(tx, db.command, input.direction, row, bottle, aboard.get(row.id), trial, {
+            missedUnloadAt: missedUnload ? missedUnload.physical_arrived_at : 0
+          })
+          : row)
       }
     }
-    return rows
+    return { rows, meta }
   }
   async function save(user, data, resultOnly) {
     bound(user, data.vehicleId)
@@ -320,6 +372,7 @@ function createCargoService(db, acl) {
       const prior = await one(db, BATCHES, base._id)
       if (prior) return replay(prior, base.fingerprint)
       if (resultOnly) return { code: 404, msg: '尚未查到本批回执，可按原单重试' }
+      const deadlineMs = bottleCycleReplay.createTxDeadlineMs()
       const tx = await db.startTransaction()
       try {
         const actor = await readDoc(tx, 'crm_users', user._id)
@@ -334,23 +387,62 @@ function createCargoService(db, acl) {
         const control = await pilot.scope(tx)
         const trial = control.vehicleId === vehicle._id ? control : null
         if ((input.pilotRevision || 0) !== (trial?.revision || 0)) throw problem(422, '试点车辆已切换，请刷新本车清单')
-        const rows = await checkBottles(tx, input, aboard, trial)
+        const { rows, meta } = await checkBottles(tx, input, aboard, trial, vehicle.plate_no)
         // Rebinding and a submission must contend on the same authenticated account.
         await updateOne(tx, 'crm_users', actor._id, { updated_at: Math.max(Date.now(), Number(actor.updated_at || 0) + 1) })
         await updateOne(tx, 'crm_vehicles', vehicle._id, { updated_at: Math.max(Date.now(), Number(vehicle.updated_at || 0) + 1) })
         const batch = { ...base, phoneStation: true, at: Date.now(), direction: input.direction, plate: vehicle.plate_no,
           operator: actor.nickname || actor.username || actor._id, revision: input.revision + 1, bottles: rows }
+        const unloadKinds = {}
+        const cycleEvents = []
         for (const row of rows) {
           if (input.direction === 'load') {
             await tx.collection(CLAIMS).add({ _id: row.id, vehicleId: vehicle._id,
               ...(trial ? { kind: row.kind, no: row.no, pilotRevision: trial.revision } : {}) })
             aboard.set(row.id, row)
+            cycleEvents.push({
+              type: CYCLE_EVENTS.TRUCK_LOAD,
+              bottle_id: row.id,
+              bottle_no: row.no,
+              tare_weight: meta.get(row.id)?.tare_weight ?? null,
+              vehicle_id: vehicle._id,
+              plate: vehicle.plate_no,
+              filling_id: row.fillingId || '',
+              source_type: 'vehicle_cargo',
+              source_id: batch._id,
+              channel: CYCLE_CHANNELS.PDA_CARGO,
+              operator_id: actor._id,
+              operator_name: batch.operator,
+              at: batch.at
+            })
           } else {
             const original = aboard.get(row.id)
-            if (!trial && original?.kind === 'empty' && original.saleId) {
-              row.saleId = original.saleId
+            const rowMeta = meta.get(row.id) || {}
+            const missedUnload = rowMeta.missedUnload || null
+            let isEmptyUnload = trial ? row.kind === 'empty' : original?.kind === 'empty'
+            let missedUnloadAt = missedUnload ? Number(missedUnload.physical_arrived_at || 0) : 0
+            if (missedUnloadAt > 0) {
+              isEmptyUnload = true
+            } else if (!trial && !isEmptyUnload) {
+              // Non-fleet vehicles do not update vehicle cargo heads during sale; consult verified cycle head under enforced/cutover to distinguish returned empties (R5-02).
+              const cyclePolicy = await bottleCycleStore.readPolicy(tx)
+              if (cyclePolicy.mode === 'enforced' && cyclePolicy.cutoff_day) {
+                const cycleHead = await bottleCycleStore.readBottleHead(tx, row.id)
+                const sameVehicle = !cycleHead?.vehicle_id || cycleHead.vehicle_id === vehicle._id
+                if (cycleHead?.bootstrap_complete === true && cycleHead.state === bottleCycleStore.core.STATES.ON_TRUCK_EMPTY && sameVehicle) {
+                  isEmptyUnload = true
+                }
+              }
+            }
+            // Persist final determined full/empty kind without altering legacy batch.bottles item shape.
+            unloadKinds[row.id] = isEmptyUnload ? 'empty' : 'full'
+            if (!trial && ((original?.kind === 'empty' && original.saleId) || missedUnloadAt > 0)) {
+              if (original?.saleId) row.saleId = original.saleId
+              if (missedUnloadAt > 0) row.physicalAt = missedUnloadAt
               const key = 'unload-' + row.id
-              const mark = { at: batch.at, receivedFrom: original.saleId, vehicleId: vehicle._id }
+              const mark = missedUnloadAt > 0
+                ? { at: missedUnloadAt, recordedAt: batch.at, receivedFrom: original?.saleId || '', vehicleId: vehicle._id }
+                : { at: batch.at, receivedFrom: original.saleId, vehicleId: vehicle._id }
               const controlTable = 'crm_vehicle_cargo_pilot'
               if (await one(tx, controlTable, key)) await tx.collection(controlTable).doc(key).update(mark)
               else await tx.collection(controlTable).add({ _id: key, ...mark })
@@ -358,21 +450,44 @@ function createCargoService(db, acl) {
             const removed = await tx.collection(CLAIMS).doc(row.id).remove()
             if (removed.deleted !== 1) throw Error('瓶归属正在变化')
             aboard.delete(row.id)
+            cycleEvents.push({
+              type: isEmptyUnload ? CYCLE_EVENTS.TRUCK_UNLOAD_EMPTY : CYCLE_EVENTS.TRUCK_UNLOAD_FULL,
+              bottle_id: row.id,
+              bottle_no: row.no,
+              tare_weight: rowMeta.tare_weight ?? null,
+              vehicle_id: vehicle._id,
+              plate: vehicle.plate_no,
+              source_type: 'vehicle_cargo',
+              source_id: batch._id,
+              channel: CYCLE_CHANNELS.PDA_CARGO,
+              operator_id: actor._id,
+              operator_name: batch.operator,
+              at: batch.at,
+              ...(missedUnload ? {
+                retroactive_target_cycle_id: missedUnload.cycle_id,
+                physical_arrived_at: missedUnload.physical_arrived_at
+              } : {})
+            })
           }
         }
+        await bottleCycleStore.applyEventsInTx(tx, cycleEvents, { command: db.command })
         const snapshot = { revision: batch.revision, bottles: [...aboard.values()] }
         if (head) await updateOne(tx, HEADS, vehicle._id, snapshot)
         else await tx.collection(HEADS).add({ _id: vehicle._id, ...snapshot })
         if (input.direction === 'load') batch.onboardBottles = snapshot.bottles.map(inventoryRow)
+        if (input.direction === 'unload' && Object.keys(unloadKinds).length) batch.bottleKinds = unloadKinds
         await tx.collection(BATCHES).add(batch)
+        bottleCycleReplay.assertTxWithinBudget(deadlineMs, '车辆装卸提交')
         await tx.commit()
         return replay(batch, base.fingerprint)
       } catch (error) {
         await tx.rollback().catch(() => {})
         const winner = await one(db, BATCHES, base._id)
         if (winner) return replay(winner, base.fingerprint)
-        if (error.cargoCode === 422) return rejectOnce(base, error)
-        if (error.cargoCode || attempt === 2 || !/duplicate|E11000|write.?conflict|transaction.*conflict/i.test(String(error.message))) throw error
+        if (error.cargoCode === 422 || error.cycleCode === 422) return rejectOnce(base, error)
+        const retryableCycleConflict = error.error_code === 'BOTTLE_CYCLE_WRITE_CONFLICT'
+        const nonRetryableCycle = error.cycleCode && !retryableCycleConflict
+        if (error.cargoCode || nonRetryableCycle || attempt === 2 || (!retryableCycleConflict && !/duplicate|E11000|write.?conflict|transaction.*conflict/i.test(String(error.message)))) throw error
       }
     }
   }
@@ -391,13 +506,18 @@ function createCargoService(db, acl) {
       const count = Math.min(100, batch.revision - revision)
       const result = await db.collection(BATCHES)
         .where({ vehicleId: batch.vehicleId, revision: db.command.gt(revision) })
-        .field({ revision: true, direction: true, bottles: true })
+        .field({ revision: true, direction: true, reversalOfDirection: true, bottles: true })
         .orderBy('revision', 'asc').limit(count).get()
       if (result.data?.length !== count) throw incomplete()
       for (const entry of result.data) {
         if (entry.revision !== revision + 1 || !Array.isArray(entry.bottles) || !entry.bottles.length) throw incomplete()
-        const adding = entry.direction === 'load' || entry.direction === 'sale_back'
-        if (!adding && entry.direction !== 'unload' && entry.direction !== 'sale_out') throw incomplete()
+        const adding = entry.direction === 'load'
+          || entry.direction === 'sale_back'
+          || (entry.direction === 'sale_reversal' && entry.reversalOfDirection === 'sale_out')
+        const removing = entry.direction === 'unload'
+          || entry.direction === 'sale_out'
+          || (entry.direction === 'sale_reversal' && entry.reversalOfDirection === 'sale_back')
+        if (!adding && !removing) throw incomplete()
         for (const row of entry.bottles) {
           if (!row?.id || !row.no || aboard.has(row.id) === adding) throw incomplete()
           if (adding) aboard.set(row.id, inventoryRow(row))
@@ -419,7 +539,7 @@ function createCargoService(db, acl) {
     const filter = { vehicleId, revision: db.command.lt(upper) }
     if (legacy) filter.direction = db.command.in(['load', 'unload'])
     const rows = (await db.collection(BATCHES).where(filter)
-      .field({ _id: true, vehicleId: true, plate: true, direction: true, revision: true, at: true, operator: true, bottles: true })
+      .field({ _id: true, vehicleId: true, plate: true, direction: true, revision: true, at: true, operator: true, bottles: true, reversalOfDirection: true, reversedBatchId: true })
       .orderBy('revision', 'desc').limit(11).get()).data
     if (!Array.isArray(rows) || (!legacy && (rows.length !== Math.min(11, upper - 1) || rows.some((r, i) => r.revision !== upper - i - 1))))
       throw Error('装卸流水读取不完整')
@@ -480,7 +600,7 @@ function createCargoService(db, acl) {
       }
       return { code: 0, data: await board(data.vehicleId, data.before, data.cargoProtocol) }
     } catch (error) {
-      if (error.cargoCode) return { code: error.cargoCode, msg: error.message }
+      if (error.cargoCode || error.cycleCode) return { code: error.cargoCode || error.cycleCode, msg: error.message }
       console.error('[vehicle-cargo]', action, error.code || error.name)
       return { code: 503, msg: '装卸结果暂时无法核实，请联网后重试' }
     }

@@ -29,7 +29,7 @@ function operationResult(op) {
   return { code: 409, error_code: 'SALE_EDIT_REJECTED', msg: op.last_error,
     data: { operation_id: op.operation_id, source_saved: false, protocol: VERSION } }
 }
-function createService({ db, handlers, steps, authorize, actor, now = Date.now }) {
+function createService({ db, handlers, steps, authorize, actor, computeCutoverSnapshot = null, now = Date.now }) {
   const one = async (table, id, database = db) => first(await database.collection(table).where({ _id: id }).limit(1).get())
   const unknown = id => ({ code: 503, error_code: 'SALE_SAVE_UNKNOWN', msg: '保存结果暂未确认，请查询原操作；请勿重新录入', data: { operation_id: id, source_saved: null, protocol: VERSION } })
   async function guard(source, database = db) {
@@ -60,8 +60,12 @@ function createService({ db, handlers, steps, authorize, actor, now = Date.now }
     }
     state.record = async (tx, before, after, result) => {
       const saleId = before?._id || result.id || after._id
+      const cutoverSnapshot = typeof computeCutoverSnapshot === 'function'
+        ? await computeCutoverSnapshot(tx, data.save_action, before, after)
+        : null
       const op = { _id: key, operation_id: id, payload_digest: digest, sale_id: saleId, save_action: data.save_action,
         before: before || null, after: { ...after, _id: saleId, web_save_operation_key: key },
+        ...(cutoverSnapshot && typeof cutoverSnapshot === 'object' ? cutoverSnapshot : {}),
         created_by: user._id, request_id: requestId, rule_version: VERSION, status: 'pending',
         completed_steps: [], lease_id: '', lease_until: 0, attempts: 0, next_retry_at: 0, last_error: '', created_at: now(), updated_at: now() }
       await tx.collection(SALES).doc(saleId).update({ web_save_operation_key: key })
@@ -83,8 +87,11 @@ function createService({ db, handlers, steps, authorize, actor, now = Date.now }
     } catch (error) {
       if (state.saved) return savedResult(state.operation)
       try { const found = await lookup(); if (found) return found } catch (_) { return unknown(id) }
+      if (state.attempted && !state.commitAttempted && error.error_code === 'SALE_VOUCHER_POSTED') {
+        return { code: 400, error_code: error.error_code, msg: error.message, data: { operation_id: id, source_saved: false, protocol: VERSION } }
+      }
       if (state.attempted && !state.commitAttempted && ['createV2', 'updateV2'].includes(data.save_action) &&
-          (error.cargoCode === 422 || error.error_code === 'SALE_SOURCE_CHANGED')) {
+          (error.cargoCode === 422 || error.cycleCode === 422 || error.error_code === 'SALE_SOURCE_CHANGED')) {
         // The same key fences a delayed copy of this request from committing.
         // A refused save has no committed source snapshot for sale-history queries.
         const rejected = { _id: key, operation_id: id, payload_digest: digest, sale_id: '',

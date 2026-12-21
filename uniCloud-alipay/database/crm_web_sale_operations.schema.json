@@ -90,6 +90,24 @@
     "resume_count": {
       "bsonType": "number",
       "description": "Explicit superadmin resumes; forwarded as the start-loss job resume token."
+    },
+    "legacy_anomaly_bottle_nos": {
+      "bsonType": "array",
+      "items": {
+        "bsonType": "string"
+      }
+    },
+    "legacy_start_loss_bottle_nos": {
+      "bsonType": "array",
+      "items": {
+        "bsonType": "string"
+      }
+    },
+    "legacy_cutover_policy_rev": {
+      "bsonType": "int"
+    },
+    "legacy_start_loss_date_from": {
+      "bsonType": "string"
     }
   },
   "permission": {

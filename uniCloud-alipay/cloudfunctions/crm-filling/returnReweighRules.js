@@ -147,7 +147,13 @@ function resolveMeasuredReweighContext(inputs) {
 	const actualOutgoing = recovered ? outgoingFacts(inputs) : comparableOutgoingFacts(inputs, record)
 	const expectedOutgoing = recovered ? bound.reweigh.outgoing_facts : record.outgoing_facts
 	if (fingerprint(actualOutgoing) !== fingerprint(canonicalOutgoingFacts(expectedOutgoing, inputs.bottle.bottle_no))) return reject('回瓶复秤后出瓶记录已变化，请先完成新一轮回瓶复秤或核查原单')
-	if (!Array.isArray(record.manual_facts) || fingerprint(manualSignatures(manualFacts(inputs))) !== fingerprint(manualSignatures(record.manual_facts))) return reject('回瓶复秤后存在人工流转或损耗变更，请先核查')
+	const externalManual = (inputs.manual || []).filter(row => !(
+		head.consumed_filling_id
+		&& row.source_type === 'manual_fix'
+		&& row.adjust_reason === 'filling_start_weight_loss'
+		&& row.source_id === head.consumed_filling_id
+	))
+	if (!Array.isArray(record.manual_facts) || fingerprint(manualSignatures(manualFacts({ manual: externalManual }))) !== fingerprint(manualSignatures(record.manual_facts))) return reject('回瓶复秤后存在人工流转或损耗变更，请先核查')
 	const current = cycleFillings(inputs, record)
 	if (current.length > 1) return reject('本轮存在多次灌装，不能用复秤自动分配更正量')
 	const filling = current[0] || null

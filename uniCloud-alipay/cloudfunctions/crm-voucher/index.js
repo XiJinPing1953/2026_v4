@@ -135,6 +135,7 @@ async function listV1(user, data) {
 
 	const conditions = []
 	if (status) conditions.push({ status })
+	else conditions.push({ status: dbCmd.neq('deleting') })
 	if (dateStart && dateEnd) {
 		conditions.push({ date: dbCmd.and(dbCmd.gte(dateStart), dbCmd.lte(dateEnd)) })
 	} else if (dateStart) {
@@ -260,7 +261,7 @@ async function updateV1(user, data, requestId) {
 	const res = await vouchers.doc(id).get()
 	const doc = (res.data && res.data[0]) || null
 	if (!doc) return { code: 404, msg: '凭证不存在' }
-	if (doc.status === 'posted') return { code: 400, msg: '已过账凭证不可修改' }
+	if (doc.status !== 'draft') return { code: 409, msg: '仅草稿凭证允许修改' }
 
 	const patch = {}
 	if (data.date != null) {
@@ -270,9 +271,10 @@ async function updateV1(user, data, requestId) {
 		patch.period = normalizePeriod(date)
 	}
 	if (data.summary != null) patch.summary = normalizeString(data.summary)
-	patch.updated_at = Date.now()
+	patch.updated_at = Math.max(Date.now(), Number(doc.updated_at || 0) + 1)
 
 	const rows = data.entries ? normalizeEntries(data.entries) : null
+	let entryDocs
 	if (rows) {
 		if (rows.length < 2) return { code: 400, msg: '至少两条分录' }
 		const totals = calcTotals(rows)
@@ -280,8 +282,7 @@ async function updateV1(user, data, requestId) {
 		patch.total_debit = totals.debit
 		patch.total_credit = totals.credit
 
-		await entries.where({ voucher_id: id }).remove()
-		const entryDocs = rows.map((row) => ({
+		entryDocs = rows.map((row) => ({
 			voucher_id: id,
 			voucher_no: doc.voucher_no,
 			date: patch.date || doc.date,
@@ -294,10 +295,25 @@ async function updateV1(user, data, requestId) {
 			aux: row.aux || {},
 			created_at: Date.now()
 		}))
-		if (entryDocs.length) await entries.add(entryDocs)
 	}
-
-	await vouchers.doc(id).update(patch)
+	const tx = await db.startTransaction()
+	try {
+		const query = { _id: id, status: 'draft', ...(doc.updated_at !== undefined ? { updated_at: doc.updated_at } : {}) }
+		const result = await tx.collection('crm_vouchers').where(query).update(patch)
+		if (result.updated !== 1) {
+			await tx.rollback()
+			return { code: 409, msg: '凭证已变化，请刷新后重试' }
+		}
+		if (entryDocs) {
+			const lines = tx.collection('crm_voucher_entries')
+			await lines.where({ voucher_id: id }).remove()
+			await lines.add(entryDocs)
+		}
+		await tx.commit()
+	} catch (error) {
+		await tx.rollback().catch(() => {})
+		throw error
+	}
 	await recordLog(user, 'voucher_update_v1', { id }, requestId)
 	return { code: 0, msg: '更新成功' }
 }
@@ -306,17 +322,32 @@ async function postV1(user, data, requestId) {
 	const id = normalizeString(data._id || data.id)
 	if (!id) return { code: 400, msg: '缺少凭证 ID' }
 	const res = await vouchers.doc(id).get()
-	const doc = (res.data && res.data[0]) || null
+	const doc = (Array.isArray(res?.data) ? res.data[0] : res?.data) || null
 	if (!doc) return { code: 404, msg: '凭证不存在' }
 	if (doc.status === 'posted') return { code: 400, msg: '凭证已过账' }
+	if (doc.status === 'deleting') return { code: 409, msg: '凭证关联源单正在删除，禁止过账' }
+	const sourceStr = normalizeString(doc.source)
+	if (sourceStr.startsWith('sale:')) {
+		const saleId = sourceStr.slice(5)
+		const saleRes = await db.collection('crm_sale_records').doc(saleId).get()
+		const saleRow = (Array.isArray(saleRes?.data) ? saleRes.data[0] : saleRes?.data) || null
+		if (!saleRow) return { code: 409, msg: '关联销售单已不存在，禁止过账' }
+	}
 
-	await vouchers.doc(id).update({
+	// CAS guard against concurrent removeV2 / updateV2 mutating the draft voucher (R5-04)
+	const casWhere = {
+		_id: id,
+		status: doc.status || 'draft',
+		...(doc.updated_at !== undefined ? { updated_at: doc.updated_at } : {})
+	}
+	const upd = await vouchers.where(casWhere).update({
 		status: 'posted',
 		posted_at: Date.now(),
 		posted_by: user?._id || null,
 		posted_by_name: user?.username || '',
 		updated_at: Date.now()
 	})
+	if (Number(upd?.updated) !== 1) return { code: 409, msg: '凭证状态已并发变化，请刷新后重试' }
 
 	await recordLog(user, 'voucher_post_v1', { id }, requestId)
 	return { code: 0, msg: '已过账' }

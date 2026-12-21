@@ -1,0 +1,121 @@
+[
+  {
+    "IndexName": "idx_cycles_bottle_opened",
+    "MgoKeySchema": {
+      "MgoIndexKeys": [
+        {
+          "Name": "bottle_id",
+          "Direction": "1",
+          "Type": "varchar"
+        },
+        {
+          "Name": "opened_at",
+          "Direction": "-1",
+          "Type": "double"
+        }
+      ],
+      "MgoIsUnique": false,
+      "MgoIsSparse": true
+    }
+  },
+  {
+    "IndexName": "idx_cycles_bottle_no_opened",
+    "MgoKeySchema": {
+      "MgoIndexKeys": [
+        {
+          "Name": "bottle_no",
+          "Direction": "1",
+          "Type": "varchar"
+        },
+        {
+          "Name": "opened_at",
+          "Direction": "-1",
+          "Type": "double"
+        }
+      ],
+      "MgoIsUnique": false,
+      "MgoIsSparse": true
+    }
+  },
+  {
+    "IndexName": "idx_cycles_report_day_status",
+    "MgoKeySchema": {
+      "MgoIndexKeys": [
+        {
+          "Name": "report_day",
+          "Direction": "-1",
+          "Type": "varchar"
+        },
+        {
+          "Name": "status",
+          "Direction": "1",
+          "Type": "varchar"
+        }
+      ],
+      "MgoIsUnique": false,
+      "MgoIsSparse": true
+    }
+  },
+  {
+    "IndexName": "idx_cycles_closed_day_status",
+    "MgoKeySchema": {
+      "MgoIndexKeys": [
+        {
+          "Name": "closed_day",
+          "Direction": "-1",
+          "Type": "varchar"
+        },
+        {
+          "Name": "status",
+          "Direction": "1",
+          "Type": "varchar"
+        }
+      ],
+      "MgoIsUnique": false,
+      "MgoIsSparse": true
+    }
+  },
+  {
+    "IndexName": "idx_cycles_first_fill_day_status",
+    "MgoKeySchema": {
+      "MgoIndexKeys": [
+        {
+          "Name": "first_fill_day",
+          "Direction": "-1",
+          "Type": "varchar"
+        },
+        {
+          "Name": "status",
+          "Direction": "1",
+          "Type": "varchar"
+        }
+      ],
+      "MgoIsUnique": false,
+      "MgoIsSparse": true
+    }
+  },
+  {
+    "IndexName": "idx_cycles_status_state_updated",
+    "MgoKeySchema": {
+      "MgoIndexKeys": [
+        {
+          "Name": "status",
+          "Direction": "1",
+          "Type": "varchar"
+        },
+        {
+          "Name": "state",
+          "Direction": "1",
+          "Type": "varchar"
+        },
+        {
+          "Name": "updated_at",
+          "Direction": "-1",
+          "Type": "double"
+        }
+      ],
+      "MgoIsUnique": false,
+      "MgoIsSparse": true
+    }
+  }
+]

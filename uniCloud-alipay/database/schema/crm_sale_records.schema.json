@@ -507,6 +507,24 @@
         "completed",
         "pending_review"
       ]
+    },
+    "stock_receipt_version": { "bsonType": "int" },
+    "apply_offset_credit": { "bsonType": "bool" },
+    "mobile_filling_label_sources": { "bsonType": "array", "items": { "bsonType": "object" } },
+    "legacy_anomaly_bottle_nos": {
+      "bsonType": "array",
+      "items": {
+        "bsonType": "string"
+      }
+    },
+    "legacy_start_loss_bottle_nos": {
+      "bsonType": "array",
+      "items": {
+        "bsonType": "string"
+      }
+    },
+    "legacy_cutover_policy_rev": {
+      "bsonType": "int"
     }
   },
   "permission": {
@@ -578,6 +596,22 @@
         "date": -1
       },
       "name": "idx_remark_tags_date"
+    },
+    {
+      "key": {
+        "biz_mode": 1,
+        "out_items.bottle_no": 1
+      },
+      "name": "idx_bottle_cycle_out_items_no",
+      "sparse": true
+    },
+    {
+      "key": {
+        "biz_mode": 1,
+        "back_items.bottle_no": 1
+      },
+      "name": "idx_bottle_cycle_back_items_no",
+      "sparse": true
     }
   ]
 }

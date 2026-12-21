@@ -1,10 +1,11 @@
 'use strict'
+const { createTxDeadlineMs, assertTxWithinBudget } = require('./bottleCycleReplayLocal')
 const pickupReturns = require('./pilotBillingReturns')
 const pickupStock = require('./pilotReturnStockLocal')
 const { assertCustomerAdjustmentSourceMutable } = require('./customerAdjustmentGuardLocal')
 const { bottleNumbers, indexedSales } = require('./saleBottleIndexLocal')
 const { advanceSaleBottleIndex } = require('./buildSaleBottleIndex')
-const { writeSaleSource } = require('./saleSourceWrite')
+const { writeSaleSource: persistSaleSource } = require('./saleSourceWrite')
 const fleetBackfill = require('./fleetBackfill')
 const deferredBack = require('./deferredBackWeigh')
 const saleAppend = require('./pdaSaleAppend')
@@ -2501,18 +2502,23 @@ function buildSaleVoucherEntries(saleDoc, shouldReceive, amountReceived) {
 	return entries
 }
 
-async function syncSaleVoucher(user, saleDoc, amounts, requestId, database = db, audit = true) {
+// All edits (including PDA appends) publish the draft and its entries in the source transaction.
+function writeSaleSource(db, before, after, write, pickup, backfill, hooks) {
+	return persistSaleSource(db, before, after, write, pickup, backfill, {
+		...hooks,
+		syncDraft: async tx => syncSaleVoucher(pickup?.user || { _id: after.updated_by, username: after.updated_by_name }, after, tx)
+	})
+}
+
+async function syncSaleVoucher(user, saleDoc, database) {
+	const { amounts } = computeSaleAmountsForDoc(saleDoc)
 	const vouchers = database.collection('crm_vouchers')
 	const voucherEntries = database.collection('crm_voucher_entries')
 	const shouldReceive = resolveEffectiveShouldReceive(
 		toNumber(amounts.should_receive, 0),
 		toNumber(amounts.rounding_amount, 0)
 	)
-	if (!shouldReceive) return
-
 	const entriesRows = buildSaleVoucherEntries(saleDoc, shouldReceive, saleDoc.amount_received)
-	if (!entriesRows.length) return
-
 	const totals = entriesRows.reduce(
 		(acc, row) => {
 			if (row.direction === 'debit') acc.debit += row.amount
@@ -2527,11 +2533,20 @@ async function syncSaleVoucher(user, saleDoc, amounts, requestId, database = db,
 	const now = Date.now()
 	const summary = normalizeString(saleDoc.customer_name) + ' 销售收入'
 
-	const existRes = await vouchers.where({ source }).limit(1).get()
-	const exist = (existRes.data && existRes.data[0]) || null
-	if (exist && exist.status === 'posted') return
-
-	const voucherNo = exist?.voucher_no || (audit ? generateVoucherNo(saleDoc.date) : `XS-${saleDoc.date.replace(/-/g, '')}-${saleDoc._id}`)
+	const existRes = await vouchers.where({ source }).limit(2).get()
+	if (!Array.isArray(existRes.data) || existRes.data.length > 1) throw new Error('销售凭证读取不完整或存在重复')
+	const exist = existRes.data[0]
+	if (exist?.status === 'posted') return
+	if (exist && exist.status !== 'draft') throw Object.assign(new Error('凭证状态已变化'), { cycleCode: 409 })
+	if (!entriesRows.length) {
+		if (exist) {
+			await voucherEntries.where({ voucher_id: exist._id }).remove()
+			await vouchers.doc(exist._id).remove()
+		}
+		return
+	}
+	const voucherNo = exist?.voucher_no || (saleDoc.web_save_operation_key
+		? `XS-${saleDoc.date.replace(/-/g, '')}-${saleDoc._id}` : generateVoucherNo(saleDoc.date))
 	const header = {
 		date: saleDoc.date,
 		period,
@@ -2543,7 +2558,7 @@ async function syncSaleVoucher(user, saleDoc, amounts, requestId, database = db,
 		created_at: exist?.created_at || now,
 		created_by: exist?.created_by || user?._id || null,
 		created_by_name: exist?.created_by_name || user?.username || '',
-		updated_at: now,
+		updated_at: Math.max(now, Number(exist?.updated_at || 0) + 1),
 		posted_at: null,
 		posted_by: null,
 		posted_by_name: '',
@@ -2580,7 +2595,7 @@ async function syncSaleVoucher(user, saleDoc, amounts, requestId, database = db,
 	}))
 
 	if (entryDocs.length) await voucherEntries.add(entryDocs)
-	if (audit) await recordLog(user, 'sale_voucher_sync_v1', { sale_id: saleDoc._id, voucher_id: voucherId }, requestId)
+	return voucherId
 }
 
 async function triggerAnomalyTouchV2(user, token, bottleNosOrPayload, requestId, mobileCapability = null) {
@@ -2879,11 +2894,20 @@ async function retryOffsetUseV1(user, data, requestId, token) {
 async function resyncSaleVoucherById(user, saleId, requestId) {
 	const id = normalizeString(saleId)
 	if (!id) return { code: 400, msg: 'sale_id 必填' }
-	const saleRes = await sales.doc(id).get()
-	const saleDoc = (saleRes.data && saleRes.data[0]) || null
-	if (!saleDoc) return { code: 404, msg: '销售单不存在' }
-	const { amounts } = computeSaleAmountsForDoc(saleDoc)
-	await syncSaleVoucher(user, { ...saleDoc, _id: id }, amounts, requestId)
+	const deadline = createTxDeadlineMs()
+	const tx = await db.startTransaction()
+	let voucherId
+	try {
+		const doc = firstDoc(await tx.collection('crm_sale_records').doc(id).get())
+		if (!doc) throw new Error('销售单不存在，无法同步凭证')
+		voucherId = await syncSaleVoucher(user, doc, tx)
+		assertTxWithinBudget(deadline, '销售派生')
+		await tx.commit()
+	} catch (error) {
+		await tx.rollback().catch(() => {})
+		throw error
+	}
+	if (voucherId) await recordLog(user, 'sale_voucher_sync_v1', { sale_id: id, voucher_id: voucherId }, requestId)
 	return { code: 0, data: { sale_id: id } }
 }
 
@@ -3029,12 +3053,21 @@ async function createV2(user, payload, requestId, token, options = {}) {
 		vehicle_id: normalizeString(base.vehicleId), car_no: normalizeString(base.carNo)
 	}, backRows, resolveSaleCustomerRefs) : null
 	const bottleFlowWarnings = bizMode === 'bottle'
-		? await collectSaleBottleFlowWarnings({
-			date,
-			customerId: deliveryCustomer._id,
-			outRows,
-			backRows: pickupPreview?.numbers.size ? backRows.filter(row => !pickupPreview.numbers.has(row.bottle_no)) : backRows
-		})
+		? await (async () => {
+			const allNos = [...outRows.map(r => r.bottle_no), ...backRows.map(r => r.bottle_no)]
+			const cutover = await require('./bottleCycleStoreLocal').filterLegacyBottleNosByCutover(db, dbCmd, allNos, date)
+			const legacySet = new Set(cutover.legacyBottleNos)
+			const legacyOutRows = outRows.filter(r => legacySet.has(normalizeBottleNoForCreate(r.bottle_no)))
+			const rawBack = pickupPreview?.numbers.size ? backRows.filter(row => !pickupPreview.numbers.has(row.bottle_no)) : backRows
+			const legacyBackRows = rawBack.filter(r => legacySet.has(normalizeBottleNoForCreate(r.bottle_no)))
+			if (!legacyOutRows.length && !legacyBackRows.length) return []
+			return collectSaleBottleFlowWarnings({
+				date,
+				customerId: deliveryCustomer._id,
+				outRows: legacyOutRows,
+				backRows: legacyBackRows
+			})
+		})()
 		: []
 	if (!ignoreBottleFlowWarning && !fleetBackfillOptions && bottleFlowWarnings.length > 0) {
 		return buildBottleFlowWarningResponse(bottleFlowWarnings)
@@ -3208,14 +3241,21 @@ async function createV2(user, payload, requestId, token, options = {}) {
 			roundingAmount
 		})
 	const sideWarnings = []
-	const startLossSyncRes = await syncFillingStartLossAdjustments(
-		user,
-		token,
-		collectSaleBackBottleNosFromDoc(saleDoc),
-		requestId,
-		'sale_filling_start_loss_sync_create_failed',
-		mobileCapability
-	)
+	const createStartLossNos = Array.isArray(saleDoc.legacy_start_loss_bottle_nos)
+		? saleDoc.legacy_start_loss_bottle_nos
+		: (bizMode === 'bottle'
+			? (await require('./bottleCycleStoreLocal').filterLegacyBottleNosByCutover(db, dbCmd, collectSaleBackBottleNosFromDoc(saleDoc), date)).legacyBottleNos
+			: collectSaleBackBottleNosFromDoc(saleDoc))
+	const startLossSyncRes = createStartLossNos.length
+		? await syncFillingStartLossAdjustments(
+			user,
+			token,
+			createStartLossNos,
+			requestId,
+			'sale_filling_start_loss_sync_create_failed',
+			mobileCapability
+		)
+		: { ok: true, warning: '' }
 	if (startLossSyncRes.warning) sideWarnings.push(startLossSyncRes.warning)
 	try {
 		await replaceSaleGasInventoryMovement({
@@ -3231,7 +3271,7 @@ async function createV2(user, payload, requestId, token, options = {}) {
 		else throw err
 	}
 	try {
-		await syncSaleVoucher(user, saleDoc, amounts, requestId)
+		await resyncSaleVoucherById(user, saleDoc._id, requestId)
 	} catch (err) {
 		if (isMissingCollectionError(err)) sideWarnings.push('凭证未同步（缺集合）')
 		else throw err
@@ -3265,16 +3305,24 @@ async function createV2(user, payload, requestId, token, options = {}) {
 			}
 		}
 	}
-	const touchRes = await triggerAnomalyTouchV2(
-		user,
-		token,
-		{
-			bottleNos: touchedBottleNos,
-			truckNos: collectSaleTruckNosFromDoc(saleDoc)
-		},
-		mobileCapability ? `mobile-sale-${mobileCapability.operation_key}` : requestId,
-		mobileCapability
-	)
+	const createCutover = Array.isArray(saleDoc.legacy_anomaly_bottle_nos)
+		? { legacyBottleNos: saleDoc.legacy_anomaly_bottle_nos }
+		: (bizMode === 'bottle'
+			? await require('./bottleCycleStoreLocal').filterLegacyBottleNosByCutover(db, dbCmd, touchedBottleNos, date)
+			: { legacyBottleNos: touchedBottleNos })
+	const createTruckNos = collectSaleTruckNosFromDoc(saleDoc)
+	const touchRes = (createCutover.legacyBottleNos.length || createTruckNos.length)
+		? await triggerAnomalyTouchV2(
+			user,
+			token,
+			{
+				bottleNos: createCutover.legacyBottleNos,
+				truckNos: createTruckNos
+			},
+			mobileCapability ? `mobile-sale-${mobileCapability.operation_key}` : requestId,
+			mobileCapability
+		)
+		: { ok: true, warning: '' }
 	const regWarning = await enqueueRegBridge(
 		'enqueueEventV1',
 		{
@@ -4499,6 +4547,7 @@ async function getPdaSaleWithStock(user, data) {
     }
     if (await stock.revision(rawDb) !== version) throw Error('存瓶原单已变动，请重新查询小票')
     const readAt = Date.now()
+    const deadline = createTxDeadlineMs()
     const tx = await db.startTransaction()
     try {
       const source = first(await tx.collection('crm_sale_records').doc(sale._id).get())
@@ -4509,6 +4558,7 @@ async function getPdaSaleWithStock(user, data) {
           detail:{sale_id:sale._id, basis_read_at:readAt, date:sale.date, site:stock.siteOf(sale), bottles:resolved.bottles, pending:resolved.pending} }
         await tx.collection('crm_operation_logs').add(saved)
       }
+      assertTxWithinBudget(deadline, '销售派生')
       await tx.commit()
     } catch (error) {
       try { await tx.rollback() } catch (_) {}
@@ -4989,14 +5039,27 @@ async function updateV2(user, data, requestId, token) {
 	const originalReturns = new Map((existing.pilot_return_origins || []).map(item => [item.bottle_no, item.bottle_id]))
 	const sameCustomer = existing.customer_id === customer._id && existing.delivery_customer_id === deliveryCustomer._id
 	const bottleFlowWarnings = bizMode === 'bottle'
-		? await collectSaleBottleFlowWarnings({
-			date,
-			customerId: deliveryCustomer._id,
-			outRows,
-			backRows: sameCustomer && originalReturns.size
-				? backRows.filter(row => !originalReturns.has(row.bottle_no) || originalReturns.get(row.bottle_no) !== row.bottle_id) : backRows,
-			excludeSaleId: recordId
-		})
+		? await (async () => {
+			// R4-07: Evaluate preflight flow warnings per bottle using its own effective date (after-date for newly added bottles).
+			const cutover = await filterLegacySaleBottlesForEdit(
+				existing,
+				{ biz_mode: bizMode, date, out_items: outRows, back_items: backRows, deposit_rows: depositRows },
+				doc => [...(doc?.out_items || []).map(r => r.bottle_no), ...(doc?.back_items || []).map(r => r.bottle_no)]
+			)
+			const legacySet = new Set(cutover.legacyBottleNos)
+			const legacyOutRows = outRows.filter(r => legacySet.has(normalizeBottleNoForCreate(r.bottle_no)))
+			const rawBack = sameCustomer && originalReturns.size
+				? backRows.filter(row => !originalReturns.has(row.bottle_no) || originalReturns.get(row.bottle_no) !== row.bottle_id) : backRows
+			const legacyBackRows = rawBack.filter(r => legacySet.has(normalizeBottleNoForCreate(r.bottle_no)))
+			if (!legacyOutRows.length && !legacyBackRows.length) return []
+			return collectSaleBottleFlowWarnings({
+				date,
+				customerId: deliveryCustomer._id,
+				outRows: legacyOutRows,
+				backRows: legacyBackRows,
+				excludeSaleId: recordId
+			})
+		})()
 		: []
 	if (!ignoreBottleFlowWarning && bottleFlowWarnings.length > 0) {
 		return buildBottleFlowWarningResponse(bottleFlowWarnings)
@@ -5189,16 +5252,20 @@ async function updateV2(user, data, requestId, token) {
 			roundingAmount: toNumber(base.roundingAmount, 0)
 		})
 	const sideWarnings = []
-	const startLossSyncRes = await syncFillingStartLossAdjustments(
-		user,
-		token,
-		[
-			...collectSaleBackBottleNosFromDoc(existing),
-			...collectSaleBackBottleNosFromDoc({ back_items: backRows })
-		],
-		requestId,
-		'sale_filling_start_loss_sync_update_failed'
-	)
+	const updateStartLossNos = (await filterLegacySaleBottlesForEdit(
+		existing,
+		{ ...existing, ...updateDoc },
+		collectSaleBackBottleNosFromDoc
+	)).legacyBottleNos
+	const startLossSyncRes = updateStartLossNos.length
+		? await syncFillingStartLossAdjustments(
+			user,
+			token,
+			updateStartLossNos,
+			requestId,
+			'sale_filling_start_loss_sync_update_failed'
+		)
+		: { ok: true, warning: '' }
 	if (startLossSyncRes.warning) sideWarnings.push(startLossSyncRes.warning)
 	try {
 		await replaceSaleGasInventoryMovement({
@@ -5213,12 +5280,7 @@ async function updateV2(user, data, requestId, token) {
 		if (isMissingCollectionError(err)) sideWarnings.push('库存流水未同步（缺集合）')
 		else throw err
 	}
-	try {
-		await syncSaleVoucher(user, { ...updateDoc, _id: recordId }, amounts, requestId)
-	} catch (err) {
-		if (isMissingCollectionError(err)) sideWarnings.push('凭证未同步（缺集合）')
-		else throw err
-	}
+
 	let offsetSync = retainedOffsetSync(existing)
 	if (shouldSyncOffset) {
 		offsetSync = await syncOffsetCreditForSale({ ...existing, ...updateDoc, _id: recordId }, token, requestId)
@@ -5247,18 +5309,22 @@ async function updateV2(user, data, requestId, token) {
 			}
 		}
 	}
-	const touchRes = await triggerAnomalyTouchV2(
-		user,
-		token,
-		{
-			bottleNos: touchedBottleNos,
-			truckNos: [
-				...collectSaleTruckNosFromDoc(existing),
-				...collectSaleTruckNosFromDoc({ biz_mode: bizMode, truck_no: truckNo })
-			]
-		},
-		requestId
-	)
+	const updateCutover = await filterLegacySaleBottlesForEdit(existing, { ...existing, ...updateDoc }, collectSaleBottleNosFromDoc)
+	const updateTruckNos = [
+		...collectSaleTruckNosFromDoc(existing),
+		...collectSaleTruckNosFromDoc({ biz_mode: bizMode, truck_no: truckNo })
+	]
+	const touchRes = (updateCutover.legacyBottleNos.length || updateTruckNos.length)
+		? await triggerAnomalyTouchV2(
+			user,
+			token,
+			{
+				bottleNos: updateCutover.legacyBottleNos,
+				truckNos: updateTruckNos
+			},
+			requestId
+		)
+		: { ok: true, warning: '' }
 	const regWarnings = []
 	const uniqueTouchedBottleNos = Array.from(new Set((touchedBottleNos || []).map((item) => normalizeBottleNoForCreate(item)).filter(Boolean)))
 	const regEventWarning = await enqueueRegBridge(
@@ -5426,12 +5492,6 @@ async function updateSettlementV1(user, data, requestId, token) {
 	await writeSaleSource(db, existing, { ...existing, ...updateDoc }, tx => tx.collection('crm_sale_records').doc(recordId).update(updateDoc))
 	if (webSave.context.getStore()?.saved) return { code: 0, data: { _id: recordId } }
 	const sideWarnings = []
-	try {
-		await syncSaleVoucher(user, { ...existing, ...updateDoc, _id: recordId }, amounts, requestId)
-	} catch (err) {
-		if (isMissingCollectionError(err)) sideWarnings.push('凭证未同步（缺集合）')
-		else throw err
-	}
 
 	const date = normalizeString(existing && existing.date)
 	const customerId = normalizeString(existing && existing.customer_id)
@@ -5472,17 +5532,271 @@ async function updateSettlementV1(user, data, requestId, token) {
 	}
 }
 
+async function filterLegacySaleBottlesForEdit(beforeDoc, afterDoc, collectorFn, { dbOrTx = db, policy: passedPolicy = null } = {}) {
+	const beforeNos = beforeDoc ? [...new Set(collectorFn(beforeDoc).map(item => normalizeBottleNoForCreate(item)).filter(Boolean))] : []
+	const afterNos = afterDoc ? [...new Set(collectorFn(afterDoc).map(item => normalizeBottleNoForCreate(item)).filter(Boolean))] : []
+	const allNos = [...new Set([...beforeNos, ...afterNos])].sort()
+	if (!allNos.length) return { legacyBottleNos: [], bypassedBottleNos: [] }
+	const isBottleBiz = (beforeDoc?.biz_mode === 'bottle') || (afterDoc?.biz_mode === 'bottle')
+	if (!isBottleBiz) return { legacyBottleNos: allNos, bypassedBottleNos: [] }
+	const beforeDay = normalizeString(beforeDoc?.date).slice(0, 10)
+	const afterDay = normalizeString(afterDoc?.date).slice(0, 10)
+	const beforeSet = new Set(beforeNos)
+	const afterSet = new Set(afterNos)
+	const byDay = new Map()
+	for (const no of allNos) {
+		const days = []
+		if (beforeSet.has(no) && beforeDay) days.push(beforeDay)
+		if (afterSet.has(no) && afterDay) days.push(afterDay)
+		const effectiveDay = days.sort()[0] || ''
+		if (!byDay.has(effectiveDay)) byDay.set(effectiveDay, [])
+		byDay.get(effectiveDay).push(no)
+	}
+	const cycleStore = require('./bottleCycleStoreLocal')
+	const policy = passedPolicy || await cycleStore.readPolicy(dbOrTx)
+	const legacySet = new Set()
+	const bypassedSet = new Set()
+	for (const [day, groupNos] of byDay.entries()) {
+		const res = await cycleStore.filterLegacyBottleNosByCutover(dbOrTx, dbCmd, groupNos, day, { policy })
+		for (const no of res.legacyBottleNos) legacySet.add(no)
+		for (const no of res.bypassedBottleNos) bypassedSet.add(no)
+	}
+	return { legacyBottleNos: [...legacySet].sort(), bypassedBottleNos: [...bypassedSet].sort(), policy }
+}
+
+function firstDoc(res) {
+	return (Array.isArray(res?.data) ? res.data[0] : res?.data) || null
+}
+
+function deleteTaskVersion(task) {
+	const where = { _id: task._id, status: task.status }
+	for (const key of ['lease_id', 'lease_until', 'attempts', 'updated_at']) {
+		where[key] = task[key] === undefined ? dbCmd.exists(false) : task[key]
+	}
+	return where
+}
+
+async function runSaleDeleteDerivedCleanup({ saleDoc, recordId, user, token, requestId, resumed = false }) {
+	const taskId = `del_${recordId}`
+	const taskCol = db.collection('crm_sale_delete_tasks')
+	const leaseId = `lease_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 10)}`
+	const leaseNow = Date.now()
+	const existingTask = firstDoc(await taskCol.doc(taskId).get())
+	if (!existingTask || existingTask.sale_id !== recordId || existingTask.sale_snapshot?._id !== recordId) {
+		throw new Error('销售删单任务缺失或来源不匹配')
+	}
+	if (existingTask.status === 'manual_required' && user.role !== 'superadmin') return { code: 409, msg: '该任务需管理员核查' }
+	if (existingTask.status === 'complete') {
+		return { code: 0, msg: '删除收尾已完成（幂等回执）', data: { warning: '', resumed: true, already_completed: true, task_status: 'complete' } }
+	}
+	if (existingTask.lease_id && Number(existingTask.lease_until || 0) > leaseNow) {
+		return { code: 0, msg: '删除收尾任务正在由其他进程处理', data: { warning: '删除收尾处理中', resumed, busy: true, task_status: existingTask.status || 'pending' } }
+	}
+	const casWhere = deleteTaskVersion(existingTask)
+	const leaseUntil = leaseNow + 180000
+	const claimRes = await taskCol.where(casWhere).update({
+		lease_id: leaseId,
+		lease_until: leaseUntil,
+		updated_at: leaseNow
+	})
+	if (Number(claimRes?.updated) !== 1) {
+		return { code: 0, msg: '删除收尾任务已被其他进程领取', data: { warning: '删除收尾处理中', resumed, busy: true, task_status: 'pending' } }
+	}
+
+	const finish = async patch => {
+		const result = await taskCol.where({ _id: taskId, lease_id: leaseId, lease_until: dbCmd.gt(Date.now()) }).update(patch)
+		if (result?.updated !== 1) throw Object.assign(new Error('删单租约已变化，请刷新任务状态'), { cycleCode: 409 })
+	}
+	const releaseWithBackoff = async (errorMessage, attemptsPrev = Number(existingTask?.attempts || 0)) => {
+		const now = Date.now()
+		const attempts = attemptsPrev + 1
+		const backoffMs = Math.min(60000 * (2 ** Math.min(attempts - 1, 5)), 1800000)
+		const patch = {
+			status: 'pending',
+			last_error: String(errorMessage || '删除收尾失败').slice(0, 500),
+			lease_id: '',
+			lease_until: 0,
+			attempts,
+			next_retry_at: now + backoffMs,
+			updated_at: now
+		}
+		await finish(patch)
+	}
+
+	try {
+		const cleanupId = `sale-remove-${recordId}`
+		const source = `sale:${recordId}`
+		const sideWarnings = []
+		const backBottleNosForStartLoss = collectSaleBackBottleNosFromDoc(saleDoc)
+		const voucherRes = await vouchers.where({ source }).limit(1).get()
+		const voucher = firstDoc(voucherRes)
+		let deletingVoucherId = ''
+		if (voucher) {
+			if (normalizeString(voucher.status) === 'posted') {
+				sideWarnings.push('凭证已过账未删除，请财务核查')
+			} else {
+				await voucherEntries.where({ voucher_id: voucher._id }).remove()
+				deletingVoucherId = voucher._id
+			}
+		}
+		await movements.where({ source_type: 'sale', source_id: recordId }).remove()
+		const touchedBottleNos = collectSaleBottleNosFromDoc(saleDoc)
+		const bottleStatusSyncRes = await syncSaleBottleOwnership(saleDoc, null, recordId)
+		const bottleDepositReconcileRes = bottleStatusSyncRes.deposit
+		if (Number(bottleDepositReconcileRes?.conflict_total || 0) > 0) {
+			sideWarnings.push(`押金归属存在 ${bottleDepositReconcileRes.conflict_total} 处冲突，需人工核查`)
+		}
+		if (Number(bottleStatusSyncRes?.skipped_pending_total || 0) > 0) {
+			sideWarnings.push(`存在 ${bottleStatusSyncRes.skipped_pending_total} 只钢瓶归属待核，暂未完成更新`)
+		}
+		try {
+			await removeSaleGasInventoryMovement(recordId)
+		} catch (err) {
+			if (isMissingCollectionError(err)) sideWarnings.push('库存流水未同步删除（缺集合）')
+			else throw err
+		}
+		const removeStartLossNos = saleDoc.biz_mode === 'bottle'
+			? (await require('./bottleCycleStoreLocal').filterLegacyBottleNosByCutover(db, dbCmd, backBottleNosForStartLoss, saleDoc.date)).legacyBottleNos
+			: backBottleNosForStartLoss
+		const startLossSyncRes = removeStartLossNos.length
+			? await syncFillingStartLossAdjustments(
+				user,
+				token,
+				removeStartLossNos,
+				cleanupId,
+				'sale_filling_start_loss_sync_remove_failed'
+			)
+			: { ok: true, warning: '' }
+		if (startLossSyncRes.warning) sideWarnings.push(startLossSyncRes.warning)
+		const customerId = normalizeString(saleDoc.customer_id)
+		const releaseSaleSettlementRes = await callCustomerSettlement(
+			'releaseSaleSettlementOnRemoveV1',
+			{
+				customer_id: customerId,
+				sale_id: recordId
+			},
+			token,
+			cleanupId
+		)
+		if (releaseSaleSettlementRes.code !== 0) {
+			sideWarnings.push(normalizeString(releaseSaleSettlementRes.msg) || '销售结算关联未同步回收')
+			const refreshBalanceRes = await callCustomerSettlement(
+				'refreshCustomerBalancesV1',
+				{ customer_id: customerId },
+				token,
+				cleanupId
+			)
+			if (refreshBalanceRes.code !== 0) {
+				sideWarnings.push(normalizeString(refreshBalanceRes.msg) || '客户余额未同步')
+			}
+		}
+
+		const removeCutover = saleDoc.biz_mode === 'bottle'
+			? await require('./bottleCycleStoreLocal').filterLegacyBottleNosByCutover(db, dbCmd, touchedBottleNos, saleDoc.date)
+			: { legacyBottleNos: touchedBottleNos }
+		const removeTruckNos = collectSaleTruckNosFromDoc(saleDoc)
+		const touchRes = (removeCutover.legacyBottleNos.length || removeTruckNos.length)
+			? await triggerAnomalyTouchV2(
+				user,
+				token,
+				{
+					bottleNos: removeCutover.legacyBottleNos,
+					truckNos: removeTruckNos
+				},
+				cleanupId
+			)
+			: { ok: true, warning: '' }
+		const regWarning = await enqueueRegBridge(
+			'enqueueSnapshotV1',
+			{
+				source_type: 'sale',
+				source_id: recordId,
+				bottle_nos: touchedBottleNos,
+				event_at: Number(existingTask.created_at || leaseNow)
+			},
+			token,
+			cleanupId,
+			user,
+			'sale_reg_enqueue_remove_failed', true
+		)
+		if (regWarning) sideWarnings.push(regWarning)
+		const warningText = [...sideWarnings, touchRes.warning || ''].filter(Boolean).join('；')
+		const allClean = !warningText
+			&& touchRes.ok !== false
+			&& Number(bottleDepositReconcileRes?.conflict_total || 0) === 0
+			&& Number(bottleStatusSyncRes?.skipped_pending_total || 0) === 0
+		// R5-07: Only mark durable delete task complete when EVERY downstream cleanup (including deposit & ownership) succeeded cleanly!
+		const now = Date.now()
+		if (allClean) {
+			if (now >= leaseUntil) throw Object.assign(new Error('删单租约已过期，请刷新任务状态'), { cycleCode: 409 })
+			if (deletingVoucherId) await vouchers.doc(deletingVoucherId).remove()
+			const donePatch = { status: 'complete', completed_at: now, last_error: '', lease_id: '', lease_until: 0, next_retry_at: 0, updated_at: now }
+			await finish(donePatch)
+		} else {
+			await releaseWithBackoff(warningText)
+		}
+		await recordLog(
+			user,
+			'sale_remove_v2',
+			{
+				id: recordId,
+				resumed,
+				task_status: allClean ? 'complete' : 'pending',
+				biz_mode: normalizeString(saleDoc.biz_mode),
+				bottle_status_updated_total: bottleStatusSyncRes.updated_total,
+				bottle_status_skipped_pending_total: bottleStatusSyncRes.skipped_pending_total,
+				bottle_status_deposit_reconciled_total: bottleDepositReconcileRes.updated_total,
+				bottle_status_deposit_forced_total: bottleDepositReconcileRes.forced_customer_total,
+				bottle_status_deposit_cleared_total: bottleDepositReconcileRes.cleared_customer_total,
+				bottle_status_deposit_conflict_total: bottleDepositReconcileRes.conflict_total,
+				touch_warning: touchRes.warning || '',
+				side_warnings: sideWarnings
+			},
+			requestId
+		)
+		return {
+			code: 0,
+			msg: warningText ? `删除成功（${warningText}）` : (resumed ? '删除收尾已续跑完成' : '删除成功'),
+			data: { warning: warningText, resumed, task_status: allClean ? 'complete' : 'pending' }
+		}
+	} catch (error) {
+		await releaseWithBackoff(error?.message || '删除收尾异常').catch(err => console.error('[crm-sale] delete_backoff', taskId, err.message))
+		throw error
+	}
+}
+
 async function removeV2(user, data, requestId, token) {
 	const recordId = normalizeString(data.recordId || data._id || data.id)
 	if (!recordId) return { code: 400, msg: '缺少记录 ID' }
 
-	const saleRes = await sales.doc(recordId).get()
-	const saleDoc = (saleRes.data && saleRes.data[0]) || null
-	if (!saleDoc) return { code: 404, msg: '记录不存在' }
 	const hiddenCustomerIds = await fetchHiddenCustomerIds(customers)
+	const saleRes = await sales.doc(recordId).get()
+	const saleDoc = firstDoc(saleRes)
+	if (!saleDoc) {
+		// Durable delete recovery (R4-03): resume pending delete task or return idempotent completion instead of 404.
+		const taskRes = await db.collection('crm_sale_delete_tasks').doc(`del_${recordId}`).get()
+		const pendingTask = firstDoc(taskRes)
+		if (pendingTask && pendingTask.sale_snapshot) {
+			if (saleMentionsHiddenCustomer(pendingTask.sale_snapshot, hiddenCustomerIds)) {
+				return { code: 404, msg: '记录不存在' }
+			}
+			if (pendingTask.status === 'complete') {
+				return { code: 0, msg: '删除收尾已完成（幂等回执）', data: { warning: '', resumed: true, already_completed: true, task_status: 'complete' } }
+			}
+			return runSaleDeleteDerivedCleanup({
+				saleDoc: pendingTask.sale_snapshot,
+				recordId,
+				user,
+				token,
+				requestId,
+				resumed: true
+			})
+		}
+		return { code: 404, msg: '记录不存在' }
+	}
 	if (saleMentionsHiddenCustomer(saleDoc, hiddenCustomerIds)) return { code: 404, msg: '记录不存在' }
 	try { await webSaleService.guard(saleDoc) } catch (error) { return { code: error.code || 409, msg: error.message } }
-	try { await require('./vehicleCargoPilotLocal').guardRemove(db, recordId) } catch (error) {
+	try { await require('./vehicleCargoPilotLocal').guardRemove(db, recordId, saleDoc) } catch (error) {
 		if (error.cargoCode) return { code: error.cargoCode, msg: error.message }
 		throw error
 	}
@@ -5501,112 +5815,63 @@ async function removeV2(user, data, requestId, token) {
 
 	try { await assertOffsetSourceEditable(db, saleDoc, null) }
 	catch (error) { if (error.code === 409) return { code: 409, msg: error.message }; throw error }
+
 	const source = `sale:${recordId}`
-	const sideWarnings = []
-	const backBottleNosForStartLoss = collectSaleBackBottleNosFromDoc(saleDoc)
-	try {
-		const voucherRes = await vouchers.where({ source }).limit(1).get()
-		const voucher = (voucherRes.data && voucherRes.data[0]) || null
-		if (voucher && normalizeString(voucher.status) === 'posted') {
-			return { code: 400, msg: '凭证已过账，禁止删除销售单' }
+	// R4-03: Atomically lock/guard draft voucher (mutex with voucher postV1) AND persist durable delete task in ONE tx.
+	// Never swallow missing-collection errors on required vouchers or delete-tasks collections!
+	await writeSaleSource(
+		db,
+		saleDoc,
+		null,
+		tx => tx.collection('crm_sale_records').doc(recordId).remove(),
+		null,
+		null,
+		{
+			preflightInTx: async tx => {
+				const voucherRes = await tx.collection('crm_vouchers').where({ source }).limit(2).get()
+				if (!Array.isArray(voucherRes.data) || voucherRes.data.length > 1) throw Object.assign(new Error('关联凭证未唯一匹配'), { cycleCode: 409 })
+				const voucher = firstDoc(voucherRes)
+				if (voucher) {
+					const st = normalizeString(voucher.status)
+					if (st === 'posted') {
+						throw Object.assign(new Error('凭证已过账，禁止删除销售单'), { code: 400, cycleCode: 400, error_code: 'SALE_VOUCHER_POSTED' })
+					}
+					// The ledger reads entries directly. No deleted source may retain a visible entry.
+					await tx.collection('crm_voucher_entries').where({ voucher_id: voucher._id }).remove()
+					if (st !== 'deleting') {
+						const lockRes = await tx.collection('crm_vouchers')
+							.where({ _id: voucher._id, status: voucher.status || 'draft' })
+							.update({ status: 'deleting', updated_at: Date.now() })
+						if (Number(lockRes?.updated) !== 1) {
+							throw Object.assign(new Error('凭证状态已并发变化，请刷新后重试'), { code: 409, cycleCode: 409, error_code: 'SALE_VOUCHER_CONFLICT' })
+						}
+					}
+				}
+			},
+			afterCycleInTx: async (tx, saleId) => {
+				const taskId = `del_${saleId}`
+				const now = Date.now()
+				const taskCol = tx.collection('crm_sale_delete_tasks')
+				const existingTask = firstDoc(await taskCol.doc(taskId).get())
+				const payload = {
+					sale_id: saleId,
+					status: 'pending',
+					sale_snapshot: dbCmd.set ? dbCmd.set(saleDoc) : saleDoc,
+					operator_id: user?._id || '',
+					last_error: '',
+					lease_id: '',
+					lease_until: 0,
+					next_retry_at: 0,
+					attempts: 0,
+					updated_at: now
+				}
+				if (existingTask) await taskCol.doc(taskId).update(payload)
+				else await taskCol.add({ _id: taskId, sale_id: saleId, status: 'pending', sale_snapshot: saleDoc, operator_id: user?._id || '', last_error: '', lease_id: '', lease_until: 0, next_retry_at: 0, attempts: 0, created_at: now, updated_at: now })
+			}
 		}
-		if (voucher) {
-			await voucherEntries.where({ voucher_id: voucher._id }).remove()
-			await vouchers.doc(voucher._id).remove()
-		}
-	} catch (err) {
-		if (isMissingCollectionError(err)) sideWarnings.push('凭证未同步删除（缺集合）')
-		else throw err
-	}
+	)
 
-	await movements.where({ source_type: 'sale', source_id: recordId }).remove()
-	const touchedBottleNos = collectSaleBottleNosFromDoc(saleDoc)
-	const bottleStatusSyncRes = await syncSaleBottleOwnership(saleDoc, null, recordId)
-	const bottleDepositReconcileRes = bottleStatusSyncRes.deposit
-	try {
-		await removeSaleGasInventoryMovement(recordId)
-	} catch (err) {
-		if (isMissingCollectionError(err)) sideWarnings.push('库存流水未同步删除（缺集合）')
-		else throw err
-	}
-	await writeSaleSource(db, saleDoc, null, tx => tx.collection('crm_sale_records').doc(recordId).remove())
-	const startLossSyncRes = await syncFillingStartLossAdjustments(
-		user,
-		token,
-		backBottleNosForStartLoss,
-		requestId,
-		'sale_filling_start_loss_sync_remove_failed'
-	)
-	if (startLossSyncRes.warning) sideWarnings.push(startLossSyncRes.warning)
-	const customerId = normalizeString(saleDoc.customer_id)
-	const releaseSaleSettlementRes = await callCustomerSettlement(
-		'releaseSaleSettlementOnRemoveV1',
-		{
-			customer_id: customerId,
-			sale_id: recordId
-		},
-		token,
-		requestId
-	)
-	if (releaseSaleSettlementRes.code !== 0) {
-		sideWarnings.push(normalizeString(releaseSaleSettlementRes.msg) || '销售结算关联未同步回收')
-		const refreshBalanceRes = await callCustomerSettlement(
-			'refreshCustomerBalancesV1',
-			{ customer_id: customerId },
-			token,
-			requestId
-		)
-		if (refreshBalanceRes.code !== 0) {
-			sideWarnings.push(normalizeString(refreshBalanceRes.msg) || '客户余额未同步')
-		}
-	}
-
-	const touchRes = await triggerAnomalyTouchV2(
-		user,
-		token,
-		{
-			bottleNos: touchedBottleNos,
-			truckNos: collectSaleTruckNosFromDoc(saleDoc)
-		},
-		requestId
-	)
-	const regWarning = await enqueueRegBridge(
-		'enqueueSnapshotV1',
-		{
-			source_type: 'sale',
-			source_id: recordId,
-			bottle_nos: touchedBottleNos,
-			event_at: Date.now()
-		},
-		token,
-		requestId,
-		user,
-		'sale_reg_enqueue_remove_failed'
-	)
-	if (regWarning) sideWarnings.push(regWarning)
-	await recordLog(
-		user,
-		'sale_remove_v2',
-		{
-			id: recordId,
-			biz_mode: normalizeString(saleDoc.biz_mode),
-			bottle_status_updated_total: bottleStatusSyncRes.updated_total,
-			bottle_status_skipped_pending_total: bottleStatusSyncRes.skipped_pending_total,
-			bottle_status_deposit_reconciled_total: bottleDepositReconcileRes.updated_total,
-			bottle_status_deposit_forced_total: bottleDepositReconcileRes.forced_customer_total,
-			bottle_status_deposit_cleared_total: bottleDepositReconcileRes.cleared_customer_total,
-			bottle_status_deposit_conflict_total: bottleDepositReconcileRes.conflict_total,
-			touch_warning: touchRes.warning || '',
-			side_warnings: sideWarnings
-		},
-		requestId
-	)
-	const warningText = [...sideWarnings, touchRes.warning || ''].filter(Boolean).join('；')
-	return {
-		code: 0,
-		msg: warningText ? `删除成功（${warningText}）` : '删除成功',
-		data: { warning: warningText }
-	}
+	return runSaleDeleteDerivedCleanup({ saleDoc, recordId, user, token, requestId, resumed: false })
 }
 
 async function backfillTruckGrossDiffV1(user, data, requestId) {
@@ -5753,12 +6018,14 @@ const pdaSaleRecords = require('./pdaSaleRecords').createService({ db, appendInf
 // Each derived replacement is atomic and keeps deterministic IDs on a retry.
 // Only operations committed by saveWebV1 enter this queue; no historical sweep.
 async function webDerivedTransaction(op, task) {
+	const deadline = createTxDeadlineMs()
 	const tx = await db.startTransaction()
 	try {
 		const result = await tx.collection('crm_sale_records').where({ _id: op.sale_id }).limit(1).get()
 		const source = Array.isArray(result.data) ? result.data[0] : result.data
 		if (!source || source.web_save_operation_key !== op._id) throw new Error('源单版本已变化')
 		await task(tx, source)
+		assertTxWithinBudget(deadline, '销售派生')
 		await tx.commit()
 	} catch (error) { await tx.rollback().catch(() => {}); throw error }
 }
@@ -5769,7 +6036,7 @@ function webFollowupSteps(op) {
 	const append = op.save_action === 'appendMobileV1'
 	const capability = append ? { append_key: op._id, lease: op.lease_id } : null
 	const touched = [...new Set([...collectSaleBottleNosFromDoc(before), ...collectSaleBottleNosFromDoc(after)])]
-	const backs = [...new Set([...collectSaleBackBottleNosFromDoc(before), ...collectSaleBackBottleNosFromDoc(after)])]
+	const backs = [...new Set([...collectSaleBackBottleNosFromDoc(before), ...collectSaleBackBottleNosFromDoc(after)])].sort()
 	const trucks = [...new Set([...collectSaleTruckNosFromDoc(before), ...collectSaleTruckNosFromDoc(after)])]
 	const financialChanged = !op.before || financialIdentity(before) !== financialIdentity(after)
 	const list = []
@@ -5832,11 +6099,15 @@ function webFollowupSteps(op) {
 			if (result.code !== 0) throw new Error(result.msg)
 		})
 	}
-	add('voucher', '凭证同步', ({ user }) => webDerivedTransaction(op, (tx, source) => syncSaleVoucher(user, source, computeSaleAmountsForDoc(source).amounts, op.request_id, tx, false)))
+	add('voucher', '凭证同步', ({ user }) => webDerivedTransaction(op, (tx, source) => syncSaleVoucher(user, source, tx)))
 	if (business) {
 		if (backs.length) add('start_loss', '灌装上秤差处理', async ({ user, token, deadline, now }) => {
-			const bottleNos = [...new Set(backs.map(item => normalizeBottleNoForCreate(item)).filter(Boolean))].sort()
-			const dateFrom = webStartLossDateFrom([op.before, after], collectSaleBackBottleNosFromDoc)
+			// R5-06: Prefer operation-frozen cutover snapshot so appendMobileV1 execution & mobileSaleEffects authorization share the exact same target set!
+			const bottleNos = Array.isArray(op.legacy_start_loss_bottle_nos)
+				? op.legacy_start_loss_bottle_nos
+				: append ? backs : (await filterLegacySaleBottlesForEdit(op.before, after, collectSaleBackBottleNosFromDoc)).legacyBottleNos
+			if (!bottleNos.length) return
+			const dateFrom = normalizeString(op.legacy_start_loss_date_from) || webStartLossDateFrom([op.before, after], collectSaleBackBottleNosFromDoc)
 			const data = await runStartLossStep({
 				jobKey: webStartLossJobKey(op._id, bottleNos, dateFrom), bottleNos, dateFrom,
 				resumeToken: op.resume_count || 0, deadline, now,
@@ -5852,7 +6123,11 @@ function webFollowupSteps(op) {
 			}
 		})
 		if (touched.length || trucks.length) add('anomaly', '异常刷新排队', async ({ user, token }) => {
-			const result = await triggerAnomalyTouchV2(user, token, { bottleNos: touched, truckNos: trucks }, `web-sale-${op._id}`, capability)
+			const legacyBottleNos = Array.isArray(op.legacy_anomaly_bottle_nos)
+				? op.legacy_anomaly_bottle_nos
+				: append ? touched : (await filterLegacySaleBottlesForEdit(op.before, after, collectSaleBottleNosFromDoc)).legacyBottleNos
+			if (!legacyBottleNos.length && !trucks.length) return
+			const result = await triggerAnomalyTouchV2(user, token, { bottleNos: legacyBottleNos, truckNos: trucks }, `web-sale-${op._id}`, capability)
 			// Accepted queued scans are not save failures; the anomaly worker owns completion.
 			if (!result.ok) throw new Error(result.warning)
 		})
@@ -5865,9 +6140,26 @@ function webFollowupSteps(op) {
 	return list
 }
 
-const appendMobileV1 = saleAppend.createHandler({ db, mobile: mobileSaleService, resolveCustomerRefs: resolveSaleCustomerRefs,
+async function computeWebOpCutoverSnapshot(tx, saveAction, before, after) {
+	if (!['createV2', 'updateV2', 'appendMobileV1'].includes(saveAction)) return null
+	if (before?.biz_mode !== 'bottle' && after?.biz_mode !== 'bottle') return null
+	const cycleStore = require('./bottleCycleStoreLocal')
+	const policy = await cycleStore.readPolicy(tx)
+	if (!policy.enabled || !policy.bypass_legacy_anomaly_after_cutoff || !policy.cutoff_day) return null
+	const anomCutover = await filterLegacySaleBottlesForEdit(before, after, collectSaleBottleNosFromDoc, { dbOrTx: tx, policy })
+	const slCutover = await filterLegacySaleBottlesForEdit(before, after, collectSaleBackBottleNosFromDoc, { dbOrTx: tx, policy })
+	return {
+		legacy_anomaly_bottle_nos: anomCutover.legacyBottleNos,
+		legacy_start_loss_bottle_nos: slCutover.legacyBottleNos,
+		legacy_cutover_policy_rev: Number(policy.revision || 0),
+		legacy_start_loss_date_from: webStartLossDateFrom([before, after], collectSaleBackBottleNosFromDoc)
+	}
+}
+
+const appendMobileV1 = saleAppend.createHandler({ db, writeSaleSource, mobile: mobileSaleService, resolveCustomerRefs: resolveSaleCustomerRefs,
 	flowWarnings: collectSaleBottleFlowWarnings, canCreate: user => hasPagePermission(user, '/pages/pda/sale-create', 'create') })
 const webSaleService = webSave.createService({ db, handlers: { createV2, updateV2, updateSettlementV1, appendMobileV1 }, steps: webFollowupSteps,
+	computeCutoverSnapshot: computeWebOpCutoverSnapshot,
 	authorize: (user, action, requestId) => ensureActionAcl(user, action, PAGE_ACTION_RULES, SUPERADMIN_ONLY_ACTIONS, { recordLog, requestId, cloudFunction: 'crm-sale' }),
 	actor: async id => { const result = await users.where({ _id: id }).limit(1).get(); return result.data?.[0] }
 })
@@ -5875,7 +6167,59 @@ const webSaleService = webSave.createService({ db, handlers: { createV2, updateV
 const main = async (event, context) => {
 	if (context?.SOURCE === 'timing') {
 		const result = await webSaleService.drain()
-		console.log('[crm-sale] web_sale_resume', JSON.stringify(result.data))
+		let resumedDeletes = 0
+		let manualRequiredDeletes = 0
+		try {
+			// R5-07: Non-starving paginated delete-task consumer with invalid-operator quarantine & backoff!
+			const deleteStartedAt = Date.now()
+			const taskCol = db.collection('crm_sale_delete_tasks')
+			let cursorId = ''
+			for (let page = 0; page < 20; page += 1) {
+				if (Date.now() - deleteStartedAt > 25000) break
+				const due = field => dbCmd.or([{ [field]: dbCmd.lte(deleteStartedAt) }, { [field]: dbCmd.exists(false) }])
+				const where = dbCmd.and([{ status: 'pending' }, due('next_retry_at'), due('lease_until'),
+					...(cursorId ? [{ _id: dbCmd.gt(cursorId) }] : [])])
+				const pendingRes = await taskCol.where(where).orderBy('_id', 'asc').limit(20).get()
+				if (!Array.isArray(pendingRes?.data)) throw new Error('销售删单待处理列表读取不完整')
+				const rows = pendingRes.data
+				if (!rows.length) break
+				const now = Date.now()
+				for (const task of rows) {
+					if (Date.now() - deleteStartedAt > 25000) break
+					cursorId = String(task._id || cursorId)
+					if (Number(task.next_retry_at || 0) > now) continue
+					if (task.lease_id && Number(task.lease_until || 0) > now) continue
+					const actor = task.operator_id ? firstDoc(await users.where({ _id: task.operator_id }).limit(1).get()) : null
+					const missing = !task.sale_id || task.sale_snapshot?._id !== task.sale_id || task._id !== `del_${task.sale_id}`
+					if (missing || !actor?.token || actor.is_active === false) {
+						const reason = missing ? '删单快照缺失或不匹配' : '原删单操作账号已失效或停用'
+						const result = await taskCol.where(deleteTaskVersion(task)).update({
+							status: 'manual_required', manual_reason: reason, last_error: reason,
+							lease_id: '', lease_until: 0, updated_at: Date.now()
+						})
+						if (result.updated === 1) manualRequiredDeletes += 1
+						continue
+					}
+					try {
+						const cleanup = await runSaleDeleteDerivedCleanup({
+							saleDoc: task.sale_snapshot,
+							recordId: task.sale_id,
+							user: actor,
+							token: actor.token,
+							requestId: `timing-del-${task.sale_id}`,
+							resumed: true
+						})
+						if (!cleanup.data?.busy && cleanup.code === 0) resumedDeletes += 1
+					} catch (error) {
+						console.error('[crm-sale] delete_resume', task._id, error.message)
+					}
+				}
+				if (rows.length < 20) break
+			}
+		} catch (error) {
+			console.error('[crm-sale] delete_scan', error.message)
+		}
+		console.log('[crm-sale] web_sale_resume', JSON.stringify({ ...result.data, resumedDeletes, manualRequiredDeletes }))
 		return result
 	}
 	const { action, data = {}, token } = event
@@ -5932,12 +6276,22 @@ const main = async (event, context) => {
 		return mobileSaleService.create(current, data, requestId, token)
 	}
 	if (action === 'getMobileCreateResultV1') return mobileSaleService.getResult(user, data)
-	if (action === 'createV2') return createV2(user, data, requestId, token)
-	if (action === 'updateV2') return updateV2(user, data, requestId, token)
+	const runDirectSaleWrite = async fn => {
+		try {
+			return await fn()
+		} catch (error) {
+			if (error?.cycleCode || error?.cargoCode) {
+				return { code: error.cycleCode || error.cargoCode, error_code: error.error_code || 'SALE_CYCLE_REJECTED', msg: error.message }
+			}
+			throw error
+		}
+	}
+	if (action === 'createV2') return runDirectSaleWrite(() => createV2(user, data, requestId, token))
+	if (action === 'updateV2') return runDirectSaleWrite(() => updateV2(user, data, requestId, token))
 	if (action === 'retryOffsetSyncV1') return retryOffsetSyncV1(user, data, requestId, token)
 	if (action === 'retryOffsetUseV1') return retryOffsetUseV1(user, data, requestId, token)
-	if (action === 'updateSettlementV1') return updateSettlementV1(user, data, requestId, token)
-	if (action === 'removeV2') return removeV2(user, data, requestId, token)
+	if (action === 'updateSettlementV1') return runDirectSaleWrite(() => updateSettlementV1(user, data, requestId, token))
+	if (action === 'removeV2') return runDirectSaleWrite(() => removeV2(user, data, requestId, token))
 	if (action === 'listV2') {
 		const result = await listV2(user, data)
 		return { ...result, sale_list_status_version: 'refund-status/1' }

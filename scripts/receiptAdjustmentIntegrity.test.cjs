@@ -24,9 +24,9 @@ function harness({ unallocated = false, get } = {}) {
 		crm_customer_receipts: [{ _id: ids.receipt_id, customer_id: ids.customer_id, customer_name: '合成客户',
 			biz_date: '2026-09-20', amount: 37.5, rounding_amount: 0, allocated_amount: unallocated ? 0 : 37.5,
 			rounding_allocated_amount: 0, unallocated_amount: unallocated ? 37.5 : 0,
-			payment_method: 'bank', entry_kind: 'offset_credit', allocation_mode: 'checked',
-			allocation_start_date: '', allocation_end_date: '', allocation_targets: [], note: '退气冲抵',
-			source_type: 'sale_offset_credit', source_id: 'negative-sale', status: 'posted', created_at: 1, updated_at: 1 }],
+			payment_method: 'bank', entry_kind: 'receipt', allocation_mode: 'checked',
+			allocation_start_date: '', allocation_end_date: '', allocation_targets: [], note: '收款',
+			source_type: 'manual', source_id: '', status: 'posted', created_at: 1, updated_at: 1 }],
 		crm_customer_allocations: unallocated ? [] : [allocation()],
 		crm_customer_flow_settlements: [], crm_customer_opening_debts: [], crm_customer_receipt_adjustments: [],
 		crm_operation_logs: [], crm_collection_tasks: [], crm_collection_followups: []
@@ -38,7 +38,24 @@ function harness({ unallocated = false, get } = {}) {
 }
 const checked = { allocation_mode: 'checked', allocation_targets: [{ target_type: 'sale', target_id: 'sale-new' }] }
 
-test('automatic IDs omitted by batch lookup are read individually before moving an offset allocation', async () => {
+// Offset credit can only be reallocated through its dedicated workflow.
+// The rollback integrity tests below exercise editable receipts.
+for (const action of ['beginReceiptAdjustmentV1', 'updateReceiptV1', 'removeReceiptV1']) {
+	test(`${action} rejects a sale offset credit without changing its allocations`, async () => {
+		const h = harness()
+		Object.assign(h.state.crm_customer_receipts[0], {
+			source_type: 'sale_offset_credit', source_id: 'negative-sale', entry_kind: 'offset_credit', note: '退气冲抵'
+		})
+		const before = structuredClone(h.state)
+		const result = await h.invoke(action, checked)
+		assert.equal(result.code, 409)
+		assert.match(result.msg, /冲抵来源/)
+		assert.deepEqual(h.state, before)
+		assert.equal(h.db.writes.length, 0)
+	})
+}
+
+test('automatic IDs omitted by batch lookup are read individually before moving a receipt allocation', async () => {
 	let fallbackReads = 0
 	const h = harness({ get(name, rows, opts) {
 		if (name === 'crm_sale_records' && opts.where?._id?.$in) return { data: [] }
@@ -56,7 +73,7 @@ test('automatic IDs omitted by batch lookup are read individually before moving 
 	assert.equal(h.state.crm_sale_records[1].amount_received, 37.5)
 	assert.equal(h.state.crm_customer_allocations.length, 1)
 	assert.equal(h.state.crm_customer_allocations[0].target_id, 'sale-new')
-	assert.equal(h.state.crm_customer_receipts[0].source_type, 'sale_offset_credit')
+	assert.equal(h.state.crm_customer_receipts[0].source_type, 'manual')
 	assert.equal(h.state.crm_operation_logs.at(-1).detail?.rollback_total ?? h.state.crm_operation_logs.at(-1).payload?.rollback_total, 37.5)
 })
 
@@ -143,7 +160,7 @@ for (const targetState of ['recoverable', 'missing', 'invalid received', 'insuff
 			assert.equal(h.state.crm_customer_allocations.length, 1)
 			assert.equal(h.state.crm_customer_allocations[0].allocate_amount, 37.5)
 			assert.equal(receipt.amount, 37.5)
-			assert.equal(receipt.source_type, 'sale_offset_credit')
+			assert.equal(receipt.source_type, 'manual')
 		} else {
 			assert.equal(result.code, 409, result.msg)
 			assert.deepEqual(h.state, before)

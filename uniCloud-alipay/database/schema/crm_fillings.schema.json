@@ -39,6 +39,10 @@
       "bsonType": "string",
       "description": "pda_reweigh标识按有效回瓶依据核算的复秤源单"
     },
+    "is_supplement": {
+      "bsonType": "bool",
+      "description": "站内二次补灌标记，用于单瓶闭环重放与静置损耗核算"
+    },
     "reweigh": {
       "bsonType": "object",
       "additionalProperties": false,

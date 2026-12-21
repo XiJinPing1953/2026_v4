@@ -1,7 +1,9 @@
 'use strict'
+const { createTxDeadlineMs, assertTxWithinBudget } = require('./bottleCycleReplayLocal')
 
 const { hash } = require('./webSaleSave')
 const { recentSaleForBottle } = require('./vehicleCargoPilotLocal')
+const { applyDeferredBackWeighCycleInTx } = require('./saleBottleCycle')
 const { newToken, tokenHash } = require('./mobileSaleEffectsLocal')
 const { runStartLossStep } = require('./webStartLossScope')
 const { businessTime } = require('./fillingTimeLocal')
@@ -20,9 +22,11 @@ async function touch(tx, table, doc) {
   await update(tx, table, doc._id, { updated_at: Math.max(Date.now(), Number(doc.updated_at || 0) + 1) })
 }
 async function transaction(db, fn) {
+  const deadline = createTxDeadlineMs()
   const tx = await db.startTransaction()
   try {
     const result = await fn(tx)
+    assertTxWithinBudget(deadline, '延期补称')
     await tx.commit()
     return result
   } catch (error) {
@@ -134,7 +138,7 @@ async function commit(ctx, key, digest) {
     await touch(tx,'crm_vehicles',car)
     const head = await get(tx,HEADS,car._id), aboard = new Map((head?.bottles || []).map(b => [b.id,b]))
     if (head && (!Number.isSafeInteger(head.revision) || aboard.size !== head.bottles?.length)) reject('车上清单异常，请核对')
-    const removed = [], samples = new Set(), numbers = []
+    const removed = [], samples = new Set(), numbers = [], weighedRows = []
     for (const item of data.items) {
       const matches = sale.back_items.filter(r => r.bottle_id === item.bottle_id && no(r.bottle_no) === no(item.bottle_no))
       const row = matches[0]
@@ -154,6 +158,7 @@ async function commit(ctx, key, digest) {
         station_back_scale_device_id:item.scale_device_id,station_back_scale_session_id:item.scale_session_id,
         station_back_scale_stable_seq:item.scale_stable_seq,station_back_operation_id:data.operation_id,
         station_back_auto_unloaded:!note,station_back_unload_note:note})
+      weighedRows.push(row)
     }
     if (removed.length) {
       const revision = head.revision + 1
@@ -169,6 +174,7 @@ async function commit(ctx, key, digest) {
       status:'committed',movement_sync_state:'pending',start_loss_sync_state:'pending',start_loss_job_id:'dbw-loss-'+key,
       ...grant.patch,created_at:now,updated_at:now,attempts:0}
     await tx.collection(OPS).add(op)
+    await applyDeferredBackWeighCycleInTx(tx, db.command, sale, weighedRows, op, actor, now)
     return {op, grant}
   })
 }

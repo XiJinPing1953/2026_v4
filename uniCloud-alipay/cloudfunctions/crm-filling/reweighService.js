@@ -5,6 +5,8 @@ const { fingerprint } = require('./fillingPayloadLocal')
 const { calculateReweighWeights } = require('./reweighRules')
 const { resolveMeasuredReweighContext, bottleKey, outgoingFacts } = require('./returnReweighRules')
 const { touchBottleSources } = require('./bottleSourceGuardLocal')
+const bottleCycleStore = require('./bottleCycleStoreLocal')
+const { EVENTS: CYCLE_EVENTS, CHANNELS: CYCLE_CHANNELS } = bottleCycleStore.core
 
 const text = value => value == null ? '' : String(value).trim()
 const bottleNo = value => text(value).toUpperCase().replace(/\s+/g, '')
@@ -73,7 +75,9 @@ function createReweighService({ db, operations, submitCreate, stableId, now = Da
 			fillings: inputs.fillings.filter(row => row._id !== excludeId).map(row => ({ _id: row._id,
 				bottle_no: row.bottle_no, date: row.date, filling_time: row.filling_time, record_type: row.record_type,
 				entry_source: row.entry_source })),
-			manual: inputs.manual.map(row => ({ _id: row._id, date: row.date, event_day: row.event_day, source_type: row.source_type }))
+			manual: inputs.manual
+				.filter(row => !(excludeId && row.source_type === 'manual_fix' && row.adjust_reason === 'filling_start_weight_loss' && row.source_id === excludeId))
+				.map(row => ({ _id: row._id, date: row.date, event_day: row.event_day, source_type: row.source_type }))
 		})
 	}
 	async function context(data, database = db) {
@@ -88,6 +92,23 @@ function createReweighService({ db, operations, submitCreate, stableId, now = Da
 		const resolved = resolveMeasuredReweighContext({ ...inputs, at: now(), fillingId: text(data.filling_id) })
 		if (!resolved.ok) return rejected(resolved.code || 409, resolved.msg)
 		const result = resolved.data
+		if (result.mode === 'correct' && result.filling?._id && result.bottle?._id) {
+			const [policy, cycleHead] = [
+				await bottleCycleStore.readPolicy(database),
+				await bottleCycleStore.readBottleHead(database, result.bottle._id)
+			]
+			const fillingDay = text(result.filling.date || result.filling.filling_time).slice(0, 10)
+			if (
+				cycleHead
+				&& bottleCycleStore.core.shouldUseNewBottleGuard({ policy, businessDay: fillingDay, head: cycleHead, isSupportedPhysicalFlow: true })
+				&& cycleHead.filling_id === result.filling._id
+				&& cycleHead.state
+				&& cycleHead.state !== bottleCycleStore.core.STATES.AT_STATION_FULL
+			) {
+				const label = bottleCycleStore.core.STATE_LABELS[cycleHead.state] || cycleHead.state
+				return rejected(409, `${no} 已进入「${label}」，不能直接更正原灌装复秤`)
+			}
+		}
 		const date = result.filling?.filling_time || result.filling?.date || text(data.date) || hour(now())
 		const dayAt = Date.parse(date.slice(0, 10) + 'T00:00:00+08:00')
 		if (!/^\d{4}-\d{2}-\d{2}(?:-\d{2})?$/.test(date) || !Number.isFinite(dayAt) ||
@@ -153,7 +174,7 @@ function createReweighService({ db, operations, submitCreate, stableId, now = Da
 		const row = {
 			...(old || {}), _id: id, date: c.date.slice(0, 10), filling_time: c.date.length === 13 ? c.date : '',
 			bottle_no: c.bottle.bottle_no, record_type: 'normal_fill', entry_source: 'pda_reweigh', reweigh,
-			fill_weight: c.fill_weight, actual_net_weight: c.fill_weight, weight_start: null, weight_end: c.gross_weight,
+			fill_weight: c.fill_weight, actual_net_weight: c.fill_weight, weight_start: c.basis.gross_weight, weight_end: c.gross_weight,
 			scale_source: method === 'ble' ? 'NVK' : 'manual', scale_read_mode: method,
 			operator: old?.operator || user.nickname || user.username || '', operator_id: old?.operator_id || user._id,
 			status: 'completed', alarm_state: false, ended_at: reweigh.measured_at,
@@ -164,7 +185,9 @@ function createReweighService({ db, operations, submitCreate, stableId, now = Da
 			_reweigh_before: old || null, _reweigh_guard: sourceGuard(result.inputs, id)
 		}
 		if (kind === 'create') return submitCreate(user, data, [row], { date: row.date, regulatory_enqueue: true, regulatory_source_type: 'filling', operation_kind: 'reweigh_create' })
-		return operations.submit(user, data, [row], [{ kind: 'bottle', bottle_no: row.bottle_no }], {
+		const cutover = await bottleCycleStore.filterLegacyBottleNosByCutover(db, command, [row.bottle_no], row.date)
+		const correctTargets = cutover.legacyBottleNos.length ? [{ kind: 'bottle', bottle_no: row.bottle_no }] : []
+		return operations.submit(user, data, [row], correctTargets, {
 			date: row.date, regulatory_enqueue: true, regulatory_source_type: 'filling', operation_kind: 'reweigh_correct'
 		})
 	}
@@ -177,8 +200,34 @@ function createReweighService({ db, operations, submitCreate, stableId, now = Da
 		// A stale return preview cannot replace a basis after its filling commits.
 		await database.collection('crm_return_reweigh_state').doc(head._id).update({ consumed_filling_id: row._id })
 		await touchBottleSources(database, command, [row.bottle_no], now())
+		return inputs.bottle
 	}
-	return { preview, submit, validateSources, readInputs }
+	async function recordCycleInTx(row, bottle, transaction, { isCorrection = false, correctionId = '', user = null } = {}) {
+		if (!bottle || !bottle._id) throw permanent('缺少钢瓶档案编号，无法写入闭环轮次')
+		const method = row.reweigh?.capture_method || row.scale_read_mode || 'ble'
+		await bottleCycleStore.applyEventInTx(transaction, {
+			type: CYCLE_EVENTS.FILL_REWEIGH,
+			bottle_id: bottle._id,
+			bottle_no: row.bottle_no,
+			tare_weight: row.reweigh?.tare_weight ?? bottle.tare_weight ?? null,
+			gross_weight: row.weight_end,
+			pre_fill_gross: row.weight_start ?? row.reweigh?.basis?.gross_weight ?? null,
+			fill_weight: row.fill_weight,
+			source_type: 'filling',
+			source_id: row._id,
+			is_correction: Boolean(isCorrection),
+			is_supplement: Boolean(row.is_supplement),
+			correction_id: correctionId,
+			reason: row.reweigh?.reason || '',
+			channel: method === 'manual' ? CYCLE_CHANNELS.WEB_MANUAL : CYCLE_CHANNELS.PDA_BLE,
+			device_id: row.reweigh?.capture?.device_id || '',
+			operator_id: user?._id || row.operator_id || '',
+			operator_name: user?.nickname || user?.username || row.operator || '',
+			business_day: row.date,
+			at: Number(row.reweigh?.corrected_at || row.reweigh?.measured_at || row.updated_at || row.created_at) || now()
+		}, { command })
+	}
+	return { preview, submit, validateSources, recordCycleInTx, readInputs }
 }
 
 module.exports = { createReweighService, allRows, readBottleSales }

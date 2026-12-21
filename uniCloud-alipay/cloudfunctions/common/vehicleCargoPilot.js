@@ -7,8 +7,64 @@ const CLAIMS = 'crm_vehicle_cargo_bottles'
 const BATCHES = 'crm_vehicle_cargo_batches'
 const no = value => String(value ?? '').trim().toUpperCase().replace(/\s+/g, '')
 const refuse = msg => { throw Object.assign(new Error(msg), { cargoCode: 422, code: 422, permanent: true }) }
-const one = async (tx, table, id) => (await tx.collection(table).where({ _id: id }).limit(1).get()).data[0]
+const first = res => (Array.isArray(res?.data) ? res.data[0] : res?.data) || null
+const one = async (tx, table, id) => first(await tx.collection(table).where({ _id: id }).limit(1).get())
 const hash = parts => createHash('sha256').update(JSON.stringify(parts)).digest('hex').slice(0, 32)
+function loadSibling(primary, fallback) {
+  try {
+    return require(primary)
+  } catch (error) {
+    if (error && error.code === 'MODULE_NOT_FOUND') return require(fallback)
+    throw error
+  }
+}
+// Both sides of a correction must be governed by the same per-bottle policy.
+async function isCycleCutoverActiveForSale(tx, command, ...sales) {
+  const store = loadSibling('./bottleCycleStore', './bottleCycleStoreLocal')
+  const policy = await store.readPolicy(tx)
+  if (!policy.enabled || policy.mode !== 'enforced') return false
+  const archives = new Map()
+  for (const sale of sales) {
+    if (!sale?.date || sale.biz_mode !== 'bottle') return false
+    for (const row of [...(sale.out_items || []), ...(sale.back_items || [])]) {
+      const number = no(row.bottle_no)
+      if (!number) return false
+      if (!archives.has(number)) {
+        const nums = /^\d+$/.test(number) ? [number, Number(number)] : [number]
+        const { data } = await tx.collection('crm_bottles').where({ bottle_no: command.in(nums) }).limit(2).get()
+        if (!Array.isArray(data) || data.length !== 1) return false
+        const id = data[0]._id
+        archives.set(number, { id, head: await store.readBottleHead(tx, id) })
+      }
+      const { id, head } = archives.get(number)
+      if (row.bottle_id && id !== row.bottle_id) return false
+      const event = { type: store.core.EVENTS.SALE_OUT, business_day: sale.date }
+      if (store.resolveEffectivePolicy({ policy, head, event }).mode !== 'enforced') return false
+    }
+  }
+  return archives.size > 0
+}
+
+function validReversal(original, reversal) {
+  return original && original.saleId === reversal.saleId && original.vehicleId === reversal.vehicleId &&
+    original.direction === reversal.reversalOfDirection && original.revision < reversal.revision &&
+    original.bottles?.length > 0 && original.bottles.length === reversal.bottles?.length &&
+    original.bottles.every((b, i) => b.id === reversal.bottles[i].id && b.no === reversal.bottles[i].no &&
+      (b.kind || (original.direction === 'sale_out' ? 'full' : 'empty')) === reversal.bottles[i].kind)
+}
+
+async function activeSaleBatches(tx, command, saleId, deadlineMs = 0) {
+  const replay = loadSibling('./bottleCycleReplay', './bottleCycleReplayLocal')
+  const rows = await replay.readAllCompleteInTx(tx, command, BATCHES, { saleId }, { deadlineMs: deadlineMs || Infinity })
+  const active = new Map(rows.filter(b => ['sale_out','sale_back'].includes(b.direction) && !b.reversed).map(b => [b._id, b]))
+  for (const row of rows) {
+    if (row.direction !== 'sale_reversal') continue
+    if (!validReversal(active.get(row.reversedBatchId), row)) refuse('车辆冲正与原批次不一致，请核查')
+    active.delete(row.reversedBatchId)
+  }
+  return [...active.values()]
+}
+
 async function scope(tx) {
   return await one(tx, CONTROL, 'active') || { vehicleId: '', plate: '', revision: 0 }
 }
@@ -94,14 +150,32 @@ async function recentSaleForBottle(tx, command, number, since, excluding, byBusi
   }
 }
 
-async function stationRow(tx, command, direction, row, archive, onboard, trial) {
+async function stationRow(tx, command, direction, row, archive, onboard, trial, options = {}) {
   if (direction === 'unload') {
-    if (onboard?.kind !== 'empty') refuse(row.no + ' 不是本车销售回收的空瓶')
+    if (onboard?.kind === 'full') {
+      if (onboard.fillingId) {
+        const consumedKey = 'fill-' + onboard.fillingId
+        if (await one(tx, CONTROL, consumedKey)) await tx.collection(CONTROL).doc(consumedKey).remove()
+      }
+      await tx.collection('crm_bottles').doc(row.id).update({ updated_at: Math.max(Date.now(), Number(archive.updated_at || 0) + 1) })
+      return { ...row, kind: 'full', ...(onboard.fillingId && { fillingId: onboard.fillingId }) }
+    }
+    if (onboard?.kind !== 'empty') refuse(row.no + ' 不是本车销售回收的空瓶或可退站重瓶')
     const key = 'unload-' + row.id
-    const mark = { at: Date.now(), receivedFrom: onboard.saleId || '' }
+    const now = Date.now()
+    const missedUnloadAt = Number(options?.missedUnloadAt || 0)
+    const gateAt = missedUnloadAt > 0 ? missedUnloadAt : now
+    const mark = missedUnloadAt > 0
+      ? { at: gateAt, recordedAt: now, receivedFrom: onboard.saleId || '' }
+      : { at: gateAt, receivedFrom: onboard.saleId || '' }
     if (await one(tx, CONTROL, key)) await tx.collection(CONTROL).doc(key).update(mark)
     else await tx.collection(CONTROL).add({ _id: key, ...mark })
-    return { ...row, kind: 'empty', ...(onboard.saleId && { saleId: onboard.saleId }) }
+    return {
+      ...row,
+      kind: 'empty',
+      ...(onboard.saleId && { saleId: onboard.saleId }),
+      ...(missedUnloadAt > 0 && { physicalAt: gateAt })
+    }
   }
   if (archive.current_customer_id || archive.status === 'at_customer') refuse(row.no + ' 仍在客户处，请走销售回瓶')
   const latest = (await tx.collection('crm_bottle_movements').where({
@@ -149,9 +223,125 @@ function added(before, after, field) {
   if ([...old].some(key => !latest.has(key))) refuse('原单已产生车辆流水，不能移除或替换原瓶')
   return rows.filter(row => !old.has(identity(row)))
 }
-async function guardRemove(db, saleId) {
+async function guardRemove(db, saleId, sale) {
   const link = await one(db, CONTROL, 'sale-' + saleId)
-  if (link && link.posted !== false) refuse('销售单已有车辆流水，不能直接删除')
+  if (link && link.posted !== false && !await isCycleCutoverActiveForSale(db, db.command, sale)) {
+    refuse('销售单已有车辆流水，不能直接删除')
+  }
+}
+
+async function reverseSaleCargoInTx(tx, command, saleId, deadlineMs) {
+  const source = await one(tx, CONTROL, 'sale-' + saleId)
+  if (!source) return null
+  const batches = (await activeSaleBatches(tx, command, saleId, deadlineMs)).sort((a, b) => b.revision - a.revision)
+  if (batches.length) {
+    const vehicleId = source.vehicleId || batches[0].vehicleId
+    const vehicle = vehicleId ? await one(tx, 'crm_vehicles', vehicleId) : null
+    if (vehicle) {
+      await tx.collection('crm_vehicles').doc(vehicle._id).update({ updated_at: Math.max(Date.now(), Number(vehicle.updated_at || 0) + 1) })
+    }
+    const activeTrial = await scope(tx)
+    const isPilotVehicle = Boolean(source.stationPilot || (activeTrial.vehicleId && activeTrial.vehicleId === vehicleId))
+    const head = vehicleId ? await one(tx, HEADS, vehicleId) : null
+    const aboard = new Map((head?.bottles || []).map(row => [row.id, row]))
+    let revision = Number(head?.revision || 0)
+    const now = Date.now()
+    // Pre-validate every batch row BEFORE mutating claims or appending continuous reversal batches (R5-01).
+    const plannedOps = []
+    const simulatedAboard = new Map(aboard)
+    const simulatedClaims = new Map()
+    for (const batch of batches) {
+      for (const row of batch.bottles || []) {
+        const claim = simulatedClaims.has(row.id) ? simulatedClaims.get(row.id) : await one(tx, CLAIMS, row.id)
+        if (batch.direction === 'sale_back') {
+          const aboardRow = simulatedAboard.get(row.id)
+          if (!aboardRow || claim?.vehicleId !== vehicleId || (claim?.kind || 'empty') !== 'empty') {
+            refuse(`${row.no} 回瓶已有后续卸车或流转，不能直接撤销该销售单`)
+          }
+          if (aboardRow.saleId && aboardRow.saleId !== saleId) {
+            refuse(`${row.no} 车上空瓶已归属其他销售回瓶(${aboardRow.saleId})，不能直接撤销原销售单`)
+          }
+          if (isPilotVehicle && source.revision && claim.pilotRevision != null && claim.pilotRevision !== source.revision) {
+            refuse(`${row.no} 车上空瓶试点版本已变化，不能直接撤销该销售单`)
+          }
+          simulatedAboard.delete(row.id)
+          simulatedClaims.set(row.id, null)
+          plannedOps.push({ type: 'remove_claim', row })
+        } else if (batch.direction === 'sale_out') {
+          if (claim || simulatedAboard.has(row.id)) {
+            refuse(`${row.no} 当前已在车上占用（可能已重新装车、回收或被他车占用），不能直接撤销该销售出瓶`)
+          }
+          const restoredKind = row.kind || 'full'
+          const restoredPilotRev = row.pilotRevision != null
+            ? row.pilotRevision
+            : (isPilotVehicle && source.revision ? source.revision : undefined)
+          const restoredClaim = {
+            _id: row.id,
+            no: row.no,
+            vehicleId,
+            kind: restoredKind,
+            ...(restoredPilotRev != null ? { pilotRevision: restoredPilotRev } : {})
+          }
+          const restoredRow = {
+            id: row.id,
+            no: row.no,
+            kind: restoredKind,
+            ...(row.fillingId ? { fillingId: row.fillingId } : {}),
+            ...(row.saleId ? { saleId: row.saleId } : {}),
+            ...(restoredPilotRev != null ? { pilotRevision: restoredPilotRev } : {})
+          }
+          simulatedAboard.set(row.id, restoredRow)
+          simulatedClaims.set(row.id, restoredClaim)
+          plannedOps.push({ type: 'restore_claim', claimDoc: restoredClaim, aboardRow: restoredRow })
+        }
+      }
+    }
+    for (const op of plannedOps) {
+      if (op.type === 'remove_claim') {
+        const removed = await tx.collection(CLAIMS).doc(op.row.id).remove()
+        if (Number(removed?.deleted) !== 1) refuse(`${op.row.no} 车上空瓶状态已并发变化，请刷新重试`)
+        aboard.delete(op.row.id)
+      } else if (op.type === 'restore_claim') {
+        await tx.collection(CLAIMS).add(op.claimDoc)
+        aboard.set(op.aboardRow.id, op.aboardRow)
+      }
+    }
+    // Append continuous reversal batches instead of deleting historical batches so phoneInventory continuous revision history stays intact (R5-01)!
+    for (const batch of batches) {
+      revision += 1
+      const reversalRows = (batch.bottles || []).map(row => ({
+        id: row.id,
+        no: row.no,
+        kind: row.kind || (batch.direction === 'sale_back' ? 'empty' : 'full'),
+        ...(row.fillingId ? { fillingId: row.fillingId } : {}),
+        ...(row.saleId ? { saleId: row.saleId } : {}),
+        ...(row.pilotRevision != null ? { pilotRevision: row.pilotRevision } : {})
+      }))
+      await tx.collection(BATCHES).add({
+        _id: hash(['sale-cargo-reversal', saleId, batch._id, revision]),
+        saleId,
+        vehicleId,
+        plate: batch.plate || vehicle?.plate_no || '',
+        direction: 'sale_reversal',
+        reversalOfDirection: batch.direction,
+        reversedBatchId: batch._id,
+        saleChannel: batch.saleChannel || 'web',
+        revision,
+        at: now,
+        operator: '销售单撤销冲正',
+        actorId: 'system-sale-reversal',
+        fingerprint: hash(['sale-cargo-reversal', batch._id, reversalRows]),
+        bottles: reversalRows
+      })
+    }
+    if (vehicleId) {
+      const snapshot = { revision, pilotHistory: true, bottles: [...aboard.values()] }
+      if (head) await tx.collection(HEADS).doc(vehicleId).update(snapshot)
+      else await tx.collection(HEADS).add({ _id: vehicleId, ...snapshot })
+    }
+  }
+  await tx.collection(CONTROL).doc('sale-' + saleId).remove()
+  return source
 }
 function matches(sale, pilot) {
   return !!pilot.vehicleId && (sale?.vehicle_id === pilot.vehicleId || (!!sale?.car_no && no(sale.car_no) === no(pilot.plate)))
@@ -170,19 +360,59 @@ async function saleScope(tx, sale) {
 }
 
 // Called in the existing sale source transaction, including the PDA's separate create transaction.
-async function applySale(tx, command, before, after, saleId, onForeignReturn, fromPda = false) {
+async function applySale(tx, command, before, after, saleId, onForeignReturn, fromPda = false, options = {}) {
+  const strictReplacement = Boolean(options?.strictReplacement)
   if (!after) {
-    await guardRemove(tx, saleId)
-    if (await one(tx, CONTROL, 'sale-' + saleId)) await tx.collection(CONTROL).doc('sale-' + saleId).remove()
+    const link = await one(tx, CONTROL, 'sale-' + saleId)
+    if (!link) return
+    if (link.posted === false) await tx.collection(CONTROL).doc(link._id).remove()
+    else {
+      if (!await isCycleCutoverActiveForSale(tx, command, before)) refuse('销售单已有车辆流水，不能直接删除')
+      await reverseSaleCargoInTx(tx, command, saleId, options.deadlineMs)
+    }
     return
   }
   const source = before && await one(tx, CONTROL, 'sale-' + saleId)
-  if (source && (before.vehicle_id !== after.vehicle_id || no(before.car_no) !== no(after.car_no) ||
-      customer(before) !== customer(after) || (before.pilot_return_origins?.length && before.customer_id !== after.customer_id) || before.biz_mode !== after.biz_mode || before.date !== after.date)) refuse('已有车辆流水的销售单不能变更车辆、客户、业务类型或日期')
+  const metaChanged = Boolean(source && (before.vehicle_id !== after.vehicle_id || no(before.car_no) !== no(after.car_no) ||
+      customer(before) !== customer(after) || (before.pilot_return_origins?.length && before.customer_id !== after.customer_id) || before.biz_mode !== after.biz_mode || before.date !== after.date))
+  const removedAnyBottle = Boolean(source && ['out_items', 'back_items'].some(field => {
+    const latest = new Set((after[field] || []).map(identity))
+    return (before[field] || []).some(row => !latest.has(identity(row)))
+  }))
+  if (source && (metaChanged || removedAnyBottle)) {
+    const cutoverActive = await isCycleCutoverActiveForSale(tx, command, before, after)
+    if (cutoverActive) {
+      // R5-01: Reverse original vehicle cargo batches via continuous reversal batches, then strictly replay new sale facts!
+      const reversedSource = await reverseSaleCargoInTx(tx, command, saleId, options.deadlineMs)
+      return applySale(tx, command, null, after, saleId, onForeignReturn, fromPda, {
+        strictReplacement: true,
+        previousSource: reversedSource || source,
+        deadlineMs: options.deadlineMs
+      })
+    }
+    if (metaChanged) refuse('已有车辆流水的销售单不能变更车辆、客户、业务类型或日期')
+  }
   if (after.biz_mode !== 'bottle' || !(after.out_items?.length || after.back_items?.length || source)) return
   const tracking = await saleScope(tx, after)
   if (!before && after.mobile_back_weight_deferred) after.cargo_tracked_on_create = !!tracking
-  if (!source && !tracking) return
+  if (!source && !tracking) {
+    if (strictReplacement && options?.previousSource) {
+      // Switching a previously tracked sale to an untracked vehicle: ensure no out_item is still claimed on another truck!
+      for (const entry of after.out_items || []) {
+        const number = no(entry.bottle_no)
+        const nums = /^\d+$/.test(number) ? [number, Number(number)] : [number]
+        const archives = (await tx.collection('crm_bottles').where({ bottle_no: command.in(nums) }).limit(2).get()).data || []
+        const bottle = archives[0]
+        if (archives.length === 1 && bottle?._id) {
+          const claim = await one(tx, CLAIMS, bottle._id)
+          if (claim && claim.vehicleId && claim.vehicleId !== after.vehicle_id) {
+            refuse(`${number} 当前仍在原联动车辆车上，不能跨车改单给其他车辆`)
+          }
+        }
+      }
+    }
+    return
+  }
   // Preserve the historical scope of orders saved before shared web/phone posting.
   // A web edit of an old phone order still protects previously posted bottles.
   if (before && !fromPda && !source?.sharedFleetSale && tracking &&
@@ -208,7 +438,9 @@ async function applySale(tx, command, before, after, saleId, onForeignReturn, fr
   if ((after.vehicle_id && after.vehicle_id !== tracking.vehicleId) || (after.car_no && no(after.car_no) !== no(tracking.plate))) refuse('车辆档案与车牌不一致')
   const startDay = new Date(tracking.changedAt + 8 * 3600000).toISOString().slice(0, 10)
   if (!after.date || after.date < startDay) {
-    if (tracking.stationPilot || after.mobile_back_weight_deferred) refuse('销售日期早于本次试点开始日，请核对本趟单据')
+    if (tracking.stationPilot || after.mobile_back_weight_deferred || strictReplacement) {
+      refuse(`销售日期(${after.date || '空'})早于该车联动起始日(${startDay})，不能直接改单跨出联动边界`)
+    }
     return
   }
   const vehicle = await one(tx, 'crm_vehicles', tracking.vehicleId)
@@ -234,14 +466,27 @@ async function applySale(tx, command, before, after, saleId, onForeignReturn, fr
       const claim = await one(tx, CLAIMS, bottle._id)
       if (direction === 'sale_out') {
         const row = aboard.get(bottle._id)
-        if (!row || claim?.vehicleId !== vehicle._id) continue
+        if (!row || claim?.vehicleId !== vehicle._id) {
+          if (strictReplacement) refuse(`${number} 当前未在本车(${tracking.plate})车上清单中，请先装车或核对车上清单后再修改销售单`)
+          continue
+        }
         const rowKind = row.kind ?? 'full'
         const claimKind = claim.kind ?? 'full'
-        if (rowKind !== claimKind || !['full', 'empty'].includes(rowKind)) continue
-        if (tracking.stationPilot && claim.pilotRevision !== tracking.revision) continue
+        if (rowKind !== claimKind || !['full', 'empty'].includes(rowKind)) {
+          if (strictReplacement) refuse(`${number} 车上清单与占用类型不一致，不能直接改单`)
+          continue
+        }
+        if (tracking.stationPilot && claim.pilotRevision !== tracking.revision) {
+          if (strictReplacement) refuse(`${number} 与当前试点版本不符，不能直接改单`)
+          continue
+        }
         if ((await tx.collection(CLAIMS).doc(bottle._id).remove()).deleted !== 1) refuse('钢瓶归属已变化')
         aboard.delete(bottle._id)
-        bottles.push({ ...row, kind: rowKind })
+        bottles.push({
+          ...row,
+          kind: rowKind,
+          ...(claim.pilotRevision != null ? { pilotRevision: claim.pilotRevision } : {})
+        })
       } else {
         const owner = bottle.current_customer_id
         if (!owner || !customer(after) || (owner !== customer(after) && !await onForeignReturn?.(owner, bottle))) {
@@ -256,9 +501,9 @@ async function applySale(tx, command, before, after, saleId, onForeignReturn, fr
             .orderBy('event_at', 'desc').orderBy('created_at', 'desc').limit(1).get()).data[0]
           if (!latestOut || latestOut.created_at <= lastUnload.at) refuse(number + ' 上轮已卸车，尚无新的客户出瓶记录')
         }
-        // Sales are authoritative. Leave an unmatched truck entry for the station to reconcile.
+        // Sales are authoritative. Leave an unmatched truck entry for the station to reconcile (except strict replacement edit).
         if (claim || aboard.has(bottle._id)) {
-          if (entry.deferred_back_weigh) refuse(number + ' 车上占位冲突，请先核对')
+          if (entry.deferred_back_weigh || strictReplacement) refuse(number + ' 车上占位冲突，请先核对')
           continue
         }
         const row = { id: bottle._id, no: number, kind: 'empty', saleId }
@@ -270,8 +515,9 @@ async function applySale(tx, command, before, after, saleId, onForeignReturn, fr
     }
     if (!bottles.length) continue
     revision++
+    const replacementChannel = strictReplacement || !before || Boolean(source?.sharedFleetSale)
     await tx.collection(BATCHES).add({ _id: hash(['sale-cargo', saleId, direction, revision]), saleId, vehicleId: vehicle._id,
-      direction, revision, ...(!before || source?.sharedFleetSale ? { saleChannel: fromPda ? 'phone' : 'web' } : {}), at: Date.now(), plate: tracking.plate, operator: after.updated_by_name || after.created_by_name || after.created_by,
+      direction, revision, ...(replacementChannel ? { saleChannel: fromPda ? 'phone' : 'web' } : {}), at: Date.now(), plate: tracking.plate, operator: after.updated_by_name || after.created_by_name || after.created_by,
       actorId: after.updated_by || after.created_by, fingerprint: hash(bottles), bottles })
   }
   if (revision !== (head?.revision || 0)) {
@@ -280,12 +526,13 @@ async function applySale(tx, command, before, after, saleId, onForeignReturn, fr
     else await tx.collection(HEADS).add({ _id: vehicle._id, ...snapshot })
   }
   const posted = revision !== (head?.revision || 0)
+  const sharedFleetSale = strictReplacement ? Boolean(options.previousSource?.sharedFleetSale) : !before
   if (!source && (!before || tracking.stationPilot || posted)) {
     await tx.collection(CONTROL).add({ _id: 'sale-' + saleId, revision: tracking.revision, vehicleId: vehicle._id,
-      sharedFleetSale: !before, posted: tracking.stationPilot || posted })
+      stationPilot: Boolean(tracking.stationPilot), sharedFleetSale, posted: tracking.stationPilot || posted })
   } else if (posted && source?.posted === false) {
     await tx.collection(CONTROL).doc('sale-' + saleId).update({ posted: true })
   }
 }
 
-module.exports = { recentSaleForBottle, matches, scope, select, stationRow, guardFilling, guardRemove, applySale }
+module.exports = { activeSaleBatches, validReversal, recentSaleForBottle, matches, scope, select, stationRow, guardFilling, guardRemove, reverseSaleCargoInTx, applySale }

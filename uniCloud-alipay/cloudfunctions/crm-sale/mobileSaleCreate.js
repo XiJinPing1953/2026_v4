@@ -1,4 +1,5 @@
 'use strict'
+const { createTxDeadlineMs, assertTxWithinBudget } = require('./bottleCycleReplayLocal')
 const { fillingPrintTime } = require('./fillingPrintTime')
 
 // Permanent creation receipt, deliberately not a side-effect retry queue.
@@ -7,6 +8,7 @@ const { newToken, tokenHash } = require('./mobileSaleEffectsLocal')
 const { updateSaleRefs } = require('./saleBottleIndexLocal')
 const { guardSaleSource } = require('./saleSourceWrite')
 const { applyPickupSale } = require('./pilotBillingReturns')
+const { applySaleCycleInTx } = require('./saleBottleCycle')
 const { createGuard } = require('./mobileSaleMasters')
 const OPERATIONS = 'crm_mobile_sale_operations', SALES = 'crm_sale_records'
 const SOURCE = 'mobile-sale-v1'
@@ -166,6 +168,7 @@ function createService({ db, createSale, verifyFillingLabel, resolveCustomerRefs
     let tx
     const patch = { ...extra, processing_state: state, warnings: [...new Set(warnings)], updated_at: Date.now() }
     try {
+      const deadline = createTxDeadlineMs()
       tx = await db.startTransaction()
       const opUpdate = await tx.collection(OPERATIONS).where({ _id: operation._id, created_by: operation.created_by,
         payload_digest: operation.payload_digest, processing_state: 'processing',
@@ -182,6 +185,7 @@ function createService({ db, createSale, verifyFillingLabel, resolveCustomerRefs
           mobile_create_operation_key: operation._id, mobile_create_state: 'processing' }).update({ mobile_create_state: state, updated_at: patch.updated_at })
         if (Number(saleUpdate.updated) !== 1) throw new Error('手机销售处理状态已变化，请核查原操作')
       }
+      assertTxWithinBudget(deadline, '移动回执')
       await tx.commit()
       return { ...operation, ...patch }
     } catch (error) {
@@ -194,8 +198,10 @@ function createService({ db, createSale, verifyFillingLabel, resolveCustomerRefs
     // This query may settle that receipt, but never invokes or replays any business step.
     try {
       const job = await one('crm_anomaly_refresh_jobs', operation.anomaly_refresh_job_id)
-      const expectedNos = [...new Set([...(source.out_items || []), ...(source.back_items || []), ...(source.deposit_rows || [])]
-        .map(row => text(row.bottle_no).toUpperCase().replace(/\s+/g, '')).filter(Boolean))].sort()
+      const expectedNos = Array.isArray(source.legacy_anomaly_bottle_nos)
+        ? [...new Set(source.legacy_anomaly_bottle_nos.map(no => text(no).toUpperCase().replace(/\s+/g, '')).filter(Boolean))].sort()
+        : [...new Set([...(source.out_items || []), ...(source.back_items || []), ...(source.deposit_rows || [])]
+          .map(row => text(row.bottle_no).toUpperCase().replace(/\s+/g, '')).filter(Boolean))].sort()
       const targets = Array.isArray(job?.targets) ? job.targets.map(row => ({ kind: row.kind, no: row.no })) : []
       const actualNos = targets.map(row => row.no).sort()
       const validScope = job && job.created_by === operation.created_by && job.request_id === `mobile-sale-${operation._id}`
@@ -406,6 +412,7 @@ function createService({ db, createSale, verifyFillingLabel, resolveCustomerRefs
       const masterSignature = await masters.capture(user, payload, id)
       const result = await createSale(user, payload, requestId, token, { mobile: true, getSideEffectCapability: () => capability, insertSource: async (doc, pickupPreview) => {
         if (typeof db.startTransaction !== 'function') fail('当前数据库不支持事务，销售尚未保存', 503, 'MOBILE_SALE_TRANSACTION_UNAVAILABLE')
+        const deadlineMs = createTxDeadlineMs()
         const now = Date.now(), tx = await db.startTransaction()
 
         const saleId = payload.base.vehicleTicket ? keyFor(user, payload.base.vehicleTicket) : key
@@ -428,9 +435,34 @@ function createService({ db, createSale, verifyFillingLabel, resolveCustomerRefs
             for (const row of doc.back_items) Object.assign(row, { deferred_back_weigh: true, station_back_weigh_status: 'pending', added_at: now })
           }
           await applyPickupSale(tx, db.command, null, doc, saleId, user, payload.backRows, resolveCustomerRefs, pickupPreview)
+          assertTxWithinBudget(deadlineMs, '手机销售闭环写入前')
+          const pdaRows = [...(doc.out_items || []), ...(doc.back_items || [])]
+          const isNativePda = Boolean(pdaRows.length && pdaRows.every(r => ['ble_scale', 'filling_reweigh', 'deferred_back_scan'].includes(r.weight_source)))
+          await applySaleCycleInTx(tx, db.command, null, doc, saleId, {
+            fromPda: isNativePda,
+            operatorId: user._id,
+            operatorName: user.nickname || user.username || user._id,
+            nowMs: now,
+            deadlineMs
+          })
+          // R4-07: Persist authoritative server-computed cutover targets inside the source tx so mobileSaleEffects.matchesScope & reconcileRefresh verify the exact same scope!
+          const cycleStore = require('./bottleCycleStoreLocal')
+          const cutoverPolicy = await cycleStore.readPolicy(tx)
+          if (cutoverPolicy.bypass_legacy_anomaly_after_cutoff && cutoverPolicy.cutoff_day && doc.date >= cutoverPolicy.cutoff_day) {
+            const allBottleNos = [...new Set([...(doc.out_items || []), ...(doc.back_items || []), ...(doc.deposit_rows || [])]
+              .map(row => text(row.bottle_no).toUpperCase().replace(/\s+/g, '')).filter(Boolean))].sort()
+            const backBottleNos = [...new Set((doc.back_items || [])
+              .map(row => text(row.bottle_no).toUpperCase().replace(/\s+/g, '')).filter(Boolean))].sort()
+            const anomCutover = await cycleStore.filterLegacyBottleNosByCutover(tx, db.command, allBottleNos, doc.date, { policy: cutoverPolicy })
+            const slCutover = await cycleStore.filterLegacyBottleNosByCutover(tx, db.command, backBottleNos, doc.date, { policy: cutoverPolicy })
+            doc.legacy_anomaly_bottle_nos = anomCutover.legacyBottleNos.sort()
+            doc.legacy_start_loss_bottle_nos = slCutover.legacyBottleNos.sort()
+            doc.legacy_cutover_policy_rev = Number(cutoverPolicy.revision || 0)
+          }
           await tx.collection(OPERATIONS).add(operation)
           await tx.collection(SALES).add(doc)
           await updateSaleRefs(tx, saleId, null, doc)
+          assertTxWithinBudget(deadlineMs, '手机销售事务提交')
           await tx.commit()
           saved = true
           capability = { operation_key: key, token: effectToken }
@@ -443,7 +475,7 @@ function createService({ db, createSale, verifyFillingLabel, resolveCustomerRefs
           let raced
           try {
             raced = await one(OPERATIONS, key)
-            if (!raced && error.cargoCode && !saved) uncertain = false
+            if (!raced && (error.cargoCode || error.cycleCode) && !saved) uncertain = false
           } catch (_) { uncertain = true }
           if (raced) throw Object.assign(new Error('Existing mobile operation'), { mobileResult: await existingResult(raced, user, fingerprint) })
           throw error

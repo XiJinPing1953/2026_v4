@@ -23,11 +23,15 @@ function matchesScope(cloudFunction, action, data, sale) {
       && data.sale_id === sale._id && data.exclude_offset_credit === true
   }
   if (cloudFunction === 'crm-filling' && action === 'syncStartLossAdjustmentsV1') {
-    const back = bottleNos(sale.back_items)
+    const back = Array.isArray(sale.legacy_start_loss_bottle_nos)
+      ? bottleNos(sale.legacy_start_loss_bottle_nos.map(no => ({ bottle_no: no })))
+      : bottleNos(sale.back_items)
     return back.length > 0 && keysEqual(data, ['bottle_nos']) && sameNos(data.bottle_nos, back)
   }
   if (cloudFunction === 'crm-bottle-anomaly' && action === 'touchV2') {
-    const all = bottleNos([...(sale.out_items || []), ...(sale.back_items || []), ...(sale.deposit_rows || [])])
+    const all = Array.isArray(sale.legacy_anomaly_bottle_nos)
+      ? bottleNos(sale.legacy_anomaly_bottle_nos.map(no => ({ bottle_no: no })))
+      : bottleNos([...(sale.out_items || []), ...(sale.back_items || []), ...(sale.deposit_rows || [])])
     return all.length > 0 && keysEqual(data, ['bottle_nos', 'truck_nos', 'batch_size', 'max_events_per_round', 'max_ms_per_round', 'max_writes_per_round'])
       && sameNos(data.bottle_nos, all) && sameNos(data.truck_nos, [])
       && data.batch_size === 120 && data.max_events_per_round === 800
@@ -49,14 +53,24 @@ async function authorizeAppendEffect({ db, user, hasPagePermission, cloudFunctio
   if (!before || !after || after._id !== sale._id) return denied()
   let allowed = false
   if (cloudFunction === 'crm-filling' && action === 'syncStartLossJobV1') {
-    const backs = bottleNos([...(before.back_items || []), ...(after.back_items || [])])
-    const key = 'wsl_' + crypto.createHash('sha256').update(JSON.stringify(['web-start-loss/1', op._id, backs, sale.date])).digest('hex').slice(0, 40)
+    const backs = Array.isArray(op.legacy_start_loss_bottle_nos)
+      ? bottleNos(op.legacy_start_loss_bottle_nos.map(no => ({ bottle_no: no })))
+      : bottleNos([...(before.back_items || []), ...(after.back_items || [])])
+    const dateFrom = text(op.legacy_start_loss_date_from) || sale.date
+    const key = 'wsl_' + crypto.createHash('sha256').update(JSON.stringify(['web-start-loss/1', op._id, backs, dateFrom])).digest('hex').slice(0, 40)
     allowed = backs.length && keysEqual(data, ['job_key','bottle_nos','date_from','resume_token','max_ms'])
-      && data.job_key === key && data.date_from === sale.date && sameNos(data.bottle_nos, backs)
+      && data.job_key === key && data.date_from === dateFrom && sameNos(data.bottle_nos, backs)
       && data.resume_token === (op.resume_count || 0) && Number.isInteger(data.max_ms) && data.max_ms >= 500 && data.max_ms <= 5000
   } else {
-    // Anomaly refresh also covers bottles removed from the old deposit snapshot.
-    const scope = { ...after, deposit_rows: [...(after.deposit_rows || []), ...(before.deposit_rows || [])] }
+    // R5-06: Always use operation-frozen cutover snapshot when present; otherwise strip stale initial-create snapshot on after so union fallback works cleanly.
+    const scope = Array.isArray(op.legacy_anomaly_bottle_nos)
+      ? { ...after, legacy_anomaly_bottle_nos: op.legacy_anomaly_bottle_nos }
+      : (() => {
+          const fallback = { ...after, deposit_rows: [...(after.deposit_rows || []), ...(before.deposit_rows || [])] }
+          delete fallback.legacy_anomaly_bottle_nos
+          delete fallback.legacy_start_loss_bottle_nos
+          return fallback
+        })()
     allowed = matchesScope(cloudFunction, action, data, scope) && action !== 'syncStartLossAdjustmentsV1'
   }
   return allowed ? { ok: true, saleId: sale._id, customerId: sale.customer_id } : denied()

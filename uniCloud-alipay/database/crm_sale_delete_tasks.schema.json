@@ -1,0 +1,36 @@
+{
+  "bsonType": "object",
+  "description": "销售单删除耐用收尾任务：与源单删除和钢瓶闭环重放在同一事务内落盘，保障派生流转、凭证与库存清理可幂等续跑；仅后端访问",
+  "permission": {
+    "read": false,
+    "create": false,
+    "update": false,
+    "delete": false
+  },
+  "required": [
+    "_id",
+    "sale_id",
+    "status",
+    "created_at",
+    "updated_at"
+  ],
+  "properties": {
+    "_id": { "bsonType": "string" },
+    "sale_id": { "bsonType": "string" },
+    "status": {
+      "bsonType": "string",
+      "enum": ["pending", "complete", "manual_required"]
+    },
+    "sale_snapshot": { "bsonType": ["object", "null"] },
+    "operator_id": { "bsonType": "string" },
+    "last_error": { "bsonType": "string" },
+    "manual_reason": { "bsonType": "string" },
+    "lease_id": { "bsonType": "string" },
+    "lease_until": { "bsonType": "number" },
+    "next_retry_at": { "bsonType": "number" },
+    "attempts": { "bsonType": "number" },
+    "created_at": { "bsonType": "number" },
+    "updated_at": { "bsonType": "number" },
+    "completed_at": { "bsonType": ["number", "null"] }
+  }
+}

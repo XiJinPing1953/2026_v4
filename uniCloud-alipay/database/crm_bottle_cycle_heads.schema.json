@@ -1,0 +1,52 @@
+{
+  "bsonType": "object",
+  "description": "单瓶物理闭环现态头表：每只钢瓶一条主键文档，支持 O(1) 点读状态门禁、滞留卡点监控与并发乐观锁；仅后端访问",
+  "permission": {
+    "read": false,
+    "create": false,
+    "update": false,
+    "delete": false
+  },
+  "required": [
+    "_id",
+    "schema_version",
+    "bottle_id",
+    "bottle_no",
+    "revision",
+    "updated_at"
+  ],
+  "properties": {
+    "_id": { "bsonType": "string" },
+    "schema_version": { "bsonType": "string" },
+    "bottle_id": { "bsonType": "string" },
+    "bottle_no": { "bsonType": "string" },
+    "state": {
+      "bsonType": "string",
+      "enum": [
+        "",
+        "at_station_unloaded",
+        "at_station_weighed_empty",
+        "at_station_permitted",
+        "at_station_full",
+        "on_truck_full",
+        "at_customer",
+        "on_truck_empty"
+      ]
+    },
+    "active_cycle_id": { "bsonType": "string" },
+    "last_closed_cycle_id": { "bsonType": "string" },
+    "vehicle_id": { "bsonType": "string" },
+    "plate": { "bsonType": "string" },
+    "customer_id": { "bsonType": "string" },
+    "customer_name": { "bsonType": "string" },
+    "filling_id": { "bsonType": "string" },
+    "bootstrap_complete": { "bsonType": "bool" },
+    "pending_missed_unload": { "bsonType": ["object", "null"] },
+    "state_entered_at": { "bsonType": "number" },
+    "last_event_type": { "bsonType": "string" },
+    "last_event_key": { "bsonType": "string" },
+    "last_event_at": { "bsonType": "number" },
+    "revision": { "bsonType": "number" },
+    "updated_at": { "bsonType": "number" }
+  }
+}

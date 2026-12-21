@@ -561,6 +561,14 @@ async function applyFleetBackfill(tx, command, after, saleId, options = {}) {
       steps: addedBatches.map(r => ({ id: r._id, direction: r.direction, revision: r.revision, count: r.bottles.length }))
     }
   })
+
+  return {
+    vehicleId: vehicle._id,
+    plate: tracking.plate,
+    backfillLoad,
+    autoUnloadBack,
+    addedBatches
+  }
 }
 
 module.exports = { previewFleetBackfill, applyFleetBackfill, resolveFleetTracking }

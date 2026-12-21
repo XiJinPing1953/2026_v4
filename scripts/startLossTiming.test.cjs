@@ -117,7 +117,8 @@ test('真实crm-sale保存流程把调用观测持久化到操作日志，包含
 	const fs = require('node:fs'), path = require('node:path'), vm = require('node:vm')
 	const { createRequire } = require('node:module')
 	const fixturePath = path.join(__dirname, 'mobileSaleCreate.test.cjs')
-	const fixture = { require: createRequire(fixturePath), exports: {}, __dirname, process, structuredClone, console, Buffer, setTimeout, clearTimeout }
+	const rawReq = createRequire(fixturePath)
+	const fixture = { require: id => (id === 'node:test' ? (() => {}) : rawReq(id)), exports: {}, __dirname, process, structuredClone, console, Buffer, setTimeout, clearTimeout }
 	let source = fs.readFileSync(fixturePath, 'utf8').split("test('server capability")[0]
 	source = source.replace("input:(operation='mobile-test-0001')", "drain:()=>context.exports.main({},{SOURCE:'timing'}), input:(operation='mobile-test-0001')")
 	vm.runInNewContext(source + '\nexports.harness=harness;', fixture, { filename: fixturePath })
@@ -129,6 +130,7 @@ test('真实crm-sale保存流程把调用观测持久化到操作日志，包含
 		}
 		return { result: { code: 0, data: { job_id: 'test-job', done: true, status: 'completed', applied_amount: 0, unresolved_count: 0 } } }
 	} })
+	h.tables.crm_bottles.push({ _id: 'bottle-2', bottle_no: 'B2', tare_weight: 2, status: 'at_customer', current_customer_id: 'customer-1', is_active: true })
 	const payload = structuredClone(h.input().payload)
 	payload.backRows = [{ bottle_no: 'B2', bottle_id: 'bottle-2', gross: 3, tare: 2, net: 1 }]
 	payload.ignore_bottle_flow_warning = true

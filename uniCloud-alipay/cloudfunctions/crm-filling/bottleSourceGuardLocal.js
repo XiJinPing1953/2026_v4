@@ -10,7 +10,13 @@ async function touchBottleSources(database, command, numbers, now = Date.now()) 
 		const values = /^\d+$/.test(no) ? [no, Number(no)] : [no]
 		const result = await database.collection('crm_bottles').where({ bottle_no: command.in(values) }).limit(2).get()
 		const rows = result.data
-		if (!Array.isArray(rows) || rows.length > 1) throw new Error(`钢瓶 ${no} 档案未唯一匹配，请先核查`)
+		if (!Array.isArray(rows) || rows.length > 1) {
+			throw Object.assign(new Error(`钢瓶 ${no} 档案未唯一匹配，请先核查`), {
+				code: 409,
+				cycleCode: 409,
+				error_code: 'BOTTLE_ARCHIVE_DUPLICATE'
+			})
+		}
 		// Historical sale rows may reference an unregistered bottle. Such a bottle
 		// cannot pass the reweigh service's existing unique-archive validation.
 		if (!rows.length) continue

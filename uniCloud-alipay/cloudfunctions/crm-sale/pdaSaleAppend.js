@@ -2,7 +2,6 @@
 const { hash } = require('./webSaleSave')
 const { normalizeRows } = require('./mobileSaleCreate')
 const { previewPickups } = require('./pilotBillingReturns')
-const { writeSaleSource } = require('./saleSourceWrite')
 const { assertOffsetSourceEditable } = require('./saleOffsetGuard')
 const { assertCustomerAdjustmentSourceMutable } = require('./customerAdjustmentGuardLocal')
 const { readComplete } = require('./financialReadLocal')
@@ -72,7 +71,7 @@ async function readSnapshot(collection, where, { command }) {
   }
 }
 
-function createHandler({ db, mobile, resolveCustomerRefs, flowWarnings, canCreate }) {
+function createHandler({ db, writeSaleSource, mobile, resolveCustomerRefs, flowWarnings, canCreate }) {
   return async function append(user, input, requestId, token) {
     const loadSale = async () => first(await db.collection('crm_sale_records').doc(input.sale_id).get())
     let sale = await loadSale()

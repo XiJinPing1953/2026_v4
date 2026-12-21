@@ -1,0 +1,73 @@
+{
+  "bsonType": "object",
+  "description": "单瓶物理闭环轮次与四段损耗总账：串联回瓶复秤、充装、罐装复秤、装车、退站卸重、销售出回瓶、延期补称、卸车与下轮闭合复秤；仅后端访问",
+  "permission": {
+    "read": false,
+    "create": false,
+    "update": false,
+    "delete": false
+  },
+  "required": [
+    "_id",
+    "schema_version",
+    "bottle_id",
+    "bottle_no",
+    "origin",
+    "status",
+    "state",
+    "opened_at",
+    "revision",
+    "created_at",
+    "updated_at"
+  ],
+  "properties": {
+    "_id": { "bsonType": "string" },
+    "schema_version": { "bsonType": "string" },
+    "bottle_id": { "bsonType": "string" },
+    "bottle_no": { "bsonType": "string" },
+    "tare_weight": { "bsonType": ["number", "null"] },
+    "origin": { "bsonType": "string" },
+    "previous_cycle_id": { "bsonType": "string" },
+    "next_cycle_id": { "bsonType": "string" },
+    "status": {
+      "bsonType": "string",
+      "enum": ["open", "closed", "interrupted", "admin_closed"]
+    },
+    "state": { "bsonType": "string" },
+    "opened_at": { "bsonType": "number" },
+    "opened_day": { "bsonType": "string" },
+    "first_fill_day": { "bsonType": "string" },
+    "closed_at": { "bsonType": ["number", "null"] },
+    "closed_day": { "bsonType": "string" },
+    "report_day": { "bsonType": "string" },
+    "close_reason": { "bsonType": "string" },
+    "direct_resale_from": { "bsonType": ["object", "null"] },
+    "current_vehicle_id": { "bsonType": "string" },
+    "current_plate": { "bsonType": "string" },
+    "current_customer_id": { "bsonType": "string" },
+    "current_customer_name": { "bsonType": "string" },
+    "return_reweigh": { "bsonType": ["object", "null"] },
+    "return_reweigh_history": { "bsonType": "array" },
+    "permit": { "bsonType": ["object", "null"] },
+    "fillings": { "bsonType": "array" },
+    "loads": { "bsonType": "array" },
+    "full_unloads": { "bsonType": "array" },
+    "sale_out": { "bsonType": ["object", "null"] },
+    "sale_back": { "bsonType": ["object", "null"] },
+    "deferred_back_weigh": { "bsonType": ["object", "null"] },
+    "unload": { "bsonType": ["object", "null"] },
+    "close_return_reweigh": { "bsonType": ["object", "null"] },
+    "bypasses": { "bsonType": "array" },
+    "transition_anomalies": { "bsonType": "array" },
+    "admin_reset": { "bsonType": ["object", "null"] },
+    "anchor_snapshot": { "bsonType": ["object", "null"] },
+    "event_keys": {
+      "bsonType": "array",
+      "items": { "bsonType": "string" }
+    },
+    "metrics": { "bsonType": ["object", "null"] },
+    "revision": { "bsonType": "number" },
+    "created_at": { "bsonType": "number" },
+    "updated_at": { "bsonType": "number" }
+  }
+}

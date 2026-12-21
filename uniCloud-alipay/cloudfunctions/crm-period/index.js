@@ -1,6 +1,7 @@
 'use strict'
 
 const db = uniCloud.database()
+const dbCmd = db.command
 
 const users = db.collection('crm_users')
 const logs = db.collection('crm_operation_logs')
@@ -80,6 +81,23 @@ async function closeV1(user, data, requestId) {
 	const period = normalizeString(data.period)
 	if (!period) return { code: 400, msg: '账期必填' }
 
+	const deleting = await db.collection('crm_vouchers').where({ period, status: 'deleting' }).limit(1).get()
+	if (!Array.isArray(deleting.data) || deleting.data.length) return { code: 409, msg: '存在未完成的凭证删除，请核查后结账' }
+	const pendingDeleteTasks = await db.collection('crm_sale_delete_tasks')
+		.where({ status: dbCmd.in(['pending', 'manual_required']) })
+		.field({ _id: true, 'sale_snapshot.date': true })
+		.limit(200)
+		.get()
+	if (!Array.isArray(pendingDeleteTasks.data) || pendingDeleteTasks.data.length >= 200) {
+		return { code: 409, msg: '存在大量未完成的销售单删除收尾任务，请核查后结账' }
+	}
+	const hasBlockingDeleteTask = pendingDeleteTasks.data.some(task => {
+		const dateText = normalizeString(task?.sale_snapshot?.date)
+		return !dateText || dateText.slice(0, 7) === period
+	})
+	if (hasBlockingDeleteTask) {
+		return { code: 409, msg: '存在未完成的销售单删除收尾任务，请核查后结账' }
+	}
 	await periods.where({ period }).update({
 		status: 'closed',
 		closed_at: Date.now(),

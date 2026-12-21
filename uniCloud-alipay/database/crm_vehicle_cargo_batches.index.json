@@ -17,5 +17,25 @@
       "MgoIsUnique": true,
       "MgoIsSparse": true
     }
+  },
+  {
+    "IndexName": "idx_cargo_bottles_id",
+    "MgoKeySchema": {
+      "MgoIndexKeys": [
+        { "Name": "bottles.id", "Direction": "1", "Type": "array" }
+      ],
+      "MgoIsUnique": false,
+      "MgoIsSparse": true
+    }
+  },
+  {
+    "IndexName": "idx_cargo_bottles_no",
+    "MgoKeySchema": {
+      "MgoIndexKeys": [
+        { "Name": "bottles.no", "Direction": "1", "Type": "array" }
+      ],
+      "MgoIsUnique": false,
+      "MgoIsSparse": true
+    }
   }
 ]

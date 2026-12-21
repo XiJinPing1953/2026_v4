@@ -1,0 +1,36 @@
+{
+  "bsonType": "object",
+  "description": "钢瓶物理闭环双模策略开关（shadow/enforced、切换截止日及变更历史审计）；仅超级管理员通过后端写入",
+  "permission": {
+    "read": false,
+    "create": false,
+    "update": false,
+    "delete": false
+  },
+  "required": [
+    "_id",
+    "revision",
+    "updated_at"
+  ],
+  "properties": {
+    "_id": { "bsonType": "string" },
+    "kind": { "bsonType": "string" },
+    "schema_version": { "bsonType": "string" },
+    "enabled": { "bsonType": "bool" },
+    "mode": {
+      "bsonType": "string",
+      "enum": ["shadow", "enforced"]
+    },
+    "cutoff_day": { "bsonType": "string" },
+    "bypass_legacy_anomaly_after_cutoff": { "bsonType": "bool" },
+    "use_cycle_head_for_reweigh_guard": { "bsonType": "bool" },
+    "require_filling_permit": { "bsonType": "bool" },
+    "previous_policy": { "bsonType": ["object", "null"] },
+    "next_policy": { "bsonType": ["object", "null"] },
+    "reason": { "bsonType": "string" },
+    "revision": { "bsonType": "number" },
+    "updated_at": { "bsonType": "number" },
+    "updated_by": { "bsonType": "string" },
+    "updated_by_name": { "bsonType": "string" }
+  }
+}

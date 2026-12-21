@@ -132,7 +132,11 @@ async function versionOf(db, command) {
     const col = db.collection(name)
     const [n, updated, created] = await Promise.all([col.where({}).count(),
       ...['updated_at','created_at'].map(k => col.where({}).orderBy(k,'desc').field({[k]:true}).limit(1).get())])
-    if (!Number.isSafeInteger(n.total) || !Array.isArray(updated.data) || !Array.isArray(created.data)) throw Error('存瓶原单版本待核')
+    if (!Number.isSafeInteger(n?.total) || n.total < 0 || !Array.isArray(updated?.data) || !Array.isArray(created?.data)) {
+      throw Object.assign(new Error('存瓶原单版本待核'), {
+        code: 'FINANCIAL_READ_INCOMPLETE', details: { complete: false, reason: 'stock_version_unavailable', source: name }
+      })
+    }
     return [n.total, updated.data[0]?.updated_at, created.data[0]?.created_at]
   }))
   return {observations,signatures,version:JSON.stringify([signatures,observations])}

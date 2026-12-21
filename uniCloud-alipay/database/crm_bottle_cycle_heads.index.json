@@ -1,0 +1,73 @@
+[
+  {
+    "IndexName": "idx_cycle_heads_bottle_no",
+    "MgoKeySchema": {
+      "MgoIndexKeys": [
+        {
+          "Name": "bottle_no",
+          "Direction": "1",
+          "Type": "varchar"
+        }
+      ],
+      "MgoIsUnique": false,
+      "MgoIsSparse": true
+    }
+  },
+  {
+    "IndexName": "idx_cycle_heads_state_updated",
+    "MgoKeySchema": {
+      "MgoIndexKeys": [
+        {
+          "Name": "state",
+          "Direction": "1",
+          "Type": "varchar"
+        },
+        {
+          "Name": "updated_at",
+          "Direction": "-1",
+          "Type": "double"
+        }
+      ],
+      "MgoIsUnique": false,
+      "MgoIsSparse": true
+    }
+  },
+  {
+    "IndexName": "idx_cycle_heads_vehicle_state",
+    "MgoKeySchema": {
+      "MgoIndexKeys": [
+        {
+          "Name": "vehicle_id",
+          "Direction": "1",
+          "Type": "varchar"
+        },
+        {
+          "Name": "state",
+          "Direction": "1",
+          "Type": "varchar"
+        }
+      ],
+      "MgoIsUnique": false,
+      "MgoIsSparse": true
+    }
+  },
+  {
+    "IndexName": "idx_cycle_heads_customer_state",
+    "MgoKeySchema": {
+      "MgoIndexKeys": [
+        {
+          "Name": "customer_id",
+          "Direction": "1",
+          "Type": "varchar"
+        },
+        {
+          "Name": "state",
+          "Direction": "1",
+          "Type": "varchar"
+        }
+      ],
+      "MgoIsUnique": false,
+      "MgoIsSparse": true
+    }
+  }
+]

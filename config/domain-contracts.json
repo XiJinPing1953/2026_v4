@@ -246,6 +246,41 @@
         "uniCloud-alipay/cloudfunctions/crm-filling/fillingPrintTimeLocal.js",
         "uniCloud-alipay/cloudfunctions/crm-sale/fillingPrintTimeLocal.js"
       ]
+    },
+    {
+      "source": "uniCloud-alipay/cloudfunctions/common/bottleCycleCore.js",
+      "targets": [
+        "uniCloud-alipay/cloudfunctions/crm-filling/bottleCycleCoreLocal.js",
+        "uniCloud-alipay/cloudfunctions/crm-vehicle/bottleCycleCoreLocal.js",
+        "uniCloud-alipay/cloudfunctions/crm-sale/bottleCycleCoreLocal.js",
+        "uniCloud-alipay/cloudfunctions/crm-bottle-movement/bottleCycleCoreLocal.js",
+        "uniCloud-alipay/cloudfunctions/crm-bottle/bottleCycleCoreLocal.js"
+      ]
+    },
+    {
+      "source": "uniCloud-alipay/cloudfunctions/common/bottleCycleStore.js",
+      "targets": [
+        "uniCloud-alipay/cloudfunctions/crm-filling/bottleCycleStoreLocal.js",
+        "uniCloud-alipay/cloudfunctions/crm-vehicle/bottleCycleStoreLocal.js",
+        "uniCloud-alipay/cloudfunctions/crm-sale/bottleCycleStoreLocal.js",
+        "uniCloud-alipay/cloudfunctions/crm-bottle-movement/bottleCycleStoreLocal.js",
+        "uniCloud-alipay/cloudfunctions/crm-bottle/bottleCycleStoreLocal.js"
+      ]
+    },
+    {
+      "source": "uniCloud-alipay/cloudfunctions/common/bottleCycleReport.js",
+      "targets": [
+        "uniCloud-alipay/cloudfunctions/crm-bottle-movement/bottleCycleReportLocal.js"
+      ]
+    },
+    {
+      "source": "uniCloud-alipay/cloudfunctions/common/bottleCycleReplay.js",
+      "targets": [
+        "uniCloud-alipay/cloudfunctions/crm-filling/bottleCycleReplayLocal.js",
+        "uniCloud-alipay/cloudfunctions/crm-vehicle/bottleCycleReplayLocal.js",
+        "uniCloud-alipay/cloudfunctions/crm-sale/bottleCycleReplayLocal.js",
+        "uniCloud-alipay/cloudfunctions/crm-bottle/bottleCycleReplayLocal.js"
+      ]
     }
   ],
   "promotedSchemas": [

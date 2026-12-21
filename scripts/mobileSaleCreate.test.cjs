@@ -834,7 +834,10 @@ test('rotating pilot records a real PDA sale and historical customer return atom
   assert.equal((await station('load',0,'legacy','EX3','customer')).code,422)
   assert.equal((await station('load',0,'bottle-1','B1','load')).code,0)
   assert.equal((await select('second',1)).code,422)
-  assert.equal((await station('unload',1,'bottle-1','B1','full')).code,422)
+  // Unsold full bottle can unload back to station, release the fill lock, and reload cleanly.
+  assert.equal((await station('unload',1,'bottle-1','B1','full')).code,0)
+  assert.equal((await board()).bottles.length,0)
+  assert.equal((await station('load',2,'bottle-1','B1','reload')).code,0)
   const input = h.input('pilot-save-00001')
   input.payload.base.date = new Date(Date.now()+8*3600000).toISOString().slice(0,10)
   input.payload.ignore_bottle_flow_warning = true
@@ -846,27 +849,27 @@ test('rotating pilot records a real PDA sale and historical customer return atom
   assert.notEqual(failed.code,0)
   assert.equal(h.tables.crm_sale_records.length,0)
   assert.deepEqual(Array.from((await board()).bottles,r=>r.no),['B1'])
-  assert.equal((await board()).revision,1)
+  assert.equal((await board()).revision,3)
   h.tables.crm_bottles.find(b => b._id === 'legacy').current_customer_id='customer-1'
   const saved = await h.invoke('createMobileV1',input)
   assert.equal(saved.code,0,JSON.stringify(saved))
   const again = await h.invoke('createMobileV1',input)
   assert.equal(again.data.sale_id,saved.data.sale_id)
   const snapshot = await board()
-  assert.deepEqual(Array.from(snapshot.history, r => r.direction),['sale_back','sale_out','load'])
+  assert.deepEqual(Array.from(snapshot.history, r => r.direction),['sale_back','sale_out','load','unload','load'])
   assert.deepEqual(Array.from(snapshot.bottles, r => [r.no,r.kind]),[['EX3','empty']])
   const beforeRemove = h.writes.length
   const removal = await h.invoke('removeV2',{_id:saved.data.sale_id},'admin')
   assert.equal(removal.code,422,JSON.stringify(removal))
   assert.equal(h.writes.length,beforeRemove)
-  assert.equal((await station('unload',3,'legacy','EX3','empty')).code,0)
+  assert.equal((await station('unload',5,'legacy','EX3','empty')).code,0)
   assert.equal((await board()).bottles.length,0)
   assert.equal((await select('second',1)).data.revision,2)
   assert.equal((await select(truck,1)).code,422)
   assert.equal((await board()).pilotRevision,0)
-  assert.equal((await station('load',4,'bottle-1','B1','stale')).code,422)
+  assert.equal((await station('load',6,'bottle-1','B1','stale')).code,422)
   const legacy = await run('cargoBoard',{vehicleId:truck})
-  assert.deepEqual(Array.from(legacy.data.history, r => r.direction),['unload','load'])
+  assert.deepEqual(Array.from(legacy.data.history, r => r.direction),['unload','load','unload','load'])
   h.tables.crm_bottles.push({_id:'bottle-ordinary',bottle_no:'B9',tare_weight:2,is_active:true,status:'in_station'})
   const ordinary=h.input('ordinary-sale-0002')
   ordinary.payload.outRows[0]={...ordinary.payload.outRows[0],bottle_id:'bottle-ordinary',bottle_no:'B9'}
@@ -874,7 +877,7 @@ test('rotating pilot records a real PDA sale and historical customer return atom
   ordinary.payload.ignore_bottle_flow_warning=true
   const unaffected=await h.invoke('createMobileV1',ordinary)
   assert.equal(unaffected.code,0,JSON.stringify(unaffected))
-  assert.equal((await board()).revision,4)
+  assert.equal((await board()).revision,6)
   assert.equal((await select('',2)).data.vehicleId,'')
 })
 

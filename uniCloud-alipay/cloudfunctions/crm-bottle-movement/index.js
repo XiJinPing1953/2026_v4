@@ -57,6 +57,8 @@ const PAGE_ACTION_RULES = {
 	lossStatsV1: [{ pagePath: '/pages/bottle/loss', action: 'view' }],
 	cycleLossV1: [{ pagePath: '/pages/bottle/loss', action: 'view' }],
 	lossAnomalyRankV1: [{ pagePath: '/pages/bottle/loss', action: 'view' }],
+	cycleDashboardV1: [{ pagePath: '/pages/bottle/loss', action: 'view' }],
+	cycleDetailV1: [{ pagePath: '/pages/bottle/loss', action: 'view' }],
 	customerLossSummaryV1: [{ pagePath: '/pages/customer/statement', action: 'view' }],
 	customerLossBreakdownV1: [{ pagePath: '/pages/customer/statement', action: 'view' }]
 }
@@ -2287,6 +2289,8 @@ const main = async (event, context) => {
 	if (action === 'lossStatsV1') return lossStatsV1(user, data, requestId)
 	if (action === 'cycleLossV1') return cycleLossV1(user, data, requestId)
 	if (action === 'lossAnomalyRankV1') return lossAnomalyRankV1(user, data, requestId)
+	if (action === 'cycleDashboardV1') return require('./cycleDashboardRead').createCycleDashboardReader(db, rawDb).cycleDashboardV1(data)
+	if (action === 'cycleDetailV1') return require('./cycleDashboardRead').createCycleDashboardReader(db, rawDb).cycleDetailV1(data)
 	if (action === 'customerLossSummaryV1') return customerLossSummaryV1(user, data, requestId)
 	if (action === 'customerLossBreakdownV1') return customerLossBreakdownV1(user, data, requestId)
 

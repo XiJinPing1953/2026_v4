@@ -2,6 +2,9 @@
 
 const { createHash } = require('crypto')
 const pilot = require('./vehicleCargoPilotLocal')
+const bottleCycleStore = require('./bottleCycleStoreLocal')
+const bottleCycleReplay = require('./bottleCycleReplayLocal')
+const { EVENTS: CYCLE_EVENTS, CHANNELS: CYCLE_CHANNELS } = bottleCycleStore.core
 
 const HEADS = 'crm_vehicle_cargo_heads'
 const CLAIMS = 'crm_vehicle_cargo_bottles'
@@ -86,7 +89,7 @@ async function inspectLoadBottle(db, command, vehicleId, aboard, archive, no) {
   }
 }
 
-async function inspectUnloadBottle(db, vehicleId, aboard, archive, no, direction) {
+async function inspectUnloadBottle(db, vehicleId, aboard, archive, no, direction, plate = '') {
   const onboard = aboard.get(archive._id)
   const claim = await one(db, CLAIMS, archive._id)
   if (!onboard || claim?.vehicleId !== vehicleId) {
@@ -102,10 +105,21 @@ async function inspectUnloadBottle(db, vehicleId, aboard, archive, no, direction
     }
     return { ok: true, detail: '本车未售原重瓶，可确认退回站内' }
   }
+  const cycleHead = await bottleCycleStore.readBottleHead(db, archive._id)
+  const missedUnload = bottleCycleStore.core.resolvePendingMissedUnload(cycleHead, vehicleId, plate)
+  const cycleEmptyOnThisTruck = cycleHead?.bootstrap_complete === true
+    && cycleHead.state === bottleCycleStore.core.STATES.ON_TRUCK_EMPTY
+    && cycleHead.vehicle_id === vehicleId
   if (kind !== 'empty') {
+    if (missedUnload) {
+      return { ok: true, detail: '站内复秤台已直接收到该漏扫空瓶，可补录卸车并释放本车占用', missedUnload }
+    }
+    if (cycleEmptyOnThisTruck) {
+      return { ok: true, detail: '本车已回收空瓶（闭环确认），可补录卸车', missedUnload: null }
+    }
     return { ok: false, msg: `${no} 当前在车上是重瓶，请使用「原重瓶退站」通道` }
   }
-  return { ok: true, detail: '本车在途空瓶，可补录卸车' }
+  return { ok: true, detail: missedUnload ? '站内复秤台已收到该漏扫空瓶，补录卸车将归并历史证据' : '本车在途空瓶，可补录卸车', missedUnload }
 }
 
 async function inspectSaleMissingLoadBottle(db, command, vehicleId, sale, archive, no) {
@@ -176,7 +190,7 @@ function createWebCargoBackfillService(db, acl) {
       const { archive } = resolved
       const res = direction === 'load'
         ? await inspectLoadBottle(db, command, vehicleId, aboard, archive, no)
-        : await inspectUnloadBottle(db, vehicleId, aboard, archive, no, direction)
+        : await inspectUnloadBottle(db, vehicleId, aboard, archive, no, direction, vehicle.plate_no)
       if (!res.ok) {
         blockReasons.push(res.msg)
         checks.push({ id: archive._id, no, ok: false, detail: res.msg })
@@ -239,6 +253,7 @@ function createWebCargoBackfillService(db, acl) {
       }
     }
 
+    const deadlineMs = bottleCycleReplay.createTxDeadlineMs()
     const tx = await db.startTransaction()
     try {
       const dup = await one(tx, BATCHES, key)
@@ -269,10 +284,12 @@ function createWebCargoBackfillService(db, acl) {
 
       const aboard = new Map((head?.bottles || []).map(row => [row.id, row]))
       const rows = []
+      const missedByBottleId = new Map()
       const consumedKeys = []
       const at = Date.now()
 
       for (const no of nos) {
+        bottleCycleReplay.assertTxWithinBudget(deadlineMs, '电脑端车辆补录事务')
         const resolved = await resolveBottleArchive(tx, command, no)
         if (!resolved.ok) throw problem(422, resolved.msg)
         const { archive } = resolved
@@ -286,7 +303,7 @@ function createWebCargoBackfillService(db, acl) {
           rows.push(row)
           consumedKeys.push(check.consumedKey)
         } else {
-          const check = await inspectUnloadBottle(tx, vehicleId, aboard, archive, no, direction)
+          const check = await inspectUnloadBottle(tx, vehicleId, aboard, archive, no, direction, vehicle.plate_no)
           if (!check.ok) throw problem(422, check.msg)
           const del = await tx.collection(CLAIMS).doc(archive._id).remove()
           if (del.deleted !== 1) throw problem(409, `${no} 车上归属已变化，请刷新重试`)
@@ -305,12 +322,19 @@ function createWebCargoBackfillService(db, acl) {
             aboard.delete(archive._id)
             rows.push({ id: archive._id, no, kind: 'full' })
           } else {
+            // R5-02: For retroactive backfill of a missed unload already received by floor scale,
+            // anchor unload gate at physical_arrived_at so subsequent fillings are NOT blocked on reload!
+            const gateAt = Number(check.missedUnload?.physical_arrived_at) > 0
+              ? Number(check.missedUnload.physical_arrived_at)
+              : at
             const unloadKey = 'unload-' + archive._id
             const prevUnload = await one(tx, CONTROL, unloadKey)
-            if (prevUnload) await tx.collection(CONTROL).doc(unloadKey).update({ at, vehicleId })
-            else await tx.collection(CONTROL).add({ _id: unloadKey, at, vehicleId })
+            const unloadMark = { at: gateAt, recordedAt: at, vehicleId }
+            if (prevUnload) await tx.collection(CONTROL).doc(unloadKey).update(unloadMark)
+            else await tx.collection(CONTROL).add({ _id: unloadKey, ...unloadMark })
+            if (check.missedUnload) missedByBottleId.set(archive._id, check.missedUnload)
             aboard.delete(archive._id)
-            rows.push({ id: archive._id, no, kind: 'empty' })
+            rows.push({ id: archive._id, no, kind: 'empty', ...(check.missedUnload ? { physicalAt: gateAt } : {}) })
           }
         }
       }
@@ -336,6 +360,31 @@ function createWebCargoBackfillService(db, acl) {
       }
 
       await tx.collection(BATCHES).add(batchDoc)
+      const cycleEvents = rows.map(row => {
+        const missed = missedByBottleId.get(row.id) || null
+        return {
+          type: direction === 'load'
+            ? CYCLE_EVENTS.TRUCK_LOAD
+            : direction === 'unload_full'
+              ? CYCLE_EVENTS.TRUCK_UNLOAD_FULL
+              : CYCLE_EVENTS.TRUCK_UNLOAD_EMPTY,
+          bottle_id: row.id,
+          bottle_no: row.no,
+          vehicle_id: vehicleId,
+          plate: vehicle.plate_no,
+          source_type: 'vehicle_cargo',
+          source_id: key,
+          channel: CYCLE_CHANNELS.WEB_MANUAL,
+          operator_id: user._id,
+          operator_name: operator,
+          at,
+          ...(missed ? {
+            retroactive_target_cycle_id: missed.cycle_id,
+            physical_arrived_at: missed.physical_arrived_at
+          } : {})
+        }
+      })
+      await bottleCycleStore.applyEventsInTx(tx, cycleEvents, { command })
       const snapshot = { revision: nextRevision, pilotHistory: true, bottles: onboardList }
       if (head) await tx.collection(HEADS).doc(vehicleId).update(snapshot)
       else await tx.collection(HEADS).add({ _id: vehicleId, ...snapshot })
@@ -360,6 +409,7 @@ function createWebCargoBackfillService(db, acl) {
         }
       })
 
+      bottleCycleReplay.assertTxWithinBudget(deadlineMs, '电脑端车辆补录提交')
       await tx.commit()
       return {
         code: 0,
@@ -395,13 +445,10 @@ function createWebCargoBackfillService(db, acl) {
     const outNos = (sale.out_items || []).map(item => normNo(item.bottle_no)).filter(Boolean)
     if (!outNos.length) throw problem(400, '该销售单没有出瓶记录')
 
-    const existingOutBatches = (await db.collection(BATCHES)
-      .where({ saleId, direction: 'sale_out' })
-      .field({ bottles: true })
-      .limit(20)
-      .get()).data || []
+    const existingSaleBatches = await pilot.activeSaleBatches(db, command, saleId)
     const posted = new Set()
-    for (const b of existingOutBatches) {
+    for (const b of existingSaleBatches) {
+      if (b.direction !== 'sale_out') continue
       for (const item of b.bottles || []) posted.add(normNo(item.no))
     }
     const missingNos = outNos.filter(no => !posted.has(no))
@@ -485,6 +532,7 @@ function createWebCargoBackfillService(db, acl) {
       }
     }
 
+    const deadlineMs = bottleCycleReplay.createTxDeadlineMs()
     const tx = await db.startTransaction()
     try {
       const dupBatchLog = await one(tx, LOGS, batchKey)
@@ -518,13 +566,10 @@ function createWebCargoBackfillService(db, acl) {
       const currentRevision = Number(head?.revision || 0)
       if (currentRevision !== expectedRevision) throw problem(409, '车上清单刚刚发生变化，请刷新后重新核查')
 
-      const existingOutBatches = (await tx.collection(BATCHES)
-        .where({ saleId, direction: 'sale_out' })
-        .field({ bottles: true })
-        .limit(20)
-        .get()).data || []
+      const existingSaleBatches = await pilot.activeSaleBatches(tx, command, saleId, deadlineMs)
       const posted = new Set()
-      for (const b of existingOutBatches) {
+      for (const b of existingSaleBatches) {
+        if (b.direction !== 'sale_out') continue
         for (const item of b.bottles || []) posted.add(normNo(item.no))
       }
       const outNos = (sale.out_items || []).map(item => normNo(item.bottle_no)).filter(Boolean)
@@ -597,6 +642,12 @@ function createWebCargoBackfillService(db, acl) {
 
       await tx.collection(BATCHES).add(loadBatch)
       await tx.collection(BATCHES).add(outBatch)
+      // Reconcile affected bottles cleanly so backfilled load + sale_out stay aligned with bottle cycle heads (R5-08: shared deadlineMs)
+      for (const row of rows) {
+        bottleCycleReplay.assertTxWithinBudget(deadlineMs, '补记装车出库闭环重放')
+        const bDoc = await one(tx, 'crm_bottles', row.id)
+        if (bDoc) await bottleCycleReplay.rebuildBottleCycleInTx(tx, command, bDoc, { nowMs: at, deadlineMs })
+      }
 
       // 装车 + 出库相抵，车上当前余瓶保持不变
       const snapshot = { revision: outRev, pilotHistory: true, bottles: aboardList }
@@ -649,6 +700,7 @@ function createWebCargoBackfillService(db, acl) {
         }
       })
 
+      bottleCycleReplay.assertTxWithinBudget(deadlineMs, '补记装车出库提交')
       await tx.commit()
       return {
         code: 0,
@@ -677,7 +729,7 @@ function createWebCargoBackfillService(db, acl) {
       if (action === 'cargoWebSaleLoadBackfillSubmit') return await submitSaleLoadBackfill(user, data)
       return { code: 400, msg: '未知电脑端装卸补录操作' }
     } catch (error) {
-      if (error.cargoCode) return { code: error.cargoCode, msg: error.message }
+      if (error.cargoCode || error.cycleCode) return { code: error.cargoCode || error.cycleCode, msg: error.message }
       console.error('[vehicle-cargo-web-backfill]', action, error.code || error.name)
       return { code: 503, msg: '补录操作暂未确认，请刷新车上清单核实' }
     }

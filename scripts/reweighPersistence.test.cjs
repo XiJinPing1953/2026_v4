@@ -60,7 +60,7 @@ test('real handler creates 50 kg filling, 70 kg label net, and freezes an idempo
 	assertOneContribution(app, 50)
 	const row = source(app)
 	assert.equal(row.entry_source, 'pda_reweigh')
-	assert.equal(row.weight_start, null)
+	assert.equal(row.weight_start, 120)
 	assert.equal(row.weight_end, 170)
 	assert.equal(row.reweigh.net_weight, 70)
 	assert.deepEqual(Object.keys(row.reweigh.label).sort(), ['bottle_no', 'company', 'gross_weight', 'net_weight', 'tare_weight'])

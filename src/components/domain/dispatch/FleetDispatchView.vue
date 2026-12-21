@@ -189,7 +189,7 @@
                   <text v-if="!cargoDetail.history?.length" class="muted">暂无流水记录</text>
                   <view v-for="item in (cargoDetail.history || []).slice(0, 8)" :key="item.id" class="cargo-hist-row">
                     <text class="cargo-hist-row__meta">
-                      <b>#{{ item.revision }} {{ cargoDirLabel(item.direction) }}</b> · {{ item.bottles?.length || 0 }} 瓶 · {{ formatTime(item.at) }} · {{ item.operator }}
+                      <b>#{{ item.revision }} {{ cargoReversalLabel(item) || cargoDirLabel(item.direction) }}</b> · {{ item.bottles?.length || 0 }} 瓶 · {{ formatTime(item.at) }} · {{ item.operator }}
                     </text>
                     <text class="muted">{{ (item.bottles || []).map(b => b.no).join('、') }}</text>
                   </view>
@@ -243,6 +243,7 @@
   </AppPage>
 </template>
 <script setup>
+import { cargoReversalLabel } from '@/services/mappers/cargoReversalLabel'
 import { ref, computed, onMounted, onBeforeUnmount } from 'vue'
 import AppPage from '@/components/base/AppPage.vue'
 import { dispatchRequest, vehicleCargoRequest } from '@/services/api/fleetDispatch'

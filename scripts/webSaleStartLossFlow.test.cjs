@@ -4,7 +4,8 @@
 const test = require('node:test'), assert = require('node:assert/strict')
 const fs = require('node:fs'), path = require('node:path'), vm = require('node:vm'), { createRequire } = require('node:module')
 const fixturePath = path.join(__dirname, 'mobileSaleCreate.test.cjs')
-const fixture = { require: createRequire(fixturePath), exports: {}, __dirname, process, structuredClone, console, Buffer, setTimeout, clearTimeout }
+const rawReq = createRequire(fixturePath)
+const fixture = { require: id => (id === 'node:test' ? (() => {}) : rawReq(id)), exports: {}, __dirname, process, structuredClone, console, Buffer, setTimeout, clearTimeout }
 let fixtureCode = fs.readFileSync(fixturePath, 'utf8').split("test('server capability")[0]
 fixtureCode = fixtureCode.replace("input:(operation='mobile-test-0001')", "drain:()=>context.exports.main({},{SOURCE:'timing'}), input:(operation='mobile-test-0001')")
 vm.runInNewContext(fixtureCode + '\nexports.harness=harness;', fixture, { filename: fixturePath })
@@ -20,6 +21,7 @@ function make(fillingJob) {
 		if (request.name === 'crm-filling' && request.data.action === 'syncStartLossAdjustmentsV1') throw new Error('web path must not call the legacy sync')
 		return DEFAULT
 	} })
+	h.tables.crm_bottles.push({ _id: 'bottle-2', bottle_no: 'B2', tare_weight: 2, status: 'at_customer', current_customer_id: 'customer-1', is_active: true })
 	return { h, jobCalls }
 }
 const input = (h, id = 'web-save-loss-0001') => {
@@ -34,12 +36,13 @@ const done = (completion, extra = {}) => ({ result: { code: 0, data: { completio
 
 test('上秤差步骤按销售日期发起分批任务，partial 续办后 complete 才完成', async () => {
 	const { h, jobCalls } = make((data, n) => done(n < 2 ? 'partial' : 'complete'))
-	const r = await h.invoke('saveWebV1', input(h), 'admin')
+	const saleInput = input(h)
+	const r = await h.invoke('saveWebV1', saleInput, 'admin')
 	assert.equal(r.code, 0, JSON.stringify(r))
 	ready(h); await h.drain(); ready(h); await h.drain()
 	assert.equal(ops(h)[0].status, 'complete', JSON.stringify(ops(h)[0]))
 	assert.ok(jobCalls.length >= 2)
-	assert.ok(jobCalls.every((c) => c.date_from === '2026-10-15' && JSON.stringify(c.bottle_nos) === '["B2"]'))
+	assert.ok(jobCalls.every((c) => c.date_from === saleInput.payload.base.date && JSON.stringify(c.bottle_nos) === '["B2"]'))
 	assert.equal(new Set(jobCalls.map((c) => c.job_key)).size, 1, 'one stable job key across calls')
 })
 

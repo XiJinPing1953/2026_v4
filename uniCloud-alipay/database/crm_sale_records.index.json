@@ -169,5 +169,43 @@
       "MgoIsUnique": false,
       "MgoIsSparse": false
     }
+  },
+  {
+    "IndexName": "idx_bottle_cycle_out_items_no",
+    "MgoKeySchema": {
+      "MgoIndexKeys": [
+        {
+          "Name": "biz_mode",
+          "Direction": "1",
+          "Type": "varchar"
+        },
+        {
+          "Name": "out_items.bottle_no",
+          "Direction": "1",
+          "Type": "varchar"
+        }
+      ],
+      "MgoIsUnique": false,
+      "MgoIsSparse": true
+    }
+  },
+  {
+    "IndexName": "idx_bottle_cycle_back_items_no",
+    "MgoKeySchema": {
+      "MgoIndexKeys": [
+        {
+          "Name": "biz_mode",
+          "Direction": "1",
+          "Type": "varchar"
+        },
+        {
+          "Name": "back_items.bottle_no",
+          "Direction": "1",
+          "Type": "varchar"
+        }
+      ],
+      "MgoIsUnique": false,
+      "MgoIsSparse": true
+    }
   }
 ]
