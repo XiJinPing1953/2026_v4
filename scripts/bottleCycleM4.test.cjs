@@ -33,6 +33,10 @@ function todayBjt() {
 	return new Date(Date.now() + 8 * 3600000).toISOString().slice(0, 10)
 }
 
+function addDaysBjt(dayStr, days) {
+	return new Date(Date.parse(`${dayStr}T00:00:00Z`) + days * 86400000).toISOString().slice(0, 10)
+}
+
 function hourBjt() {
 	return new Date(Date.now() + 8 * 3600000).toISOString().slice(0, 13).replace('T', '-')
 }
@@ -1033,6 +1037,7 @@ test('Codex R3 P0-02: enforced updateV2 editing direct resale vehicle v1 -> v2 A
 		action: 'updateV2', token: 'tok-admin',
 		data: {
 			recordId: resale.data._id,
+			ignore_bottle_flow_warning: true,
 			payload: { base: saleBase(h, { customerId: 'c2', customerName: '乙客户', vehicleId: 'v2', carNo: '冀B22222' }), outRows: [{ bottle_no: '101', gross: 139.5, tare: 124, net: 15.5 }], backRows: [], depositRows: [], ignore_bottle_flow_warning: true }
 		}
 	})
@@ -1374,7 +1379,7 @@ test('Codex R4-02: end-to-end 12-18 missed unload via real cargoWebBackfill work
 	await new Promise(r => setTimeout(r, 5))
 	const nextFill = await h2.filling.main({
 		action: 'createV1', token: 'tok-admin',
-		data: { operation_id: 'op_fill_r402b_next01', date: '2026-12-22', bottle_no: '101', record_type: 'normal_fill', fill_weight: 64, weight_start: 126, weight_end: 190, operator: '操作员A', ignore_bottle_flow_warning: true }
+		data: { operation_id: 'op_fill_r402b_next01', date: addDaysBjt(h2.today, 1), bottle_no: '101', record_type: 'normal_fill', fill_weight: 64, weight_start: 126, weight_end: 190, operator: '操作员A', ignore_bottle_flow_warning: true }
 	})
 	assert.equal(nextFill.code, 0, nextFill.msg)
 	await new Promise(r => setTimeout(r, 5))
@@ -1715,7 +1720,7 @@ test('Codex R5-02: mobile cargoSubmit succeeds on ordinary & fleet 12-18 missed 
 	await new Promise(r => setTimeout(r, 5))
 	const nextFill2 = await h2.filling.main({
 		action: 'createV1', token: 'tok-admin',
-		data: { operation_id: 'op_fill_r502fb_0001', date: '2026-12-22', bottle_no: '101', record_type: 'normal_fill', fill_weight: 65, weight_start: 126, weight_end: 191, operator: '操作员A', ignore_bottle_flow_warning: true }
+		data: { operation_id: 'op_fill_r502fb_0001', date: addDaysBjt(h2.today, 1), bottle_no: '101', record_type: 'normal_fill', fill_weight: 65, weight_start: 126, weight_end: 191, operator: '操作员A', ignore_bottle_flow_warning: true }
 	})
 	assert.equal(nextFill2.code, 0, nextFill2.msg)
 	await new Promise(r => setTimeout(r, 5))
