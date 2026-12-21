@@ -1,7 +1,7 @@
 # 当前状态
-更新至 2026-12-21。工程契约见[RULES](docs/RULES.md)，按需选择[领域](state/INDEX.md)。本页只维护当前任务、生产版本和继续条件。
+更新至 2026-12-22。工程契约见[RULES](docs/RULES.md)，按需选择[领域](state/INDEX.md)。本页只维护当前任务、生产版本和继续条件。
 ## 当前任务
-- 12 月 21 日，钢瓶物理闭环 M0–M4（含七轮审计与真实生产快照蓝牙渠道修复）已合入 `main` 并完成隔离支付宝云 `env-00jy6b2th3xi` 全量 4 组实云验收（4/4 通过，40 隔离表清零，临时入口已置 410；抓出并修复 `crm_vehicle_cargo_batches.index.json` 索引类型问题，实测外推 617 瓶冷启动约 13.3 秒）。生产空间 `env-00jxuffegf2n` 未触碰，待用户授权 15 分钟窗口切流。[隔离云验收与切流步骤](state/handoffs/2026-12-21-bottle-closure-m0-m4-cloud-acceptance.md)。
+- 12 月 22 日，钢瓶物理闭环 M0–M4 已正式发布至生产空间 `env-00jxuffegf2n` 并全量切流 `enforced`（`cutoff_day: 2026-12-22`，拆除新周期旧流转业务约束）。发布源码 `5d9c367`，H5 **`1797871402773-c1fbcf5f`**（双域各 247/247 回读通过），10 个云函数（186/186 文件 SHA-256 回读一致），9 份 Schema 与 4 组关键索引初始化完成（`crm_sale_records` 两项可选加速索引待控制台增量补建）；存量扫描 1,089 瓶、0 冲突建成 615 只活跃瓶头表，只读抽检通过，待 12-22 首日现场实盘闭环观察。[生产发布与回退](state/handoffs/2026-12-22-bottle-closure-m0-m4-release.md) · [隔离云验收](state/handoffs/2026-12-21-bottle-closure-m0-m4-cloud-acceptance.md)。
 - 12 月 20 日，正式车辆和灌装函数已补齐延期回瓶、手工卸空及同车转售规则，40 个文件回读一致。[独立清单、验收与既有销售测试问题](state/handoffs/2026-12-20-vehicle-filling-release.md)。
 - 12 月 20 日，主线整合手机销售 V4、PDA 1.0.106、河北回瓶、厂站巡检、旧收款改配、地秤 bench09 及已稳定运行的储罐 BN-ZK 1.0.4-rc.2。[合并范围、回读差异及验收边界](state/handoffs/2026-12-20-live-sync.md)。财务 V5 继续独立保留。
 - 12 月 18 日，[跨日补录导致销售回瓶误拦](state/handoffs/2026-12-18-return12.md)已修复并发布 crm-sale，12 号瓶只读核验通过，待现场重试。
