@@ -310,11 +310,7 @@ function createCycleAdminOps({ db, recordLog }) {
 			readChunked('crm_vehicle_cargo_bottles', windowIds, ids => ({ _id: cmd.in(ids) })),
 			readChunked('crm_return_reweigh_state', windowNosRaw, nos => ({ bottle_no: cmd.in(expandNos(nos)) })),
 			readChunked('crm_fillings', windowNosRaw, nos => ({ bottle_no: cmd.in(expandNos(nos)) })),
-				readChunked('crm_sale_records', windowNosRaw, nos => {
-				const expanded = expandNos(nos)
-				const bottleMatch = cmd.or([{ 'out_items.bottle_no': cmd.in(expanded) }, { 'back_items.bottle_no': cmd.in(expanded) }])
-				return cmd.and([{ biz_mode: 'bottle' }, bottleMatch])
-			}),
+			replayMod.readSalesByBottleNosInTx(db, cmd, windowNosRaw),
 			readChunked('crm_vehicle_cargo_batches', windowIds, ids => {
 				const idSet = new Set(ids)
 				const nos = windowBottles.filter(b => idSet.has(String(b._id))).map(b => normalizeBottleNo(b.bottle_no)).filter(Boolean)

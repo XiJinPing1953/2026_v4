@@ -1,5 +1,7 @@
 'use strict'
 
+const { createHash } = require('crypto')
+
 function loadStore() {
 	try {
 		return require('./bottleCycleStore')
@@ -483,6 +485,130 @@ async function readAllCompleteInTx(tx, command, table, where = {}, { pageSize = 
 	throw Object.assign(new Error(`单瓶重放读取 ${table} 超出安全分页上限，拒绝截断覆盖`), { code: 503, cycleCode: 503, error_code: 'BOTTLE_CYCLE_REPLAY_INCOMPLETE' })
 }
 
+const SALE_REF_TABLE = 'crm_sale_bottle_refs'
+const SALE_REF_CHECKPOINT = 'coverage_v1'
+const saleRefHash = (value) => createHash('sha256').update(String(value)).digest('hex').slice(0, 32)
+const saleRefKey = (no, id) => saleRefHash(no) + saleRefHash(id)
+const firstDoc = (res) => (Array.isArray(res?.data) ? (res.data[0] || null) : (res?.data || null))
+
+function saleMatchesBottleNos(sale, targetSet) {
+	if (!sale || sale.biz_mode !== 'bottle') return false
+	for (const field of ['out_items', 'back_items']) {
+		const items = sale[field]
+		if (!Array.isArray(items)) continue
+		for (const row of items) {
+			if (targetSet.has(normalizeBottleNo(row?.bottle_no))) return true
+		}
+	}
+	return false
+}
+
+// Alipay Cloud silently drops matches on nested-array dot-path queries (`out_items.bottle_no` / `back_items.bottle_no`).
+// Read via `crm_sale_bottle_refs` primary-key range when `coverage_v1` is ready, falling back only when the ref table is absent (e.g. legacy mocks).
+async function readSalesByBottleNosInTx(tx, command, bottleNos = [], { deadlineMs = Infinity } = {}) {
+	const normalized = [...new Set((bottleNos || []).map(normalizeBottleNo).filter(Boolean))]
+	if (!normalized.length) return []
+	const targetSet = new Set(normalized)
+
+	let checkpoint = null
+	try {
+		checkpoint = firstDoc(await tx.collection(SALE_REF_TABLE).doc(SALE_REF_CHECKPOINT).get())
+	} catch (_) {
+		checkpoint = null
+	}
+
+	if (checkpoint?.phase === 'ready') {
+		const refsCol = tx.collection(SALE_REF_TABLE)
+		const saleIds = new Set()
+		for (const no of normalized) {
+			const prefix = saleRefHash(no)
+			let cursor = prefix
+			for (let page = 0; page < 250; page += 1) {
+				if (monotonicMs() >= deadlineMs) {
+					throw Object.assign(new Error('单瓶重放读取销售索引超出事务时间预算，已安全回滚'), { code: 503, cycleCode: 503, error_code: 'BOTTLE_CYCLE_REPLAY_TIMEOUT' })
+				}
+				const range = command.and([{ _id: command.gt(cursor) }, { _id: command.lt(`${prefix}g`) }])
+				const res = await refsCol.where(range).orderBy('_id', 'asc').limit(100).get()
+				if (!Array.isArray(res?.data)) {
+					throw Object.assign(new Error('单瓶销售索引读取不完整，已中止覆盖'), { code: 503, cycleCode: 503, error_code: 'BOTTLE_CYCLE_REPLAY_INCOMPLETE' })
+				}
+				const links = res.data
+				if (!links.length) break
+				for (const link of links) {
+					if (link.bottle_no !== no || !link.sale_id || link._id !== saleRefKey(no, link.sale_id) || String(link._id) <= cursor) {
+						throw Object.assign(new Error(`单瓶销售索引异常(${no})，请核查`), { code: 503, cycleCode: 503, error_code: 'BOTTLE_CYCLE_REPLAY_INCOMPLETE' })
+					}
+					cursor = String(link._id)
+					saleIds.add(String(link.sale_id))
+				}
+				if (links.length < 100) break
+				if (page === 249) {
+					throw Object.assign(new Error(`单瓶销售索引(${no})超出安全分页上限`), { code: 503, cycleCode: 503, error_code: 'BOTTLE_CYCLE_REPLAY_INCOMPLETE' })
+				}
+			}
+		}
+
+		const idList = [...saleIds]
+		const salesById = new Map()
+		const saleCol = tx.collection('crm_sale_records')
+		for (let i = 0; i < idList.length; i += 100) {
+			if (monotonicMs() >= deadlineMs) {
+				throw Object.assign(new Error('单瓶重放水合销售原单超出事务时间预算，已安全回滚'), { code: 503, cycleCode: 503, error_code: 'BOTTLE_CYCLE_REPLAY_TIMEOUT' })
+			}
+			const batch = idList.slice(i, i + 100)
+			const res = await saleCol.where({ _id: command.in(batch) }).limit(batch.length).get()
+			if (!Array.isArray(res?.data)) {
+				throw Object.assign(new Error('单瓶销售原单读取不完整，已中止覆盖'), { code: 503, cycleCode: 503, error_code: 'BOTTLE_CYCLE_REPLAY_INCOMPLETE' })
+			}
+			const rows = [...res.data]
+			if (rows.length !== batch.length) {
+				const loaded = new Set(rows.map(r => String(r._id)))
+				for (const missingId of batch.filter(id => !loaded.has(id))) {
+					const single = firstDoc(await saleCol.doc(missingId).get())
+					if (single) rows.push(single)
+				}
+			}
+			for (const row of rows) {
+				if (saleMatchesBottleNos(row, targetSet)) salesById.set(String(row._id), row)
+			}
+		}
+		return [...salesById.values()].sort((a, b) => (String(a._id) < String(b._id) ? -1 : (String(a._id) > String(b._id) ? 1 : 0)))
+	}
+
+	const expanded = []
+	for (const no of normalized) {
+		expanded.push(no)
+		if (/^\d+$/.test(no)) expanded.push(Number(no))
+	}
+	const all = []
+	const seen = new Set()
+	for (let i = 0; i < normalized.length; i += 40) {
+		const slice = normalized.slice(i, i + 40)
+		const sliceExp = []
+		for (const no of slice) {
+			sliceExp.push(no)
+			if (/^\d+$/.test(no)) sliceExp.push(Number(no))
+		}
+		const rows = await readAllCompleteInTx(
+			tx,
+			command,
+			'crm_sale_records',
+			command.and([
+				{ biz_mode: 'bottle' },
+				command.or([{ 'out_items.bottle_no': command.in(sliceExp) }, { 'back_items.bottle_no': command.in(sliceExp) }])
+			]),
+			{ deadlineMs }
+		)
+		for (const row of rows) {
+			const id = String(row?._id || '')
+			if (id && seen.has(id)) continue
+			if (id) seen.add(id)
+			if (saleMatchesBottleNos(row, targetSet)) all.push(row)
+		}
+	}
+	return all
+}
+
 function canonicalCycleFingerprint(cycle) {
 	if (!cycle) return ''
 	const copy = { ...cycle }
@@ -522,16 +648,7 @@ async function rebuildBottleCycleInTx(tx, command, bottle, { policy = null, nowM
 		command.or([{ 'bottles.id': bottleId }, { 'bottles.no': command.in(nums) }]),
 		{ deadlineMs }
 	)
-	const sales = await readAllCompleteInTx(
-		tx,
-		command,
-		'crm_sale_records',
-		command.and([
-			{ biz_mode: 'bottle' },
-			command.or([{ 'out_items.bottle_no': command.in(nums) }, { 'back_items.bottle_no': command.in(nums) }])
-		]),
-		{ deadlineMs }
-	)
+	const sales = await readSalesByBottleNosInTx(tx, command, [bottleNo], { deadlineMs })
 
 	// Restore latest authoritative anchor (admin_reset / legacy_bootstrap) strictly from immutable anchor_snapshot (P0-01)
 	const sortedExisting = [...existingCycles].sort((a, b) => Number(a.opened_at || 0) - Number(b.opened_at || 0))
@@ -1090,6 +1207,7 @@ module.exports = {
 	extractBottleTimelineEvents,
 	replayBottleTimeline,
 	readAllCompleteInTx,
+	readSalesByBottleNosInTx,
 	rebuildBottleCycleInTx,
 	isActiveBottle,
 	planStockBootstrap,
