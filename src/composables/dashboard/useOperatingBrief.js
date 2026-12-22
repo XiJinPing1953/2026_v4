@@ -33,7 +33,12 @@ export function useOperatingBrief(options = {}) {
 	const canReadCurrent = options.canReadCurrent || (() => true)
 	const fetchSales = options.fetchSales || listSalesV2
 	const fetchSources = options.fetchSources || getOperatingSourcesV1
+	const fetchCycle = options.fetchCycle || null
+	const canReadCycle = options.canReadCycle || (() => false)
 	const period = ref('yesterday')
+	const cycle = ref(null)
+	const cycleLoading = ref(false)
+	let cycleRevision = 0
 	const result = ref(null)
 	const loading = ref(false)
 	const error = ref('')
@@ -112,7 +117,9 @@ export function useOperatingBrief(options = {}) {
 		tankLoss.value = null
 		tankLossError.value = ''
 		tankLossStale.value = false
+		cycle.value = null
 		refreshTankLoss()
+		refreshCycle()
 		return refresh()
 	}
 	function setMeasuredInterval(value) {
@@ -161,10 +168,26 @@ export function useOperatingBrief(options = {}) {
 			if (request === currentRevision) currentLoading.value = false
 		}
 	}
+	async function refreshCycle({ background = false } = {}) {
+		if (!visible || disposed || (background && cycleLoading.value) || !fetchCycle || !canReadCycle()) return
+		const request = ++cycleRevision
+		const range = operatingBriefDateRange(period.value)
+		cycleLoading.value = true
+		try {
+			const response = await fetchCycle({ dateStart: range.start, dateEnd: range.end })
+			if (request !== cycleRevision || !visible || disposed || !canReadCycle()) return
+			if (response?.code === 0 && response.data) cycle.value = response.data
+		} catch (_) {
+			// Non-blocking: cycle summary never blocks core brief display.
+		} finally {
+			if (request === cycleRevision) cycleLoading.value = false
+		}
+	}
 	function refreshAll() {
 		refresh()
 		refreshTankLoss()
 		refreshCurrent()
+		refreshCycle()
 		if (reportOpen.value) refreshReport()
 	}
 	function closeSources() {
@@ -330,10 +353,12 @@ export function useOperatingBrief(options = {}) {
 		refresh()
 		refreshTankLoss()
 		refreshCurrent()
+		refreshCycle()
 		if (reportOpen.value) refreshReport()
 		timer = setInterval(() => {
 			refresh({ background: true })
 			refreshTankLoss({ background: true })
+			refreshCycle({ background: true })
 			if (reportOpen.value && !reportLoading.value && !exporting.value) refreshReport()
 		}, 60000)
 	}
@@ -347,6 +372,7 @@ export function useOperatingBrief(options = {}) {
 		period, result, loading, error, stale, refresh, selectPeriod, setVisible, dispose,
 		current, currentLoading, currentError, currentStale, refreshCurrent, refreshAll,
 		tankLoss, tankLossLoading, tankLossError, tankLossStale, refreshTankLoss, measuredInterval, setMeasuredInterval,
+		cycle, cycleLoading, refreshCycle,
 		reportOpen, reportPreset, reportRange, report, reportLoading, reportError, reportStale,
 		reportCanExport, exporting, exportError, toggleReport, selectReportPreset, refreshReport, prepareExport
 	}

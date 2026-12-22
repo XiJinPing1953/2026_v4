@@ -535,3 +535,55 @@ test('raw sales and opening debt precision must survive the canonical scale befo
     assert.equal(result.current.debt.complete, true); assert.equal(result.current.debt.verified_subtotal, 0.008)
   }
 })
+
+test('all-customer operational debt totals and top-3 ranking include customers with historical validation issues', async () => {
+  const db = makeDb(fixture({
+    crm_customers: [
+      customer('c1', { name: '正常甲', qr_code: '001' }),
+      customer('c2', { name: '历史待平乙', qr_code: '002' })
+    ],
+    crm_sale_records: [
+      sale({ _id: 's1', customer_id: 'c1', date: '2026-10-01', unit_price: 5, out_net_total: 10, should_receive: 50, amount_received: 0 }),
+      sale({ _id: 's2', customer_id: 'c2', date: '2026-02-11', unit_price: 10, out_net_total: 10, should_receive: 100, amount_received: 120 }),
+      sale({ _id: 's3', customer_id: 'c2', date: '2026-10-10', unit_price: 20, out_net_total: 10, should_receive: 200, amount_received: 0 })
+    ]
+  }))
+  const res = await readCurrentBrief(db, { now: Date.parse('2026-10-25T10:00:00+08:00') })
+  assert.equal(res.current.debt.coverage.pending_customers, 1)
+  assert.equal(res.current.debt.verified_subtotal, 50)
+  assert.equal(res.current.debt.all_total, 250)
+  assert.equal(res.current.debt_ranking_all.total_receivable, 250)
+  assert.equal(res.current.debt_ranking_all.items.length, 2)
+  assert.equal(res.current.debt_ranking_all.items[0].customer_id, 'c2')
+  assert.equal(res.current.debt_ranking_all.items[0].amount, 200)
+  assert.equal(res.current.debt_ranking_all.items[0].has_pending_issues, true)
+  assert.equal(res.current.debt_ranking_all.items[1].customer_id, 'c1')
+  assert.equal(res.current.debt_ranking_all.items[1].has_pending_issues, false)
+})
+
+test('tankLoss accepts main-tank samples within 15 minutes before boundary and rejects older than 15 minutes', async () => {
+  const { readTankLoss } = require('../uniCloud-alipay/cloudfunctions/crm-dashboard/tankLoss')
+  const dayStart = Date.parse('2026-10-22T00:00:00+08:00')
+  const dayEnd = Date.parse('2026-10-23T00:00:00+08:00')
+  const now = Date.parse('2026-10-23T09:00:00+08:00')
+  const dbOk = makeDb({
+    crm_operation_logs: [
+      { _id: 'l1', action: 'tank_gateway_ingest', created_at: dayStart - 10 * 60 * 1000, detail: { tank_id: 'main', gateway_id: 'gw1', level_kpa: 12.5 } },
+      { _id: 'l2', action: 'tank_gateway_ingest', created_at: dayEnd - 12 * 60 * 1000, detail: { tank_id: 'main', gateway_id: 'gw1', level_kpa: 11.8 } }
+    ]
+  })
+  const okRes = await readTankLoss(dbOk, { period: 'yesterday' }, now)
+  assert.equal(okRes.code, 0)
+  assert.equal(okRes.data.boundary_max_age_ms, 15 * 60 * 1000)
+  assert.equal(okRes.data.opening.level_kpa, 12.5)
+  assert.equal(okRes.data.closing.level_kpa, 11.8)
+  const dbOld = makeDb({
+    crm_operation_logs: [
+      { _id: 'l1', action: 'tank_gateway_ingest', created_at: dayStart - 10 * 60 * 1000, detail: { tank_id: 'main', gateway_id: 'gw1', level_kpa: 12.5 } },
+      { _id: 'l2', action: 'tank_gateway_ingest', created_at: dayEnd - 20 * 60 * 1000, detail: { tank_id: 'main', gateway_id: 'gw1', level_kpa: 11.8 } }
+    ]
+  })
+  const oldRes = await readTankLoss(dbOld, { period: 'yesterday' }, now)
+  assert.equal(oldRes.data.closing, null)
+  assert.match(oldRes.data.issues[0].message, /15分钟内/)
+})

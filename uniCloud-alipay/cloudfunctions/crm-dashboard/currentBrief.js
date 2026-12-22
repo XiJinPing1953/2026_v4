@@ -126,16 +126,32 @@ function inspect(rows, calculate, collect) {
 }
 function summarizeDebt(inputs, scope, collect) {
   const byCustomer = new Map()
+  const allByCustomer = new Map()
   for (const kind of ['sales', 'flows', 'debts']) inspect(inputs[kind], row => {
     if (!active(row, kind)) return
     const customer = scope.owner(row, kind === 'sales')
     const scale = kind === 'sales' ? 2 : kind === 'flows' ? 3 : resolveOpeningDebtMoneyScale(row, resolveCustomerMoneyScale(customer))
+    // Compute current source-document balance first so operational totals/ranking
+    // always include all visible customers even when historical audit checks flag a row.
+    let snapshot
+    try {
+      if (kind === 'sales') snapshot = computeSaleSnapshot(row)
+      else if (kind === 'flows') snapshot = computeFlowSettlementSnapshot(row)
+      else snapshot = computeOpeningDebtSnapshot(row, scale)
+    } catch (_) {
+      snapshot = null
+    }
+    if (snapshot && Number.isFinite(Number(snapshot.outstanding))) {
+      const rawUnits = Math.round(Number(snapshot.outstanding) * 1000)
+      if (Number.isSafeInteger(rawUnits)) {
+        allByCustomer.set(customer._id, add(allByCustomer.get(customer._id) || 0, rawUnits))
+      }
+    }
     // Validate raw monetary inputs at the authoritative source's scale before
     // its snapshot rounds/truncates. A discarded fraction is not verified zero.
     units(row.amount_received, row, 'amount_received', { signed: true, scale })
     units(row.receipt_rounding_amount, row, 'receipt_rounding_amount', { optional: true, scale })
     units(row.rounding_amount, row, 'rounding_amount', { optional: true, scale })
-    let snapshot
     try {
       if (kind === 'sales') { snapshot = computeSaleSnapshot(row); validateSale(row) }
       else if (kind === 'flows') {
@@ -155,6 +171,8 @@ function summarizeDebt(inputs, scope, collect) {
   }, collect)
   let receivable = 0
   for (const amount of byCustomer.values()) receivable = add(receivable, amount)
+  let allReceivable = 0
+  for (const amount of allByCustomer.values()) allReceivable = add(allReceivable, amount)
   const rows = [...byCustomer].filter(([, amount]) => amount > 0).map(([id, amount]) => {
     const customer = scope.byId.get(id)
     return { customer_id: id, name: text(customer.name), code: text(customer.qr_code), amount: amount / 1000,
@@ -162,14 +180,14 @@ function summarizeDebt(inputs, scope, collect) {
   })
   const compare = (a, b) => a < b ? -1 : a > b ? 1 : 0
   rows.sort((a, b) => b.units - a.units || compare(a.code, b.code) || compare(a.customer_id, b.customer_id))
-  return { receivable: receivable / 1000, ranking: { total_receivable: receivable / 1000,
+  return { receivable: receivable / 1000, all_receivable: allReceivable / 1000, ranking: { total_receivable: receivable / 1000,
     positive_customer_count: rows.length, items: rows.slice(0, 3).map(({ units, ...row }) => row) } }
 }
 function summarizeFunds(inputs, scope, collect) {
   const receiptById = new Map(), intakeById = new Map()
   const groups = { manual_prepay: 0, receipt_unallocated: 0, opening_prepay: 0, deposit_transfer: 0, settlement_fee: 0 }
   inspect(inputs.intakes, row => { if (active(row, 'intakes')) { scope.owner(row); intakeById.set(row._id, row) } }, collect)
-  let offsetAvailable = 0
+  let offsetAvailable = 0, allPrepay = 0
   const cashierSources = new Set()
   inspect(inputs.receipts, row => {
     if (!active(row, 'receipts')) return
@@ -177,6 +195,10 @@ function summarizeFunds(inputs, scope, collect) {
     // Keep the original row available to relation checks even when its own
     // validation fails; otherwise one bad receipt invents missing-link issues.
     receiptById.set(row._id, row)
+    if (!isOffsetCreditReceipt(row) && Number(row.amount) >= 0 && Number.isFinite(Number(row.unallocated_amount)) && Number(row.unallocated_amount) > 0) {
+      const rawAvail = Math.round(Number(row.unallocated_amount) * 1000)
+      if (Number.isSafeInteger(rawAvail)) allPrepay = add(allPrepay, rawAvail)
+    }
     if (row.receipt_adjustment_status === 'pending' || row.refund_source_status === 'pending') unresolved('receipt_operation_pending', row)
     const amount = units(row.amount, row, 'amount', { signed: true })
     if (row.source_type === 'cashier_intake') {
@@ -250,7 +272,7 @@ function summarizeFunds(inputs, scope, collect) {
     if (head.purpose === 'settlement' && available > 0) { pendingCount++; pendingAmount = add(pendingAmount, available) }
   }, collect)
   for (const amount of Object.values(groups)) prepay = add(prepay, amount)
-  return { prepay: prepay / 1000,
+  return { prepay: prepay / 1000, all_prepay: allPrepay / 1000,
     prepay_sources: Object.fromEntries(Object.entries(groups).map(([key, value]) => [key, value / 1000])),
     offset_credit: offsetAvailable / 1000, pending: { count: pendingCount, amount: pendingAmount / 1000 } }
 }
@@ -495,7 +517,7 @@ function chainEvidence(chain, scope, states, blocked = []) {
 function customerDomain(inputs, scope, kinds, kind, chain) {
   const groups = partitionCustomers(inputs, scope, kinds)
   if (kind === 'funds') validateFundsScope(inputs)
-  const issues = [], verified = new Map()
+  const issues = [], verified = new Map(), allValues = new Map(), pendingCustomerIds = new Set()
   for (const [customerId, group] of groups) {
     const customerIssues = new Map()
     const collect = (error, row) => {
@@ -510,11 +532,14 @@ function customerDomain(inputs, scope, kinds, kind, chain) {
     }
     const value = kind === 'debt' ? summarizeDebt(group, scope, collect) : summarizeFunds(group, scope, collect)
     for (const { error, row } of chain?.conflicts.get(customerId) || []) collect(error, row)
-    if (customerIssues.size) issues.push(...customerIssues.values())
-    else verified.set(customerId, value)
+    allValues.set(customerId, value)
+    if (customerIssues.size) {
+      pendingCustomerIds.add(customerId)
+      issues.push(...customerIssues.values())
+    } else verified.set(customerId, value)
   }
-  let total = 0, offset = 0
-  const prepaySources = { manual_prepay: 0, receipt_unallocated: 0, opening_prepay: 0, deposit_transfer: 0, settlement_fee: 0 }, rankingRows = []
+  let total = 0, offset = 0, allTotal = 0
+  const prepaySources = { manual_prepay: 0, receipt_unallocated: 0, opening_prepay: 0, deposit_transfer: 0, settlement_fee: 0 }, rankingRows = [], allRankingRows = []
   for (const [customerId, value] of verified) {
     total = add(total, Math.round((kind === 'debt' ? value.receivable : value.prepay) * 1000))
     if (kind === 'debt') {
@@ -525,16 +550,38 @@ function customerDomain(inputs, scope, kinds, kind, chain) {
       for (const [name, amount] of Object.entries(value.prepay_sources)) prepaySources[name] = add(prepaySources[name] || 0, Math.round(amount * 1000))
     }
   }
+  for (const [customerId, value] of allValues) {
+    const amountVal = kind === 'debt' ? (value.all_receivable ?? value.receivable ?? 0) : (value.all_prepay ?? value.prepay ?? 0)
+    const amountUnits = Math.round(amountVal * 1000)
+    if (Number.isSafeInteger(amountUnits) && amountUnits > 0) {
+      allTotal = add(allTotal, amountUnits)
+      if (kind === 'debt') {
+        allRankingRows.push({ customer_id: customerId, name: text(scope.byId.get(customerId).name),
+          code: text(scope.byId.get(customerId).qr_code), amount: amountUnits / 1000,
+          has_pending_issues: pendingCustomerIds.has(customerId) })
+      }
+    }
+  }
   const complete = verified.size === scope.count
   issues.sort((a, b) => [a.customer_code, a.customer_id, a.source, a.source_id, a.reason].join('\0')
     .localeCompare([b.customer_code, b.customer_id, b.source, b.source_id, b.reason].join('\0'), 'en'))
+  const compare = (a, b) => a < b ? -1 : a > b ? 1 : 0
+  allRankingRows.sort((a, b) => b.amount - a.amount || compare(a.code, b.code) || compare(a.customer_id, b.customer_id))
+  const allRanking = kind === 'debt' ? {
+    total_receivable: allTotal / 1000,
+    positive_customer_count: allRankingRows.length,
+    items: allRankingRows.slice(0, 3).map(row => ({
+      ...row,
+      share_of_total: allTotal > 0 ? Math.round(row.amount * 1000 / allTotal * 1000000) / 1000000 : 0
+    }))
+  } : null
   const state = { status: complete ? 'available' : verified.size ? 'partial' : 'unavailable', complete,
     issues, issue_count: issues.length, issues_complete: true, verified_subtotal: verified.size || complete ? total / 1000 : null,
+    all_total: allTotal / 1000,
     coverage: { complete: true, total_customers: scope.count, verified_customers: verified.size, pending_customers: scope.count - verified.size } }
-  if (!complete) return { state, value: null }
-  const compare = (a, b) => a < b ? -1 : a > b ? 1 : 0
+  if (!complete) return { state, value: null, allRanking }
   rankingRows.sort((a, b) => b.amount - a.amount || compare(a.code, b.code) || compare(a.customer_id, b.customer_id))
-  return { state, value: kind === 'debt' ? { receivable: total / 1000, ranking: { total_receivable: total / 1000,
+  return { state, allRanking, value: kind === 'debt' ? { receivable: total / 1000, ranking: { total_receivable: total / 1000,
     positive_customer_count: rankingRows.length, items: rankingRows.slice(0, 3).map(row => ({ ...row,
       share_of_total: Math.round(row.amount * 1000 / total * 1000000) / 1000000 })) } } :
     { prepay: total / 1000, offset_credit: offset / 1000,
@@ -632,7 +679,8 @@ async function readCurrentBrief(db, { now = Date.now() } = {}) {
       complete: debt.state.complete && funds.state.complete, debt: debt.state, available_funds: funds.state,
       chain_evidence: chainEvidence(chain, scope, [debt.state, funds.state], chainBlocked),
       debt_ranking: { ...(debt.state.complete ? available() : unavailable(debt.state.issues)),
-        ...(debt.value?.ranking || { total_receivable: null, positive_customer_count: null, items: [] }) } },
+        ...(debt.value?.ranking || { total_receivable: null, positive_customer_count: null, items: [] }) },
+      debt_ranking_all: debt.allRanking || null },
     pending: { ...pending.state, count: pending.value?.count ?? null, amount: pending.value?.amount ?? null },
     updated_at: now, complete, read_complete: readCompleteState, scope: 'visible_settlement_customers_including_inactive',
     consistency: 'live_read_non_atomic', snapshot_consistent: false, read_started_at: started, read_completed_at: Date.now(),

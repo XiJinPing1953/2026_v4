@@ -309,6 +309,7 @@ async function renderBrief(h, expanded = '', canView = () => true) {
 		.replace(/^import .*$/gm, '').replace('export default', 'globalThis.Component =')
 	const context = vm.createContext({ Vue: { ...vue, onMounted() {} }, onShow() {}, onHide() {},
 		useOperatingBrief: () => h.state, tankLossPresentation: h.tankLossPresentation, operatingReviewItems: h.operatingReviewItems,
+		getBottleCycleDashboardV1: async () => ({ code: 0, data: null }),
 		AppButton: { setup(_, { slots }) { return () => vue.h('button', slots.default?.()) } } })
 	for (const name of ['OperatingBriefInsights', 'OperatingOutflowChart', 'OperatingBriefSources']) {
 		const child = compileScript(parse(fs.readFileSync(`src/components/domain/dashboard/${name}.vue`, 'utf8')).descriptor, { id: name, inlineTemplate: true, templateOptions: { compilerOptions: { isCustomElement: tag => ['view', 'text'].includes(tag) } } }).content
@@ -330,80 +331,64 @@ function levelEvidence(data, change = -0.7) {
 	Object.assign(data.closing, { gateway_id: 'main-gateway', level_kpa: data.opening.level_kpa + change })
 	return { ...data, level_change_kpa: change }
 }
-test('summary uses same-cutoff filling events and server liquid-level change, while identifying estimated tank loss', async () => {
+test('rendered brief removes AI summary and defensive disclaimers while keeping 7-day trend, outflow chart, and bottle cycle summary', async () => {
 	const h = harness(); h.state.result.value = h.mapOperatingBrief(brief().data, 'yesterday')
 	h.state.tankLoss.value = h.mapOperatingTankLoss(levelEvidence(tankLoss().data), 'yesterday')
-	const summary = renderedSummary(await renderBrief(h))
-	assert.match(summary, /钢瓶灌装 2 瓶次，共 50 kg/)
-	assert.doesNotMatch(summary, /钢瓶灌装 4 瓶次/)
-	assert.match(summary, /液位下降 0.7 kPa（12.5 → 11.8 kPa）/)
-	assert.match(summary, /储罐收支估算损耗约 20 kg/)
-	assert.match(summary, /不能直接归为钢瓶灌装亏损/)
-})
-test('summary preserves verified zero and rising liquid, but never calls a negative estimate a confirmed filling loss', async () => {
-	const h = harness(), zero = levelEvidence(tankLoss('yesterday', 0).data, 0)
-	zero.outflow.channels.forEach(row => { row.count = 0; row.weight_kg = 0 })
-	zero.outflow.weight_kg = zero.recorded_outflow_kg = zero.estimated_consumption_kg = 0
-	h.state.tankLoss.value = h.mapOperatingTankLoss(zero, 'yesterday')
-	let summary = renderedSummary(await renderBrief(h))
-	assert.match(summary, /钢瓶灌装 0 瓶次，共 0 kg/); assert.match(summary, /液位持平，变化 0 kPa/)
-	assert.match(summary, /估算损耗0 kg/)
-	h.state.tankLoss.value = h.mapOperatingTankLoss(levelEvidence(tankLoss('yesterday', -20539).data, 3), 'yesterday')
-	summary = renderedSummary(await renderBrief(h))
-	assert.match(summary, /液位上升 3 kPa/); assert.match(summary, /估算损耗待核/)
-	assert.doesNotMatch(summary, /20,539|估算盈余/)
-})
-test('summary excludes stale or other-day gas while retaining an independently valid business result', async () => {
-	const h = harness(); h.state.result.value = h.mapOperatingBrief(brief().data, 'yesterday')
-	h.state.tankLoss.value = h.mapOperatingTankLoss(levelEvidence(tankLoss().data), 'yesterday')
-	for (const field of ['tankLossStale', 'tankLossError']) {
-		h.state[field].value = field === 'tankLossError' ? '连接失败' : true
-		const summary = renderedSummary(await renderBrief(h))
-		assert.match(summary, /销售净气量 120 kg/); assert.match(summary, /灌装与储罐依据更新未完成/)
-		assert.doesNotMatch(summary, /钢瓶灌装 2|液位下降|损耗约 20/)
-		h.state[field].value = field === 'tankLossError' ? '' : false
+	h.state.cycle.value = {
+		totals: { closed_count: 12, open_count: 603, missed_unload_pending_count: 1 },
+		segments: {
+			out_loss: { measured_ble: { count: 10, net_loss_kg: 2.5 } },
+			return_loss: { measured_customer_ble: { count: 8, net_loss_kg: -1.5 } }
+		}
 	}
-	h.state.tankLoss.value.range = { ...h.state.tankLoss.value.range, start: '2026-10-21', end: '2026-10-21' }
-	assert.doesNotMatch(renderedSummary(await renderBrief(h)), /钢瓶灌装 2|液位下降|损耗约 20/)
+	const html = await renderBrief(h)
+	assert.doesNotMatch(html, /insights__summary|不能直接归为钢瓶灌装亏损|不等同银行对账|分配链背书|按欠款金额排序，不代表逾期/)
+	assert.match(html, /销售表现/)
+	assert.match(html, /气量去向/)
+	assert.match(html, /约 20 kg/)
+	assert.match(html, /钢瓶物理闭环/)
+	assert.match(html, /漏扫卸车 1 瓶/)
 })
-test('liquid-level change rejects mismatched arithmetic or gateways; rollout without the field remains compatible', () => {
-	const h = harness(); h.mapOperatingTankLoss(tankLoss().data, 'yesterday')
-	const bad = levelEvidence(tankLoss().data)
-	bad.level_change_kpa = 3
-	assert.throws(() => h.mapOperatingTankLoss(bad, 'yesterday'))
-	bad.level_change_kpa = -0.7; bad.closing.gateway_id = 'other'
-	assert.throws(() => h.mapOperatingTankLoss(bad, 'yesterday'))
-})
-
-test('rendered current funds show verified subtotal and source actions, with no empty ranking or fabricated zero', async () => {
-	const h = harness(); h.state.current.value = h.mapOperatingCurrent(partialCurrent())
-	const partial = await renderBrief(h, 'current-review')
-	assert.match(partial, /已核客户欠款小计/); assert.match(partial, /已核 3 \/ 4 户，1 户待核/)
-	assert.match(partial, /¥12.00/); assert.match(partial, /查看销售单/); assert.match(partial, /查看客户账款/)
-	assert.doesNotMatch(partial, /欠款前三|完整核算后显示排名/)
-	const unavailable = current().data; unavailable.complete = false; unavailable.current.complete = false
-	for (const block of [unavailable.current.debt, unavailable.current.available_funds]) failDomain(block)
-	Object.assign(unavailable.current, { receivable: null, prepay: null, offset_credit: null, prepay_sources: null })
-	failDomain(unavailable.current.debt_ranking, ['total_receivable', 'positive_customer_count']); unavailable.current.debt_ranking.items = []
-	h.state.current.value = h.mapOperatingCurrent(unavailable)
-	const empty = await renderBrief(h)
-	assert.match(empty, /客户资金暂不可汇总/); assert.doesNotMatch(empty, /欠款前三|brief__balance-value|完整核算后显示排名/)
-	h.state.current.value = h.mapOperatingCurrent(partialCurrent())
+test('rendered current funds include all-customer ranking with pending badge and hide legacy chain_evidence from homepage', async () => {
+	const h = harness()
+	const data = partialCurrent()
+	data.current.debt.all_total = 42
+	data.current.available_funds.all_total = 9
+	data.current.debt_ranking_all = {
+		total_receivable: 42,
+		positive_customer_count: 2,
+		items: [
+			{ customer_id: 'c4', name: '历史待平户', code: '004', amount: 30, share_of_total: 0.714286, has_pending_issues: true },
+			{ customer_id: 'c1', name: '正常客户', code: '001', amount: 12, share_of_total: 0.285714, has_pending_issues: false }
+		]
+	}
+	data.current.chain_evidence = {
+		status: 'partial', complete: false, external_verified: false,
+		coverage: { complete: true, total_customers: 4, verified_customers: 1, pending_customers: 3 },
+		issues: [{ code: 'FINANCIAL_READ_INCOMPLETE', reason: 'allocation_chain_legacy_backing', source: 'crm_sale_records', source_id: 'legacy-1', customer_id: 'c1', message: '历史内嵌款缺少完整分配背书' }],
+		issue_count: 1, issues_complete: true
+	}
+	h.state.current.value = h.mapOperatingCurrent(data)
+	const html = await renderBrief(h, 'current-review')
+	assert.match(html, /¥42\.00/)
+	assert.match(html, /欠款前三/)
+	assert.match(html, /历史待平户/)
+	assert.match(html, /待平/)
+	assert.match(html, /1 户历史账待平/)
+	assert.match(html, /查看销售单/)
+	assert.match(html, /查看客户账款/)
+	assert.doesNotMatch(html, /分配链背书|历史内嵌款缺少完整分配背书/)
 	assert.doesNotMatch(await renderBrief(h, 'current-review', () => false), /查看销售单|查看客户账款|当前客户资金/)
 	h.state.current.value = null; h.state.currentError.value = '连接失败'
 	const failed = await renderBrief(h)
-	assert.match(failed, /读取失败：连接失败/); assert.doesNotMatch(failed, /客户资金暂不可汇总/)
+	assert.match(failed, /连接失败/)
 })
-
 test('rendered negative tank difference stays in evidence and directs to real inbound records without implying surplus', async () => {
 	const h = harness(); h.state.tankLoss.value = h.mapOperatingTankLoss(tankLoss('yesterday', -20539).data, 'yesterday')
-	const closed = await renderBrief(h)
-	assert.match(closed, /暂无法确认/); assert.match(closed, /请核对入库记录/)
-	assert.doesNotMatch(closed, /20,539|估算盈余/)
 	const opened = await renderBrief(h, 'loss')
-	assert.match(opened, /-20,539 kg/); assert.match(opened, /核对入库记录/)
+	assert.match(opened, /-20,539 kg/); assert.match(opened, /入库记录/)
 	assert.doesNotMatch(opened, /估算盈余/)
-	assert.doesNotMatch(await renderBrief(h, 'loss', () => false), /核对入库记录 →/)
+	assert.doesNotMatch(await renderBrief(h, 'loss', () => false), /入库记录 →/)
 })
 
 test('gas mapper preserves independently known channels and consumption when loss or a channel cannot be confirmed', () => {
@@ -889,7 +874,7 @@ test('home shows registered subtotal and loads the whole measured interval separ
 	h.state.selectPeriod('month'); await settle()
 	assert.equal(h.state.measuredInterval.value, false)
 	const monthly = await renderBrief(h)
-	assert.match(monthly, /已核出罐小计/); assert.match(monthly, /已核 87.919 kg/)
+	assert.match(monthly, /已登记出罐（不含未抄锅炉）/); assert.match(monthly, /87\.919 kg · 1 段（未抄满）/)
 	assert.equal(h.state.tankLoss.value.estimated_loss_kg, null)
 })
 

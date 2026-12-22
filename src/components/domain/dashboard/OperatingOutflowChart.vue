@@ -2,10 +2,9 @@
 	<view class="outflow-chart" aria-label="登记出罐分类">
 		<view v-for="row in rows" :key="row.key" class="outflow-chart__row">
 			<view class="outflow-chart__labels"><text>{{ row.label }}</text><text>{{ channelText(row) }}</text></view>
-			<text v-if="row.key === 'boiler'" class="outflow-chart__note">{{ row.known_count ? number(row.known_volume_m3, 4) + ' m³ ÷ ' + row.rate + ' m³/kg' : '气化率 ' + row.rate + ' m³/kg' }}</text>
+			<text v-if="row.key === 'boiler' && row.known_count" class="outflow-chart__note">{{ number(row.known_volume_m3, 4) }} m³ ÷ {{ row.rate }} m³/kg</text>
 			<view class="outflow-chart__track" aria-hidden="true"><view v-if="shownWeight(row) > 0" class="outflow-chart__bar" :style="{ width: (shownWeight(row) / maximum * 100) + '%' }" /></view>
 		</view>
-		<text class="outflow-chart__note">{{ outflow?.complete ? '各项合计为已登记出罐量。' : '完整抄表区间计入小计，未核用量待补。' }}</text>
 	</view>
 </template>
 <script setup>
@@ -19,8 +18,8 @@ const maximum = computed(() => Math.max(1, ...rows.value.map(shownWeight)))
 const number = (value, digits = 3) => Number(value).toLocaleString('en-US', { maximumFractionDigits: digits })
 function channelText(row) {
 	if (row.complete) return number(row.weight_kg) + ' kg · ' + row.count + ' ' + row.count_unit
-	if (row.known_count > 0) return '已核 ' + number(row.known_weight_kg) + ' kg · ' + row.known_count + ' 段'
-	return '待核'
+	if (row.known_count > 0) return number(row.known_weight_kg) + ' kg · ' + row.known_count + ' 段（未抄满）'
+	return row.key === 'boiler' ? '未抄表' : '—'
 }
 </script>
 <style scoped>

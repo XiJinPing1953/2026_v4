@@ -9,7 +9,7 @@ const boilerMeter = require('./boilerOutflow')
 
 const DAY = 86400000
 const OFFSET = 8 * 3600000
-const MAX_SAMPLE_AGE = 90000
+const MAX_SAMPLE_AGE = 15 * 60 * 1000
 const LOG_PAGE_SIZE = 200
 const MAX_BOUNDARY_LOGS = 2000
 const dayText = at => new Date(at + OFFSET).toISOString().slice(0, 10)
@@ -34,7 +34,7 @@ async function guardedRead(source, fn) {
 	}
 }
 
-// Only these two 90-second windows are read. The existing action/created_at index
+// Only these two 15-minute windows are read. The existing action/created_at index
 // supports this ordering; no new action/_id compound index or month-long log scan.
 async function readBoundaryLogs(db, boundary, queries) {
 	const command = db.command, source = 'crm_operation_logs'
@@ -74,7 +74,7 @@ function boundaryEstimate(rows, label, issues) {
 		return add('unknown_source', `${label === 'opening' ? '期初' : '期末'}采样缺少储罐归属`)
 	}
 	const main = rows.filter(row => row.detail.tank_id.trim() === 'main')
-	if (!main.length) return add('missing_sample', `${label === 'opening' ? '期初' : '期末'}边界前90秒内没有主罐采样`)
+	if (!main.length) return add('missing_sample', `${label === 'opening' ? '期初' : '期末'}边界前15分钟内没有主罐采样`)
 	const gateways = new Set(main.map(row => typeof row.detail.gateway_id === 'string' ? row.detail.gateway_id.trim() : ''))
 	if (gateways.has('') || gateways.size !== 1) return add('ambiguous_gateway', `${label === 'opening' ? '期初' : '期末'}主罐采样网关不唯一或缺失`)
 	main.sort((a, b) => Number(b.created_at) - Number(a.created_at))
