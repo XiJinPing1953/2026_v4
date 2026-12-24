@@ -170,6 +170,14 @@
 								<text class="col-location">定位：{{ row.location_text }}<text v-if="row.station"> · {{ row.station }}</text></text>
 							</view>
 						</view>
+						<SaleBackBottleRepairPanel
+							v-if="showBackBottleRepairTool"
+							:record-id="detail._id || recordId"
+							:back-rows="backRows"
+							:can-apply="canApplyBackBottleRepair"
+							:locked-message="repairLockedMessage"
+							@repaired="refreshDetail(true)"
+						/>
 					</view>
 
 					<view class="related-block" v-if="detail?.customer_bottle_stock">
@@ -345,6 +353,7 @@ import AppTag from '@/components/base/AppTag.vue'
 import { useAuthGuard } from '@/composables/useAuthGuard'
 import AppEmpty from '@/components/base/AppEmpty.vue'
 import AppStatCard from '@/components/base/AppStatCard.vue'
+import SaleBackBottleRepairPanel from '@/components/domain/sale/SaleBackBottleRepairPanel.vue'
 import { getSaleV2, removeSaleV2 } from '@/services/sale'
 import { formatSaleRowLocationText } from '@/services/pda/location'
 import { useQuery } from '@/composables/useQuery'
@@ -357,6 +366,25 @@ const { canPageAction, canViewPage } = useAuthGuard()
 const canUpdateSale = computed(() => canPageAction('/pages/sale/detail', 'update'))
 const canDeleteSale = computed(() => canPageAction('/pages/sale/detail', 'delete'))
 const canViewStatement = computed(() => canViewPage('/pages/customer/statement'))
+const canViewBackBottleRepair = computed(() => canPageAction('/pages/sale/back-bottle-repair', 'view'))
+const canApplyBackBottleRepair = computed(() => canPageAction('/pages/sale/back-bottle-repair', 'update'))
+const showBackBottleRepairTool = computed(() =>
+	Boolean(
+		canViewBackBottleRepair.value
+		&& getRoleTemplate() !== 'pda_operator'
+		&& normalizeString(detail.value?.biz_mode) === 'bottle'
+		&& backRows.value.length > 0
+	)
+)
+const repairLockedMessage = computed(() => {
+	if (detail.value?.web_save_review?.pending) {
+		return detail.value.web_save_review.message || '本单关联处理尚未完成，完成前暂不能修复。'
+	}
+	if (detail.value?.mobile_create_review?.mutation_blocked) {
+		return '原手机销售请求仍在执行，请稍后刷新后再使用修复工具。'
+	}
+	return ''
+})
 
 const recordId = toRef(props, 'recordId')
 const detail = ref({})

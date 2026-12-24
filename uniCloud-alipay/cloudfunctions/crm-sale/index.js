@@ -10,6 +10,7 @@ const fleetBackfill = require('./fleetBackfill')
 const deferredBack = require('./deferredBackWeigh')
 const saleAppend = require('./pdaSaleAppend')
 const webSave = require('./webSaleSave')
+const { createSaleBackBottleRepair } = require('./saleBackBottleRepair')
 const { webStartLossDateFrom, webStartLossJobKey, runStartLossStep } = require('./webStartLossScope')
 const { assertOffsetSourceEditable, financialIdentity } = require('./saleOffsetGuard')
 
@@ -51,17 +52,20 @@ const customerReceipts = db.collection('crm_customer_receipts')
 let ensureActionAcl = null
 let hasPagePermission = null
 let isSuperAdmin = null
+let isSafetyInspector = null
 try {
-	;({ ensureActionAcl, hasPagePermission, isSuperAdmin } = require('../common/pageAcl'))
+	;({ ensureActionAcl, hasPagePermission, isSuperAdmin, isSafetyInspector } = require('../common/pageAcl'))
 } catch (err) {
 	console.warn('[crm-sale] fallback to local pageAcl helpers', err && err.message)
-	;({ ensureActionAcl, hasPagePermission, isSuperAdmin } = require('./pageAclLocal'))
+	;({ ensureActionAcl, hasPagePermission, isSuperAdmin, isSafetyInspector } = require('./pageAclLocal'))
 }
 const BOTTLE_FLOW_WARNING_KIND = 'bottle_flow_mismatch'
 const APPLY_OFFSET_CREDIT_PAGE = '/pages/sale/apply-offset-credit'
 const AGENT_SALE_BACKFILL_ROLES = new Set(['superadmin'])
 const AGENT_SALE_BACKFILL_CONFIRM_TEXT = 'BACKFILL_AGENT_SALE_BOTTLE_MOVEMENTS'
 const PAGE_ACTION_RULES = {
+	previewBackBottleRepairV1: [{ pagePath: '/pages/sale/back-bottle-repair', action: 'view' }],
+	applyBackBottleRepairV1: [{ pagePath: '/pages/sale/back-bottle-repair', action: 'update' }],
 	previewFleetBackfillV1: [{ pagePath: '/pages/sale/edit', action: 'create' }],
 	saveWebV1: [{ pagePath: '/pages/sale/edit', action: 'create' }, { pagePath: '/pages/sale/edit', action: 'update' }, { pagePath: '/pages/sale/settlement', action: 'update' }],
 	getWebSaveResultV1: [{ pagePath: '/pages/sale/edit', action: 'create' }, { pagePath: '/pages/sale/edit', action: 'update' }, { pagePath: '/pages/sale/settlement', action: 'update' }],
@@ -6163,6 +6167,18 @@ const webSaleService = webSave.createService({ db, handlers: { createV2, updateV
 	authorize: (user, action, requestId) => ensureActionAcl(user, action, PAGE_ACTION_RULES, SUPERADMIN_ONLY_ACTIONS, { recordLog, requestId, cloudFunction: 'crm-sale' }),
 	actor: async id => { const result = await users.where({ _id: id }).limit(1).get(); return result.data?.[0] }
 })
+const saleBackBottleRepair = createSaleBackBottleRepair({
+	db,
+	command: dbCmd,
+	acl: {
+		isSuperAdmin: (u) => isSuperAdmin(u),
+		isSafetyInspector: (u) => (typeof isSafetyInspector === 'function' ? isSafetyInspector(u) : false),
+		hasPagePermission: (u, pagePath, act) => hasPagePermission(u, pagePath, act)
+	},
+	webSaleGuard: (saleDoc) => webSaleService.guard(saleDoc),
+	mobileSaleGuard: (saleDoc) => mobileSaleService.guardMutation(saleDoc),
+	isHiddenSale: async (saleDoc) => saleMentionsHiddenCustomer(saleDoc, await fetchHiddenCustomerIds(customers))
+})
 
 const main = async (event, context) => {
 	if (context?.SOURCE === 'timing') {
@@ -6297,6 +6313,8 @@ const main = async (event, context) => {
 		return { ...result, sale_list_status_version: 'refund-status/1' }
 	}
 	if (action === 'getV2') return getV2(user, data)
+	if (action === 'previewBackBottleRepairV1') return saleBackBottleRepair.previewBackBottleRepairV1(user, data)
+	if (action === 'applyBackBottleRepairV1') return saleBackBottleRepair.applyBackBottleRepairV1(user, data, requestId)
 	if (action === 'classifyLegacyM3SettlementV1') return classifyLegacyM3SettlementV1(user, data, requestId, token)
 	if (action === 'searchAgentFillSuggestionsV1') return searchAgentFillSuggestionsV1(user, data)
 	if (action === 'quickReceiveV1') return quickReceiveV1(user, data, requestId, token)

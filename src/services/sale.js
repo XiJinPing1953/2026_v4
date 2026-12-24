@@ -285,3 +285,34 @@ export async function quickReceiveSaleV1(params = {}) {
 		data
 	})
 }
+
+export async function previewSaleBackBottleRepairV1(params = {}) {
+	const recordId = params._id || params.id || params.recordId || ''
+	if (!recordId) return { code: 400, msg: '缺少记录 ID' }
+	return callCloud('crm-sale', {
+		action: 'previewBackBottleRepairV1',
+		data: {
+			recordId,
+			old_bottle_no: params.oldBottleNo ?? params.old_bottle_no ?? '',
+			new_bottle_no: params.newBottleNo ?? params.new_bottle_no ?? ''
+		},
+		timeout: SALE_SAVE_TIMEOUT_MS
+	})
+}
+
+export async function applySaleBackBottleRepairV1(params = {}) {
+	const recordId = params._id || params.id || params.recordId || ''
+	if (!recordId) return { code: 400, msg: '缺少记录 ID' }
+	return callCloud('crm-sale', {
+		action: 'applyBackBottleRepairV1',
+		data: {
+			recordId,
+			old_bottle_no: params.oldBottleNo ?? params.old_bottle_no ?? '',
+			new_bottle_no: params.newBottleNo ?? params.new_bottle_no ?? '',
+			preview_digest: params.previewDigest ?? params.preview_digest ?? '',
+			operation_id: params.operationId ?? params.operation_id ?? '',
+			reason: params.reason ?? ''
+		},
+		timeout: SALE_SAVE_TIMEOUT_MS
+	})
+}
