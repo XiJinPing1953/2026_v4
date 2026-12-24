@@ -138,7 +138,7 @@ export const PAGE_REGISTRY = [
 	{ pagePath: '/pages/sale/edit', label: '销售录入', group: 'sales', supports: { view: true, create: true, update: true } },
 	{ pagePath: '/pages/sale/settlement', label: '销售结算', group: 'sales', supports: { view: true, update: true } },
 	{ pagePath: '/pages/sale/apply-offset-credit', label: '销售结算-使用冲抵款', group: 'salesSensitive', supports: { view: true, update: true } },
-	{ pagePath: '/pages/sale/back-bottle-repair', label: '销售详情-回瓶替换修复', group: 'salesSensitive', supports: { view: true, update: true } },
+	{ pagePath: '/pages/sale/back-bottle-repair', label: '销售详情-单据修复工具', group: 'salesSensitive', supports: { view: true, update: true } },
 	{ pagePath: '/pages/sale/detail', label: '销售详情', group: 'sales', supports: { view: true, update: true, delete: true } },
 	{ pagePath: '/pages/customer/list', label: '客户列表', group: 'customers', supports: { view: true, create: true, update: true, delete: true } },
 	{ pagePath: '/pages/customer/edit', label: '客户录入', group: 'customers', supports: { view: true, create: true, update: true } },

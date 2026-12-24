@@ -66,6 +66,8 @@ const AGENT_SALE_BACKFILL_CONFIRM_TEXT = 'BACKFILL_AGENT_SALE_BOTTLE_MOVEMENTS'
 const PAGE_ACTION_RULES = {
 	previewBackBottleRepairV1: [{ pagePath: '/pages/sale/back-bottle-repair', action: 'view' }],
 	applyBackBottleRepairV1: [{ pagePath: '/pages/sale/back-bottle-repair', action: 'update' }],
+	previewSaleRepairV2: [{ pagePath: '/pages/sale/back-bottle-repair', action: 'view' }],
+	applySaleRepairV2: [{ pagePath: '/pages/sale/back-bottle-repair', action: 'update' }],
 	previewFleetBackfillV1: [{ pagePath: '/pages/sale/edit', action: 'create' }],
 	saveWebV1: [{ pagePath: '/pages/sale/edit', action: 'create' }, { pagePath: '/pages/sale/edit', action: 'update' }, { pagePath: '/pages/sale/settlement', action: 'update' }],
 	getWebSaveResultV1: [{ pagePath: '/pages/sale/edit', action: 'create' }, { pagePath: '/pages/sale/edit', action: 'update' }, { pagePath: '/pages/sale/settlement', action: 'update' }],
@@ -6177,7 +6179,8 @@ const saleBackBottleRepair = createSaleBackBottleRepair({
 	},
 	webSaleGuard: (saleDoc) => webSaleService.guard(saleDoc),
 	mobileSaleGuard: (saleDoc) => mobileSaleService.guardMutation(saleDoc),
-	isHiddenSale: async (saleDoc) => saleMentionsHiddenCustomer(saleDoc, await fetchHiddenCustomerIds(customers))
+	isHiddenSale: async (saleDoc) => saleMentionsHiddenCustomer(saleDoc, await fetchHiddenCustomerIds(customers)),
+	syncStartLoss: (u, tk, bottleNos, reqId) => syncFillingStartLossAdjustments(u, tk, bottleNos, reqId, 'sale_repair_start_loss_sync_failed')
 })
 
 const main = async (event, context) => {
@@ -6314,7 +6317,9 @@ const main = async (event, context) => {
 	}
 	if (action === 'getV2') return getV2(user, data)
 	if (action === 'previewBackBottleRepairV1') return saleBackBottleRepair.previewBackBottleRepairV1(user, data)
-	if (action === 'applyBackBottleRepairV1') return saleBackBottleRepair.applyBackBottleRepairV1(user, data, requestId)
+	if (action === 'applyBackBottleRepairV1') return saleBackBottleRepair.applyBackBottleRepairV1(user, data, requestId, token)
+	if (action === 'previewSaleRepairV2') return saleBackBottleRepair.previewSaleRepairV2(user, data)
+	if (action === 'applySaleRepairV2') return saleBackBottleRepair.applySaleRepairV2(user, data, requestId, token)
 	if (action === 'classifyLegacyM3SettlementV1') return classifyLegacyM3SettlementV1(user, data, requestId, token)
 	if (action === 'searchAgentFillSuggestionsV1') return searchAgentFillSuggestionsV1(user, data)
 	if (action === 'quickReceiveV1') return quickReceiveV1(user, data, requestId, token)

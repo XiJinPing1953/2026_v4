@@ -170,15 +170,18 @@
 								<text class="col-location">定位：{{ row.location_text }}<text v-if="row.station"> · {{ row.station }}</text></text>
 							</view>
 						</view>
-						<SaleBackBottleRepairPanel
-							v-if="showBackBottleRepairTool"
-							:record-id="detail._id || recordId"
-							:back-rows="backRows"
-							:can-apply="canApplyBackBottleRepair"
-							:locked-message="repairLockedMessage"
-							@repaired="refreshDetail(true)"
-						/>
 					</view>
+
+					<SaleBackBottleRepairPanel
+						v-if="showBackBottleRepairTool"
+						:record-id="detail._id || recordId"
+						:out-rows="outRows"
+						:back-rows="backRows"
+						:price-unit="detail.price_unit || 'kg'"
+						:can-apply="canApplyBackBottleRepair"
+						:locked-message="repairLockedMessage"
+						@repaired="refreshDetail(true)"
+					/>
 
 					<view class="related-block" v-if="detail?.customer_bottle_stock">
 						<view class="related-head">
@@ -373,7 +376,7 @@ const showBackBottleRepairTool = computed(() =>
 		canViewBackBottleRepair.value
 		&& getRoleTemplate() !== 'pda_operator'
 		&& normalizeString(detail.value?.biz_mode) === 'bottle'
-		&& backRows.value.length > 0
+		&& (outRows.value.length > 0 || backRows.value.length > 0)
 	)
 )
 const repairLockedMessage = computed(() => {

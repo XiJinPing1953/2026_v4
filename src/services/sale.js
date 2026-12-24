@@ -316,3 +316,44 @@ export async function applySaleBackBottleRepairV1(params = {}) {
 		timeout: SALE_SAVE_TIMEOUT_MS
 	})
 }
+
+export async function previewSaleRepairV2(params = {}) {
+	const recordId = params._id || params.id || params.recordId || ''
+	if (!recordId) return { code: 400, msg: '缺少记录 ID' }
+	return callCloud('crm-sale', {
+		action: 'previewSaleRepairV2',
+		data: {
+			recordId,
+			mode: params.mode || 'back_replace',
+			old_bottle_no: params.oldBottleNo ?? params.old_bottle_no ?? '',
+			new_bottle_no: params.newBottleNo ?? params.new_bottle_no ?? '',
+			item_side: params.itemSide ?? params.item_side ?? '',
+			bottle_no: params.bottleNo ?? params.bottle_no ?? '',
+			new_gross: params.newGross ?? params.new_gross ?? '',
+			new_net: params.newNet ?? params.new_net ?? ''
+		},
+		timeout: SALE_SAVE_TIMEOUT_MS
+	})
+}
+
+export async function applySaleRepairV2(params = {}) {
+	const recordId = params._id || params.id || params.recordId || ''
+	if (!recordId) return { code: 400, msg: '缺少记录 ID' }
+	return callCloud('crm-sale', {
+		action: 'applySaleRepairV2',
+		data: {
+			recordId,
+			mode: params.mode || 'back_replace',
+			old_bottle_no: params.oldBottleNo ?? params.old_bottle_no ?? '',
+			new_bottle_no: params.newBottleNo ?? params.new_bottle_no ?? '',
+			item_side: params.itemSide ?? params.item_side ?? '',
+			bottle_no: params.bottleNo ?? params.bottle_no ?? '',
+			new_gross: params.newGross ?? params.new_gross ?? '',
+			new_net: params.newNet ?? params.new_net ?? '',
+			preview_digest: params.previewDigest ?? params.preview_digest ?? '',
+			operation_id: params.operationId ?? params.operation_id ?? '',
+			reason: params.reason ?? ''
+		},
+		timeout: SALE_SAVE_TIMEOUT_MS
+	})
+}
