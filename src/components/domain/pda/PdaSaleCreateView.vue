@@ -79,7 +79,7 @@
 				<view v-if="selectedCustomer" class="selected-customer">
 					<view class="selected-customer__row">
 						<text class="selected-customer__name">{{ selectedCustomer.name || '-' }}</text>
-						<AppTag kind="soft">kg</AppTag>
+						<AppTag kind="soft">{{ form.priceUnit === 'bottle' ? '瓶' : form.priceUnit || 'kg' }}</AppTag>
 					</view>
 					<view class="selected-customer__meta">
 						<text v-if="selectedCustomer.is_settlement_child" class="meta-text meta-text--settlement">结算 {{ selectedCustomer.effective_settlement_customer_name || '-' }}</text>
@@ -89,7 +89,7 @@
 						<text class="meta-text">预收 {{ formatMoney(selectedCustomer.prepay_balance) }}</text>
 						<text class="meta-text">净额 {{ formatMoney(selectedCustomer.net_balance) }}</text>
 					</view>
-					<text class="selected-customer__price">默认单价 {{ form.unitPrice || '-' }} / kg</text>
+					<text class="selected-customer__price">默认单价 {{ form.unitPrice || '-' }} / {{ form.priceUnit === 'bottle' ? '瓶' : form.priceUnit || 'kg' }}</text>
 					<text v-if="customerPriceDifferenceHint" class="selected-customer__price selected-customer__price--hint">{{ customerPriceDifferenceHint }}</text>
 					<text v-if="customerPricingWarning" class="warning-text">{{ customerPricingWarning }}</text>
 				</view>
@@ -102,7 +102,7 @@
 							<AppInput :model-value="form.date" label="日期" readonly placeholder="请选择日期" />
 						</view>
 					</picker>
-					<AppInput :model-value="form.unitPrice" label="单价(元/kg)" readonly />
+					<AppInput :model-value="form.unitPrice" :label="form.priceUnit === 'bottle' ? '单价(元/瓶)' : '单价(元/kg)'" readonly />
 						<view :class="['capture-field', isHeaderBarcodeActive('delivery1') ? 'capture-field--active' : '']" @click="onFocusHeaderTarget('delivery1')">
 						<PdaLookupSuggestField
 							v-model="form.delivery1"

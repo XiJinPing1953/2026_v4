@@ -18,4 +18,9 @@ function scopedRequest(action, data, { shouldContinue = () => true } = {}) {
 }
 export const issueFillingLabel = (data, options) => scopedRequest('issueFillingLabelV1', data, options)
 export const resolveFillingLabel = (data, options) => scopedRequest('resolveFillingLabelV1', data, options)
+export const resolveLatestFillingByBottle = (input, options) => scopedRequest(
+ 'resolveLatestFillingByBottleV1',
+ typeof input === 'object' && input !== null ? { bottle_no: input.bottle_no, bottle_id: input.bottle_id || '' } : { bottle_no: input },
+ options
+)
 export const getPublicFillingLabel = token => callCloud('crm-filling', { action:'getPublicFillingLabelV1', token:'', data:{ token } })

@@ -145,8 +145,30 @@
 					<button class="chip chip--sm" :class="{ 'chip--active': rankDim === 'missed_unload_by_plate' }" @click="rankDim = 'missed_unload_by_plate'">
 						漏扫卸车{{ missedUnloadCount > 0 ? ` (${missedUnloadCount})` : '' }}
 					</button>
+					<button class="chip chip--sm" :class="{ 'chip--active': rankDim === 'bypass_out_items' }" @click="rankDim = 'bypass_out_items'">
+						漏复秤/旁路{{ bypassOutCount > 0 ? ` (${bypassOutCount})` : '' }}
+					</button>
 				</view>
-				<template v-if="rankDim === 'missed_unload_by_plate'">
+				<template v-if="rankDim === 'bypass_out_items'">
+					<view v-if="!bypassOutRows.length" class="empty">当前范围暂无漏复秤或旁路出瓶记录</view>
+					<view v-else class="rank-table">
+						<view class="rank-row rank-row--head">
+							<text>瓶号</text>
+							<text>日期</text>
+							<text>车牌</text>
+							<text>客户</text>
+							<text>原因</text>
+						</view>
+						<view v-for="row in bypassOutRows" :key="row.cycle_id" class="rank-row" @click="filterByBottle(row.bottle_no)">
+							<text class="rank-row__name">{{ row.bottle_no }} 号</text>
+							<text>{{ row.day || '-' }}</text>
+							<text>{{ row.plate || '无车' }}</text>
+							<text>{{ row.customer_name || '-' }}</text>
+							<text class="tone-danger">{{ row.reason_text || '旁路出瓶' }}</text>
+						</view>
+					</view>
+				</template>
+				<template v-else-if="rankDim === 'missed_unload_by_plate'">
 					<view v-if="!missedUnloadRows.length" class="empty">当前范围暂无漏扫空瓶卸车记录</view>
 					<view v-else class="rank-table">
 						<view class="rank-row rank-row--head">
@@ -313,6 +335,14 @@ const radarStuckCount = computed(() => Number(dashboard.value?.radar?.stuck_coun
 const activeRankRows = computed(() => dashboard.value?.rankings?.[rankDim.value] || [])
 const missedUnloadRows = computed(() => dashboard.value?.rankings?.missed_unload_by_plate || [])
 const missedUnloadCount = computed(() => Number(dashboard.value?.totals?.missed_unload_scan_count || 0))
+const bypassOutRows = computed(() => dashboard.value?.rankings?.bypass_out_items || [])
+const bypassOutCount = computed(() => Number(dashboard.value?.totals?.bypass_out_count || 0))
+function filterByBottle(bottleNo) {
+	if (!bottleNo) return
+	filters.value.bottleNo = String(bottleNo)
+	activeTab.value = 'cycles'
+	void load(true)
+}
 
 const policySubtitle = computed(() => {
 	const p = dashboard.value?.policy

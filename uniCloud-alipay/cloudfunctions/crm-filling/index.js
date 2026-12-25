@@ -70,6 +70,7 @@ const START_LOSS_SYNC_LIMIT = 2000
 const PAGE_ACTION_RULES = {
  issueFillingLabelV1: [{ pagePath: '/pages/pda/reweigh', action: 'view' }],
  resolveFillingLabelV1: [{ pagePath: '/pages/pda/sale-create', action: 'create' }],
+ resolveLatestFillingByBottleV1: [{ pagePath: '/pages/pda/sale-create', action: 'create' }],
 	listReturnReweighRoundRecordsV1: [{ pagePath: '/pages/pda/return-reweigh', action: 'view' }],
 	listReturnReweighRecordsV1: [{ pagePath: '/pages/pda/return-reweigh', action: 'view' }],
 	listFillingReweighRecordsV1: [{ pagePath: '/pages/pda/reweigh', action: 'view' }],
@@ -5100,6 +5101,7 @@ async function dispatch(event, context) {
 
 	if (action === 'issueFillingLabelV1') return fillingLabels.issue(user, data)
  if (action === 'resolveFillingLabelV1') return fillingLabels.read(data, true)
+ if (action === 'resolveLatestFillingByBottleV1') return fillingLabels.resolveLatestByBottle(user, data)
 	if (action === 'capabilitiesV1') return { code: 0, data: { rule_version: VERSION, durable_operations: true, source_status_query: true, source_payload_hash: true, reweigh_durable: true } }
 	if (action === 'previewReweighV1') return reweighService.preview(data)
 	if (action === 'listReturnReweighRoundRecordsV1') return reweighRecordsService.list(user, data, 'return', { byRound: true })

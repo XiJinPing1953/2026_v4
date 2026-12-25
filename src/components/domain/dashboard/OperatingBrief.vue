@@ -102,6 +102,10 @@
 							<text>漏扫卸车 {{ number(cycleMissedUnloadCount, 0) }} 瓶</text>
 							<text class="brief__link">去车辆调度补卸 →</text>
 						</button>
+						<button v-if="cycleBypassOutCount > 0" role="button" tabindex="0" class="brief__action-pill brief__action-pill--warn" @click="navigateTo('/pages/bottle/loss')" @keydown="activateOnKey($event, navigateTo, false, '/pages/bottle/loss')">
+							<text>漏复秤/旁路出瓶 {{ number(cycleBypassOutCount, 0) }} 瓶{{ cycleBypassBottlePreview ? `（${cycleBypassBottlePreview}）` : '' }}</text>
+							<text class="brief__link">去闭环看板核查 →</text>
+						</button>
 					</view>
 				</view>
 			</view>
@@ -394,6 +398,13 @@ const lossValueText = computed(() => {
 const tankConsumption = computed(() => tankLoss.value?.estimated_consumption_kg)
 
 const cycleMissedUnloadCount = computed(() => Number(cycle.value?.totals?.missed_unload_pending_count || 0))
+const cycleBypassOutCount = computed(() => Number(cycle.value?.totals?.bypass_out_count || 0))
+const cycleBypassBottlePreview = computed(() => {
+	const items = Array.isArray(cycle.value?.rankings?.bypass_out_items) ? cycle.value.rankings.bypass_out_items : []
+	const unique = [...new Set(items.map(row => String(row?.bottle_no || '').trim()).filter(Boolean))]
+	if (!unique.length) return ''
+	return unique.length > 5 ? `${unique.slice(0, 5).join('、')} 等` : unique.join('、')
+})
 function cycleLossText(bucket) {
 	if (!bucket || !bucket.count) return '暂无实测'
 	const kg = Number(bucket.net_loss_kg || 0)

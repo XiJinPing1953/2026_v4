@@ -9,15 +9,16 @@
   <view v-if="detail" class="card">
    <text class="title">{{ detail.delivery_customer_name || detail.customer_name }}</text><text>{{ detail.date }}　{{ detail.car_no }}　{{ detail.delivery_man }}</text>
    <text v-if="detail.settlement_mode === 'customer_flow'">流量结算 · 不出票</text>
+   <text v-else-if="detail.price_unit === 'bottle'">按瓶出售 · 单价 {{ detail.unit_price }} 元/瓶　应收 {{ detail.effective_should_receive }} 元</text>
    <text v-else>单价 {{ detail.unit_price }} 元/kg　应收 {{ detail.effective_should_receive }} 元</text>
-   <template v-for="group in [{name:'出瓶',rows:detail.out_items||[]},{name:'回瓶',rows:detail.back_items||[]}]" :key="group.name"><text class="title">{{ group.name }} {{ group.rows.length }} 瓶</text><text v-for="(r,i) in group.rows" :key="i">{{ r.bottle_no || r.bottleNo }}号　毛 {{ r.gross }}　皮 {{ r.tare }}　净 {{ r.net }} kg</text></template>
+   <template v-for="group in [{name:'出瓶',rows:detail.out_items||[]},{name:'回瓶',rows:detail.back_items||[]}]" :key="group.name"><text class="title">{{ group.name }} {{ group.rows.length }} 瓶</text><text v-for="(r,i) in group.rows" :key="i">{{ detail.price_unit === 'bottle' ? `${r.bottle_no || r.bottleNo}号` : `${r.bottle_no || r.bottleNo}号　毛 ${r.gross}　皮 ${r.tare}　净 ${r.net} kg` }}</text></template>
    <text v-for="r in (detail.back_items || []).filter(r => r.deferred_back_weigh)" :key="r.bottle_id">
     {{ r.bottle_no }} 号 · {{ r.station_back_weigh_status === 'completed' ? '回站实测毛重 ' + r.station_back_gross + ' kg，净重 ' + r.station_back_net + ' kg' : '待回站补称' }}
    </text>
    <!-- #ifdef APP-PLUS -->
    <PdaDeferredBackWeighView v-if="active && detail.mobile_back_weight_deferred" :sale="detail" :key="detail._id" @saved="open" />
    <AppButton v-if="detail.append_info && detail.settlement_mode !== 'customer_flow'" :disabled="printer.busy.value" @click="append(detail._id)">补录本单</AppButton>
-   <AppButton v-if="detail.settlement_mode !== 'customer_flow' && detail.price_unit === 'kg'" :disabled="printer.busy.value" @click="printer.print(detail._id)">{{ printer.busy.value ? '正在打印…' : '打印两联' }}</AppButton>
+   <AppButton v-if="detail.settlement_mode !== 'customer_flow' && ['kg', 'bottle'].includes(detail.price_unit)" :disabled="printer.busy.value" @click="printer.print(detail._id)">{{ printer.busy.value ? '正在打印…' : '打印两联' }}</AppButton>
    <!-- #endif -->
    <AppButton kind="outline" @click="detail=null">收起明细</AppButton>
   </view>

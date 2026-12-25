@@ -160,14 +160,24 @@ function normalizePolicy(raw = null) {
 	const enabled = raw?.enabled !== false
 	const mode = text(raw?.mode) === 'enforced' ? 'enforced' : 'shadow'
 	const cutoffDay = normalizeDay(raw?.cutoff_day)
+	const temporaryBypassBottleNos = Array.isArray(raw?.temporary_bypass_bottle_nos)
+		? [...new Set(raw.temporary_bypass_bottle_nos.map(normalizeBottleNo).filter(Boolean))]
+		: []
 	return {
 		enabled,
 		mode,
 		cutoff_day: cutoffDay,
 		bypass_legacy_anomaly_after_cutoff: enabled && mode === 'enforced' && raw?.bypass_legacy_anomaly_after_cutoff === true && Boolean(cutoffDay),
 		use_cycle_head_for_reweigh_guard: enabled && mode === 'enforced' && raw?.use_cycle_head_for_reweigh_guard === true,
-		require_filling_permit: raw?.require_filling_permit === true
+		require_filling_permit: raw?.require_filling_permit === true,
+		temporary_bypass_bottle_nos: temporaryBypassBottleNos
 	}
+}
+
+function isTemporaryBypassBottle(rawPolicy, bottleNo) {
+	const no = normalizeBottleNo(bottleNo)
+	if (!no) return false
+	return normalizePolicy(rawPolicy).temporary_bypass_bottle_nos.includes(no)
 }
 
 function shouldUseNewBottleGuard({ policy: rawPolicy, businessDay, head, isSupportedPhysicalFlow = true } = {}) {
@@ -412,6 +422,9 @@ function resolveSaleChannel(row, direction = 'sale_out', { sale = null, fromPda 
 	}
 	if (direction === 'sale_out' && src === 'filling_reweigh') {
 		return CHANNELS.PDA_LABEL
+	}
+	if (direction === 'sale_out' && src === 'temporary_bottle_bypass') {
+		return CHANNELS.UNKNOWN
 	}
 	if (src === 'web_manual' || src === 'manual') {
 		return CHANNELS.WEB_MANUAL
@@ -1287,13 +1300,14 @@ function transition(head, activeCycle, rawEvent, rawPolicy = DEFAULT_POLICY) {
 		const msg = currentState === STATES.ON_TRUCK_FULL
 			? `${event.bottle_no} 已在 ${head.plate || '其他车辆'} 车上，不能重复装车`
 			: `${event.bottle_no} 当前状态为「${stateLabel(currentState)}」，没有站内已复秤重瓶可供装车`
-		if (isEnforced) return reject(msg, 422, 'BOTTLE_CYCLE_INVALID_TRANSITION')
+		const tempBypassLoad = currentState !== STATES.ON_TRUCK_FULL && isTemporaryBypassBottle(policy, event.bottle_no)
+		if (isEnforced && !tempBypassLoad) return reject(msg, 422, 'BOTTLE_CYCLE_INVALID_TRANSITION')
 		warnings.push(msg)
 
-		// Shadow bootstrap for bottles filled before cycle engine activation
+		// Shadow bootstrap (or explicit temporary single-bottle bypass)
 		let closeCycle = null
 		const opened = createCycleDoc(event, {
-			origin: 'shadow_truck_load',
+			origin: tempBypassLoad ? 'temporary_bypass_truck_load' : 'shadow_truck_load',
 			state: STATES.ON_TRUCK_FULL,
 			previousCycleId: currentCycle ? currentCycle._id : text(head?.last_closed_cycle_id),
 			tareWeight: event.tare_weight ?? currentCycle?.tare_weight
@@ -1313,7 +1327,11 @@ function transition(head, activeCycle, rawEvent, rawPolicy = DEFAULT_POLICY) {
 		opened.loads.push(loadEntry)
 		opened.current_vehicle_id = event.vehicle_id
 		opened.current_plate = event.plate
-		recordAnomaly(opened, 'truck_load_from_unexpected_state', { from_state: currentState || 'none', at: event.at })
+		if (tempBypassLoad) {
+			recordBypass(opened, 'temporary_bypass_truck_load', { from_state: currentState || 'none', at: event.at })
+		} else {
+			recordAnomaly(opened, 'truck_load_from_unexpected_state', { from_state: currentState || 'none', at: event.at })
+		}
 		const openCycle = finalizeCycleForWrite(opened, event, eventKey, false)
 		if (currentCycle) {
 			currentCycle.status = CYCLE_STATUS.INTERRUPTED
@@ -1595,12 +1613,19 @@ function transition(head, activeCycle, rawEvent, rawPolicy = DEFAULT_POLICY) {
 		const msg = currentState === STATES.ON_TRUCK_FULL && !vehicleMatches
 			? `${event.bottle_no} 当前装在 ${head.plate} 车上，与本单车辆 ${event.plate || event.vehicle_id} 不一致`
 			: `${event.bottle_no} 当前状态为「${stateLabel(currentState)}」，不能直接办理销售出瓶`
-		if (isEnforced) return reject(msg, 422, 'BOTTLE_CYCLE_INVALID_TRANSITION')
+		const tempBypassSaleOut = currentState !== STATES.AT_CUSTOMER
+			&& !(currentState === STATES.ON_TRUCK_FULL && !vehicleMatches)
+			&& isTemporaryBypassBottle(policy, event.bottle_no)
+		if (isEnforced && !tempBypassSaleOut) return reject(msg, 422, 'BOTTLE_CYCLE_INVALID_TRANSITION')
 		warnings.push(msg)
 
-		// Shadow mode fallback: attach to existing AT_STATION_FULL cycle if present, else open shadow cycle
+		// Shadow mode or explicit temporary single-bottle bypass fallback
 		if (currentCycle && currentState === STATES.AT_STATION_FULL) {
-			recordAnomaly(currentCycle, 'sale_out_skipped_truck_load', { from_state: currentState, vehicle_id: event.vehicle_id, at: event.at })
+			if (tempBypassSaleOut) {
+				recordBypass(currentCycle, 'temporary_bypass_sale_out', { from_state: currentState, vehicle_id: event.vehicle_id, at: event.at })
+			} else {
+				recordAnomaly(currentCycle, 'sale_out_skipped_truck_load', { from_state: currentState, vehicle_id: event.vehicle_id, at: event.at })
+			}
 			currentCycle.sale_out = outEntry
 			currentCycle.current_customer_id = outEntry.delivery_customer_id
 			currentCycle.current_customer_name = event.customer_name
@@ -1617,7 +1642,7 @@ function transition(head, activeCycle, rawEvent, rawPolicy = DEFAULT_POLICY) {
 		}
 		let closeCycle = null
 		const opened = createCycleDoc(event, {
-			origin: 'shadow_sale_out',
+			origin: tempBypassSaleOut ? 'temporary_bypass_sale_out' : 'shadow_sale_out',
 			state: STATES.AT_CUSTOMER,
 			previousCycleId: currentCycle ? currentCycle._id : text(head?.last_closed_cycle_id),
 			tareWeight: event.tare_weight ?? currentCycle?.tare_weight
@@ -1625,7 +1650,11 @@ function transition(head, activeCycle, rawEvent, rawPolicy = DEFAULT_POLICY) {
 		opened.sale_out = outEntry
 		opened.current_customer_id = outEntry.delivery_customer_id
 		opened.current_customer_name = event.customer_name
-		recordAnomaly(opened, 'sale_out_from_unexpected_state', { from_state: currentState || 'none', at: event.at })
+		if (tempBypassSaleOut) {
+			recordBypass(opened, 'temporary_bypass_sale_out', { from_state: currentState || 'none', at: event.at })
+		} else {
+			recordAnomaly(opened, 'sale_out_from_unexpected_state', { from_state: currentState || 'none', at: event.at })
+		}
 		const openCycle = finalizeCycleForWrite(opened, event, eventKey, false)
 		if (currentCycle) {
 			currentCycle.status = CYCLE_STATUS.INTERRUPTED
@@ -2134,6 +2163,7 @@ module.exports = {
 	normalizeDay,
 	normalizeBottleNo,
 	normalizePolicy,
+	isTemporaryBypassBottle,
 	shouldUseNewBottleGuard,
 	shouldBypassLegacyAnomalyForBottle,
 	shouldBypassLegacyAnomaly,

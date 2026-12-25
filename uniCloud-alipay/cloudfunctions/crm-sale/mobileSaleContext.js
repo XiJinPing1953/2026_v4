@@ -24,8 +24,10 @@ function createMobileSaleContext({ db, resolveCustomerRefs, resolvePricing, hasP
       if (!refs.ok || !activeSaleCustomerChain(refs.chain)) data.issue = '客户或结算客户已停用或不可用'
       else {
         const price = resolvePricing(refs)
+        const terms = require('./mobileSaleTermsLocal').options(refs)
         data.customer = {
-          ...require('./mobileSaleTermsLocal').options(refs),
+          ...terms,
+          mobile_back_weight_deferred: price.priceUnit === 'bottle' ? true : terms.mobile_back_weight_deferred,
           _id: customerId, name: refs.deliveryCustomer.name,
           effective_settlement_customer_id: refs.billingCustomer._id, effective_settlement_customer_name: refs.billingCustomer.name,
           default_price_unit: price.priceUnit, default_unit_price: price.unitPrice, is_active: true

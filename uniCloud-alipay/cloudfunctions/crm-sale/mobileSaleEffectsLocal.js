@@ -91,7 +91,7 @@ async function authorizeMobileSaleEffect({ db, user, hasPagePermission, cloudFun
     const sale = first(await tx.collection(SALES).where({ _id: operation.sale_id }).limit(1).get())
     if (!sale || sale._id !== operation.sale_id || sale.created_by !== user._id
       || sale.mobile_create_operation_key !== operation._id || sale.mobile_create_state !== 'processing'
-      || sale.source !== 'mobile-sale-v1' || sale.biz_mode !== 'bottle' || sale.price_unit !== 'kg' || sale.settlement_mode !== 'sale'
+      || sale.source !== 'mobile-sale-v1' || sale.biz_mode !== 'bottle' || !['kg', 'bottle'].includes(sale.price_unit) || sale.settlement_mode !== 'sale'
       || sale.amount_received !== 0 || sale.apply_offset_credit !== false || sale.offset_enabled !== false
       || !text(sale.customer_id) || !matchesScope(cloudFunction, action, data, sale)) {
       await tx.rollback(); return denied()

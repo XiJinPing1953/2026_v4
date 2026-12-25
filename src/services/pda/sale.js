@@ -261,7 +261,7 @@ export function buildPdaSaleDraft(form = {}) {
 export function validatePdaBottleSaleForm(form = {}, customer = null) {
 	if (!normalizeText(form.date)) return { ok: false, msg: '请选择日期' }
 	if (!normalizeText(form.customerId)) return { ok: false, msg: '请先选择客户' }
-	const pricing = resolvePdaCustomerPricing(customer || { default_price_unit: 'kg', default_unit_price: form.unitPrice })
+	const pricing = resolvePdaCustomerPricing(customer || { default_price_unit: form.priceUnit || 'kg', default_unit_price: form.unitPrice })
 	if (!pricing.ok) return { ok: false, msg: pricing.msg }
 
 	const outRows = (form.outItems || []).filter((row) => normalizeBottleNo(row?.bottleNo || row?.bottle_no))
@@ -291,6 +291,7 @@ export function validatePdaBottleSaleForm(form = {}, customer = null) {
 		return { ok: false, msg: '回瓶方式已变化，请删除原回瓶后重新扫码' }
 	}
 	if (form.priceUnit === 'm3' && outRows.some(row => row.weightSource !== 'filling_reweigh')) return { ok:false, msg:'流量单出瓶请扫描灌装复秤码' }
+	if (form.priceUnit === 'bottle' && outRows.some(row => !['filling_reweigh', 'temporary_bottle_bypass'].includes(row.weightSource))) return { ok: false, msg: '按瓶出售出瓶缺少本轮有效灌装复秤记录' }
 	const invalidBack = backItems.find((row) => !normalizeBackRow(row))
 	if (invalidBack) {
 		return { ok: false, msg: '回瓶行需填写有效瓶号，并完成毛重、皮重、净重称重闭环' }
@@ -339,6 +340,7 @@ export function buildMobileSalePayload(form, options = {}) {
 			const source = rows.find((item) => normalizeBottleNo(item.bottleNo) === row.bottle_no)
 			// Labels use the verified filling proof, not BLE session/sample placeholders.
 			if (source?.weightSource === 'deferred_back_scan') return { ...row, weight_source: 'deferred_back_scan' }
+			if (source?.weightSource === 'temporary_bottle_bypass') return { ...row, weight_source: 'temporary_bottle_bypass' }
 			if (source?.weightSource === 'filling_reweigh') return {
 				...row, weight_source: 'filling_reweigh', filling_label_token: source.fillingLabelToken || ''
 			}

@@ -1,5 +1,5 @@
 import { sameWeighDisplay } from '@/services/pda/weighStatus'
-import { parseFillingLabel, resolveFillingLabel } from '@/services/pda/fillingLabel'
+import { parseFillingLabel, resolveFillingLabel, resolveLatestFillingByBottle } from '@/services/pda/fillingLabel'
 import { driverBottleCheck } from '@/services/pda/driverSaleFeedback'
 import { usePdaSalePrinter } from '@/composables/pda/usePdaSalePrinter'
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
@@ -58,12 +58,28 @@ export function usePdaNativeSale({ locate, stopLocation }) {
 	const locked = computed(() => submissionLocked.value || sale.vehicleRevoked.value || !ownerMatches() || !canCreate.value)
 	let epoch = 0
 	let lifecycle = 0
+	let busyOwner = null
 	let locationSession = 0
 	let locationContextGeneration = 0
 	let stopping = Promise.resolve()
 	let permissionTicket = null
 	let measurement = null
 	let boundDevice = null
+	function beginBusy(owner = Symbol('busy')) {
+		busyOwner = owner
+		busy.value = true
+		return owner
+	}
+	function endBusy(owner) {
+		if (busyOwner === owner) {
+			busyOwner = null
+			busy.value = false
+		}
+	}
+	function releaseBusy() {
+		busyOwner = null
+		busy.value = false
+	}
 	const autoWeight = createAutoReweighWeight()
 	const captureMinimum = ref(0)
 	try {
@@ -84,7 +100,12 @@ export function usePdaNativeSale({ locate, stopLocation }) {
 		sale.draftStep.value = next === 4 ? 3 : next === 1 ? 1 : 2
 		currentId.value = populated(next === 3 ? 'back' : 'out').find(row => !isNativeSaleRowWeighed(row, next === 3 ? 'back' : 'out'))?.rowId || ''
 		error.value = ''
-		message.value = next === 2 ? '扫描出瓶，称好后再扫下一瓶' : next === 3 ? '扫描回瓶，称好后再扫下一瓶' : ''
+		const isBottleSale = form.value.priceUnit === 'bottle'
+		message.value = next === 2
+			? (isBottleSale ? '扫瓶码或手输瓶号登记出瓶' : '扫描出瓶，称好后再扫下一瓶')
+			: next === 3
+				? (isBottleSale ? '扫瓶码或手输瓶号登记回瓶' : '扫描回瓶，称好后再扫下一瓶')
+				: ''
 	}
 	function beginRow(row) {
 		freeze()
@@ -153,10 +174,11 @@ export function usePdaNativeSale({ locate, stopLocation }) {
 		if (unfinished) { currentId.value = unfinished.rowId; return fail(`请先称好 ${unfinished.bottleNo} 号瓶；不需要这瓶时可删除`) }
 		let label = null
 		try { label = scanned && direction.value === 'out' ? parseFillingLabel(value) : null } catch (cause) { return fail(cause.message) }
+		const isBottleSale = form.value.priceUnit === 'bottle'
 		const deferred = direction.value === 'back' && form.value.mobileBackWeightDeferred
-		if (deferred && !scanned) return fail('回站补称的回瓶请扫码登记')
+		if (deferred && !scanned && !isBottleSale) return fail('回站补称的回瓶请扫码登记')
 		if (direction.value === 'out' && form.value.priceUnit === 'm3' && !label) return fail('流量单请扫描灌装复秤码')
-		if (!deferred && !label && !snapshot.value.is_connected && !rows.value.some(weighed)) return fail('请先连接吊秤')
+		if (!deferred && !label && !(direction.value === 'out' && isBottleSale) && !snapshot.value.is_connected && !rows.value.some(weighed)) return fail('请先连接吊秤')
 		autoWeight.interrupt()
 		const ticket = context()
 		const locationSource = scanned
@@ -202,7 +224,8 @@ export function usePdaNativeSale({ locate, stopLocation }) {
 		} catch (cause) {
 			locationPromise = Promise.resolve(createPdaScanLocationFailure(cause, locationStartedAt, locationSource))
 		}
-		busy.value = true; error.value = ''
+		const busyToken = beginBusy()
+		error.value = ''
 		try {
 			let confirmed = null
 			if (label) {
@@ -228,10 +251,29 @@ export function usePdaNativeSale({ locate, stopLocation }) {
 			if (existing) {
 				if (existing.rowId !== currentId.value) freeze()
 				currentId.value = existing.rowId
-				message.value = deferred ? '该瓶已登记' : `${existing.bottleNo} 号：这瓶已称过，需要修改请点重新称重`
+				message.value = (deferred || isBottleSale) ? `${existing.bottleNo} 号瓶已登记` : `${existing.bottleNo} 号：这瓶已称过，需要修改请点重新称重`
 				return true
 			}
-			if (!deferred && !label && !snapshot.value.is_connected) return fail('请先连接吊秤')
+			let tempBypassOut = false
+			if (direction.value === 'out' && isBottleSale && !confirmed) {
+				const latest = await resolveLatestFillingByBottle({ bottle_no: bottle.bottle_no, bottle_id: bottle._id }, { shouldContinue: () => same(ticket) })
+				if (!same(ticket) || latest?.code === 499) return false
+				if (latest?.code === 0 && latest.data) {
+					if (latest.data.temporary_bypass === true) {
+						tempBypassOut = true
+					} else {
+						if (Number(latest.data.tare_weight) !== Number(bottle.tare_weight)) {
+							return fail(`${bottle.bottle_no} 号瓶档案皮重与灌装复秤记录不一致，请先核对档案或联系办公室电脑端补录`)
+						}
+						confirmed = latest.data
+					}
+				} else {
+					return fail(latest?.msg || `${bottle.bottle_no} 号瓶缺少本轮有效灌装复秤记录，请先在站内完成灌装复秤，或联系办公室电脑端补录`)
+				}
+			}
+			if (!deferred && !confirmed && !tempBypassOut && !snapshot.value.is_connected) {
+				return fail('请先连接吊秤')
+			}
 			const reservation = await sale.claimVehicle()
 			if (!same(ticket) || sale.contextIssue.value) return false
 			if (reservation.code !== 0) return fail(reservation.msg || '本车资料正在同步')
@@ -244,6 +286,10 @@ export function usePdaNativeSale({ locate, stopLocation }) {
 			if (deferred) {
 				const tare = String(bottle.tare_weight)
 				rowsFor(type)[index] = { ...row, tare, gross: tare, net: '0', grossMeasured: '', weightSource: 'deferred_back_scan' }
+			} else if (tempBypassOut) {
+				const tareNum = Number(bottle.tare_weight)
+				const grossNum = Math.round((tareNum + 0.5) * 10) / 10
+				rowsFor(type)[index] = { ...row, tare: String(tareNum), gross: String(grossNum), net: '0.5', grossMeasured: '', tareSource: 'bottle_profile', weightSource: 'temporary_bottle_bypass', fillingLabelToken: '', weightSampledAt: null, scaleSessionId: '', scaleStableSeq: 0 }
 			} else if (confirmed) {
 				rowsFor(type)[index] = { ...row, gross:String(confirmed.gross_weight), tare:String(confirmed.tare_weight), net:String(confirmed.net_weight), grossMeasured:String(confirmed.gross_weight), tareSource:'filling_reweigh', weightSource:'filling_reweigh', fillingLabelToken:confirmed.label_token, weightSampledAt:null, scaleSessionId:'', scaleStableSeq:0 }
 			}
@@ -269,8 +315,12 @@ export function usePdaNativeSale({ locate, stopLocation }) {
 			if (deferred) {
 				currentId.value = row.rowId
 				message.value = row.bottleNo + ' 号瓶已登记，待回站补称'
+			} else if (tempBypassOut) {
+				currentId.value = row.rowId
+				message.value = `${row.bottleNo} 号瓶已登记出瓶（临时放行，待补录复秤）`
 			} else if (confirmed) {
-				currentId.value = row.rowId; message.value = `${row.bottleNo} 号瓶：已用充装复秤重量`
+				currentId.value = row.rowId
+				message.value = isBottleSale ? `${row.bottleNo} 号瓶已登记出瓶` : `${row.bottleNo} 号瓶：已用充装复秤重量`
 			} else {
 				if (!snapshot.value.is_connected) { currentId.value = row.rowId; return fail('吊秤已断开，请连接后重新称重') }
 				beginRow(rowsFor(type)[index])
@@ -279,7 +329,7 @@ export function usePdaNativeSale({ locate, stopLocation }) {
 		} catch (cause) { if (same(ticket)) fail(cause.message || '查瓶失败，请重试'); return false }
 		finally {
 			if (!boundLocationRow) lookupAborted = true
-			busy.value = false
+			endBusy(busyToken)
 		}
 	}
 	function canAttachLocation(locationTicket) {
@@ -335,7 +385,8 @@ export function usePdaNativeSale({ locate, stopLocation }) {
 		if ([2, 3].includes(step.value)) return chooseBottle(payload.rawText, true)
 		if (step.value !== 1) return
 		const ticket = context()
-		busy.value = true; error.value = ''
+		const busyToken = beginBusy()
+		error.value = ''
 		try {
 			const result = await resolvePdaCustomerByQrCode(payload.rawText)
 			if (!same(ticket)) return
@@ -343,7 +394,7 @@ export function usePdaNativeSale({ locate, stopLocation }) {
 			sale.applySelectedCustomer(result.data)
 			message.value = `已选择 ${result.data.name}`
 		} catch (cause) { if (same(ticket)) fail(cause.message || '扫码查客户失败') }
-		finally { busy.value = false }
+		finally { endBusy(busyToken) }
 	}
 	async function reweigh(row) {
 		if (!editable() || !rows.value.some(item => item.rowId === row.rowId)) return false
@@ -358,7 +409,7 @@ export function usePdaNativeSale({ locate, stopLocation }) {
 	async function remove(row) {
 		if (!editable()) return false
 		const ticket = context()
-		busy.value = true
+		const busyToken = beginBusy()
 		try {
 			if (!await confirm('删除这只瓶？', `删除 ${row.bottleNo} 号瓶的本单记录，其他瓶保留。`) || !same(ticket) || locked.value) return false
 			const index = rowsFor(direction.value).findIndex(item => item.rowId === row.rowId)
@@ -370,7 +421,7 @@ export function usePdaNativeSale({ locate, stopLocation }) {
 			if (last) sale.restartContext()
 			error.value = ''; message.value = '已删除，可继续扫码'
 			return true
-		} finally { busy.value = false }
+		} finally { endBusy(busyToken) }
 	}
 	async function go(next) {
 		if (!editable() || next < (form.value.appendSource ? 2 : 1) || next > 4) return false
@@ -402,7 +453,9 @@ export function usePdaNativeSale({ locate, stopLocation }) {
 	}
 	async function connect(forcePick = false) {
 		if (!editable()) return false
-		freeze(); busy.value = true; error.value = ''
+		freeze()
+		const busyToken = beginBusy()
+		error.value = ''
 		const ticket = context()
 		try {
 			await stopping
@@ -437,15 +490,16 @@ export function usePdaNativeSale({ locate, stopLocation }) {
 		} catch (cause) { if (same(ticket)) fail(cause.message || '连接失败'); return false }
 		finally {
 			if (permissionTicket === ticket) permissionTicket = null
-			if (!ticket.cancelled) busy.value = false
+			if (!ticket.cancelled) endBusy(busyToken)
 		}
 	}
 	async function disconnect() {
 		if (!editable()) return
-		freeze(); busy.value = true
+		freeze()
+		const busyToken = beginBusy()
 		stopping = Promise.allSettled([stopping, scale.stop()])
 		try { await stopping; message.value = '吊秤已断开，已称重量保留' }
-		finally { busy.value = false }
+		finally { endBusy(busyToken) }
 	}
 	async function save(retry = false) {
 		if (!active.value || !ownerMatches() || !canCreate.value || busy.value || sale.submitting.value || printer.busy.value) return false
@@ -455,14 +509,14 @@ export function usePdaNativeSale({ locate, stopLocation }) {
 		if (!retry && !form.value.appendSource && !sale.submissionFrozen.value) {
 			const today = todayDate()
 			if (form.value.date && today && form.value.date !== today) {
-				busy.value = true
+				const busyToken = beginBusy()
 				let confirmedDate = false
 				try {
 					confirmedDate = await confirm(
 						'销售日期不是今天',
 						`当前销售日期为 ${form.value.date}，今天是 ${today}。如果这是今天现场送气，请点取消并改为今天；确认要按 ${form.value.date} 保存吗？`
 					)
-				} finally { busy.value = false }
+				} finally { endBusy(busyToken) }
 				if (!confirmedDate || !same(ticket)) return false
 			}
 		}
@@ -474,10 +528,10 @@ export function usePdaNativeSale({ locate, stopLocation }) {
 		if (result?.error_code === 'MOBILE_SALE_REVALIDATION_CHANGED') changes.value = result.data?.changes || []
 		const warnings = result?.data?.warning_items || result?.data?.warnings || []
 		if (result?.code === 409 && result?.data?.confirmable === true && warnings.length) {
-			busy.value = true
+			const busyToken = beginBusy()
 			try {
 				if (await confirm('核对本次瓶号', driverBottleCheck(warnings)) && same(ticket)) result = await sale.submit({ confirmedWarnings: true })
-			} finally { busy.value = false }
+			} finally { endBusy(busyToken) }
 		}
 		if (result?.code !== 0) fail(result?.msg || '保存结果待确认，请查询结果')
 		return result?.code === 0
@@ -501,19 +555,19 @@ export function usePdaNativeSale({ locate, stopLocation }) {
 	async function discard() {
 		if (!active.value || busy.value) return
 		const ticket = context()
-		busy.value = true
+		const busyToken = beginBusy()
 		try {
 			if (await confirm('放弃未提交的草稿？', '草稿中的客户和称重记录将清空。') && same(ticket)) {
 				if (await sale.discardDraft()) selectStep(1)
 				else fail('这单已有提交记录，请继续这单并查询保存结果')
 			}
-		} finally { busy.value = false }
+		} finally { endBusy(busyToken) }
 	}
 	async function startAppend(id, refresh = false) {
 		if (!active.value || !ownerMatches() || !canCreate.value || busy.value || printer.busy.value) return false
 		const session = lifecycle
 		const current = () => active.value && ownerMatches() && lifecycle === session
-		busy.value = true
+		const busyToken = beginBusy()
 		try {
 			const result = await sale.openAppend(id, current, refresh)
 			if (!current()) return false
@@ -522,7 +576,7 @@ export function usePdaNativeSale({ locate, stopLocation }) {
 			selectStep(refresh ? step.value : 2)
 			return true
 		} catch (cause) { if (current()) fail(cause.message || '原单读取失败，请重试'); return false }
-		finally { busy.value = false }
+		finally { endBusy(busyToken) }
 	}
 	async function nextSale() {
 		if (!active.value || busy.value || printer.busy.value || !await sale.startNewSale()) return false
@@ -549,8 +603,8 @@ export function usePdaNativeSale({ locate, stopLocation }) {
 			// must neither connect nor release the busy flag of the next page visit.
 			permissionTicket.cancelled = true
 			permissionTicket = null
-			busy.value = false
 		}
+		releaseBusy()
 		sale.setForeground(false)
 		locationSession++
 		markPendingLocationsFailed(PDA_LOCATION_ERROR_INTERRUPTED_BACKGROUND, '定位未完成（页面已切后台）')

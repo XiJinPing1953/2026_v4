@@ -14,7 +14,7 @@ const reject = (message, code = 409) => { throw Object.assign(new Error(message)
 function eligible(user, sale, now = Date.now()) {
   const bound = user?.mobile_sale_defaults
   return Boolean(sale && sale.created_by === user._id && sale.mobile_create_operation_key && sale.source === 'mobile-sale-v1'
-    && sale.biz_mode === 'bottle' && sale.price_unit === 'kg' && sale.settlement_mode === 'sale'
+    && sale.biz_mode === 'bottle' && ['kg', 'bottle'].includes(sale.price_unit) && sale.settlement_mode === 'sale'
     && sale.date === day(now) && Number.isFinite(sale.created_at) && day(sale.created_at) === sale.date
     && bound?.vehicle_id && bound.vehicle_id === sale.vehicle_id && bound.vehicle_no && bound.vehicle_no === sale.car_no
     && !(user.mobile_sale_pending_vehicle?.apply_by > 0 && user.mobile_sale_pending_vehicle.apply_by <= now)
@@ -87,8 +87,8 @@ function createHandler({ db, writeSaleSource, mobile, resolveCustomerRefs, flowW
     if (Number(sale.amount_received) || Number(sale.rounding_amount) || sale.apply_offset_credit || sale.offset_enabled
       || sale.payment_status !== 'unpaid' || (sale.offset_use_revision && sale.offset_use_status !== 'completed')) reject('原单已有结算或冲抵记录，请先核对账务')
     const outRows = normalizeRows(input.outRows, '出瓶'), backRows = normalizeRows(input.backRows, '回瓶')
-    if ([...outRows, ...backRows].some(row => !['ble_scale', 'filling_reweigh', 'deferred_back_scan'].includes(row.weight_source))) reject('补录瓶缺少 PDA 称重记录', 400)
-    const delta = { outRows, backRows, depositRows: [], base: { mobileBackWeightDeferred: sale.mobile_back_weight_deferred } }
+    if ([...outRows, ...backRows].some(row => !['ble_scale', 'filling_reweigh', 'deferred_back_scan', 'temporary_bottle_bypass'].includes(row.weight_source))) reject('补录瓶缺少 PDA 称重记录', 400)
+    const delta = { outRows, backRows, depositRows: [], base: { date: sale.date, priceUnit: sale.price_unit, mobileBackWeightDeferred: sale.mobile_back_weight_deferred } }
     const preview = await previewPickups(db, user, sale, backRows, resolveCustomerRefs)
     const patch = merge(sale, outRows, backRows, preview.numbers)
     const customerId = sale.delivery_customer_id || sale.customer_id
@@ -130,7 +130,7 @@ function createHandler({ db, writeSaleSource, mobile, resolveCustomerRefs, flowW
           if ((direction === 'back' && bottle.current_customer_id !== (preview.numbers.get(no(row)) || customerId)) || (direction === 'out' && bottle.current_customer_id)) reject(row.bottle_no + ' 号瓶的当前归属与本次补录不符')
         }
       }
-      const addedProofs = await mobile.lockLabelProofs(tx, proofs)
+      const addedProofs = await mobile.lockLabelProofs(tx, proofs, sale.date)
       if (addedProofs.length) after.mobile_filling_label_sources = [...(sale.mobile_filling_label_sources || []), ...addedProofs]
       // Allocation writers share the original sale/source transaction boundary.
       const accountingTx = { command: db.command, collection: name => tx.collection(name) }

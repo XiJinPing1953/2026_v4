@@ -86,11 +86,13 @@ function normalizePayload(raw = {}) {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) fail('销售内容无效')
   const base = raw.base || {}
   const flow = base.priceUnit === 'm3' && base.settlementMode === 'customer_flow'
+  const bottleUnit = base.priceUnit === 'bottle'
   if (base.bizMode !== 'bottle' || base.paymentMethod !== 'on_account' ||
-      !(flow ? ['unpaid','paid'].includes(base.paymentStatus) : base.priceUnit === 'kg' && base.settlementMode === 'sale' && base.paymentStatus === 'unpaid')) fail('手机销售仅支持瓶装 kg 挂账或流量结算')
+      !(flow ? ['unpaid','paid'].includes(base.paymentStatus) : ['kg', 'bottle'].includes(base.priceUnit) && base.settlementMode === 'sale' && base.paymentStatus === 'unpaid')) fail('手机销售仅支持瓶装 kg/瓶 挂账或流量结算')
   for (const key of ['mobileBackWeightDeferred','mobileHidePriceOnReceipt']) {
     if (base[key] !== undefined && typeof base[key] !== 'boolean') fail('手机销售选项无效')
   }
+  if (bottleUnit && base.mobileBackWeightDeferred !== true) fail('按瓶出售回瓶须启用回站补称模式')
   if (Number(base.amountReceived) !== 0 || Number(base.roundingAmount || 0) !== 0 || base.applyOffsetCredit || base.offsetEnabled || (raw.agentSaleRows || []).length) fail('手机销售不支持收款、抹零或抵扣设置')
   const date = text(base.date)
   if (!/^\d{4}-\d{2}-\d{2}$/.test(date) || !Number.isFinite(Date.parse(`${date}T00:00:00Z`)) || new Date(`${date}T00:00:00Z`).toISOString().slice(0, 10) !== date) fail('销售日期无效')
@@ -346,6 +348,20 @@ function createService({ db, createSale, verifyFillingLabel, resolveCustomerRefs
   }
   async function verifyRows(payload, token) {
     if (payload.base.priceUnit === 'm3' && payload.outRows.some(row => row.weight_source !== 'filling_reweigh')) fail('流量单出瓶须扫描灌装复秤码')
+    if (payload.base.priceUnit === 'bottle' && payload.outRows.some(row => !['filling_reweigh', 'temporary_bottle_bypass'].includes(row.weight_source))) {
+      fail('按瓶出售出瓶须具备本轮有效灌装复秤记录')
+    }
+    const bypassRows = payload.outRows.filter(row => row.weight_source === 'temporary_bottle_bypass')
+    if (bypassRows.length) {
+      if (payload.base.priceUnit !== 'bottle') fail('仅按瓶出售允许临时放行出瓶')
+      const cycleStore = require('./bottleCycleStoreLocal')
+      const policy = await cycleStore.readPolicy(db)
+      for (const row of bypassRows) {
+        if (!cycleStore.core.isTemporaryBypassBottle(policy, row.bottle_no)) {
+          fail(`${row.bottle_no} 号瓶未在临时放行名单中，须先完成灌装复秤`, 409, 'BOTTLE_CYCLE_BLOCKED')
+        }
+      }
+    }
     const deferred = payload.base?.mobileBackWeightDeferred === true
     for (const row of payload.backRows) {
       if (deferred !== (row.weight_source === 'deferred_back_scan')) fail('回瓶称重方式与原单或客户配置不符')
@@ -355,6 +371,7 @@ function createService({ db, createSale, verifyFillingLabel, resolveCustomerRefs
       if (deferred && payload.backRows.includes(row)) continue
       if (row.weight_source === 'deferred_back_scan') fail('仅延期回瓶允许扫码免称')
       if (row.weight_source === 'filling_reweigh') continue
+      if (row.weight_source === 'temporary_bottle_bypass' && payload.outRows.includes(row)) continue
       if (!['web_ble', 'ble_scale'].includes(row.weight_source) || !row.scale_session_id
         || !(row.weight_sampled_at > 0) || !Number.isSafeInteger(row.scale_stable_seq) || row.scale_stable_seq <= 0) {
         fail(`钢瓶 ${row.bottle_no} 缺少有效称重来源或采集依据，请重新称重`)
@@ -383,7 +400,8 @@ function createService({ db, createSale, verifyFillingLabel, resolveCustomerRefs
       if (/^\d{4}-\d{2}-\d{2}$/.test(fillingDay) && /^\d{4}-\d{2}-\d{2}$/.test(saleDate) && saleDate < fillingDay) {
         fail(`钢瓶 ${proof.bottle_no} 的销售日期（${saleDate}）早于灌装日期（${fillingDay}），请核对销售日期`, 400, 'MOBILE_SALE_STALE_DATE')
       }
-      const newer = first(await tx.collection('crm_fillings').where({ bottle_no:proof.bottle_no, created_at:db.command.gt(source.created_at) }).limit(1).get())
+      const bottleFilter = /^\d+$/.test(String(proof.bottle_no || '')) ? db.command.in([String(proof.bottle_no), Number(proof.bottle_no)]) : proof.bottle_no
+      const newer = first(await tx.collection('crm_fillings').where({ bottle_no: bottleFilter, created_at: db.command.gt(source.created_at) }).limit(1).get())
       if (newer) fail('这只瓶已有新的充装，请重新扫码或称重',409,'FILLING_LABEL_INVALID')
       proof.filling_time = fillingPrintTime(source)
     }
@@ -437,7 +455,7 @@ function createService({ db, createSale, verifyFillingLabel, resolveCustomerRefs
           await applyPickupSale(tx, db.command, null, doc, saleId, user, payload.backRows, resolveCustomerRefs, pickupPreview)
           assertTxWithinBudget(deadlineMs, '手机销售闭环写入前')
           const pdaRows = [...(doc.out_items || []), ...(doc.back_items || [])]
-          const isNativePda = Boolean(pdaRows.length && pdaRows.every(r => ['ble_scale', 'filling_reweigh', 'deferred_back_scan'].includes(r.weight_source)))
+          const isNativePda = Boolean(pdaRows.length && pdaRows.every(r => ['ble_scale', 'filling_reweigh', 'deferred_back_scan', 'temporary_bottle_bypass'].includes(r.weight_source)))
           await applySaleCycleInTx(tx, db.command, null, doc, saleId, {
             fromPda: isNativePda,
             operatorId: user._id,

@@ -216,6 +216,7 @@ function createCycleAdminOps({ db, recordLog }) {
 					bypass_legacy_anomaly_after_cutoff: updated.bypass_legacy_anomaly_after_cutoff,
 					use_cycle_head_for_reweigh_guard: updated.use_cycle_head_for_reweigh_guard,
 					require_filling_permit: updated.require_filling_permit,
+					temporary_bypass_bottle_nos: updated.temporary_bypass_bottle_nos || [],
 					revision: updated.revision,
 					reason: updated.reason
 				},

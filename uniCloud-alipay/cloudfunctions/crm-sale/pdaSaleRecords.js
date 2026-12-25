@@ -41,6 +41,9 @@ function createService({ db, isAdmin, hiddenIds, amounts, mentionsHidden, append
     if (doc.mobile_hide_price_on_receipt && !(Array.isArray(data.client_capabilities) && data.client_capabilities.includes('hide_price_receipt_v1'))) {
       return { code: 426, msg: '请升级手机端后再查看或补打此单' }
     }
+    if (doc.price_unit === 'bottle' && !(Array.isArray(data.client_capabilities) && data.client_capabilities.includes('bottle_sale_v1'))) {
+      return { code: 426, msg: '请升级手机端后再查看或补打此单' }
+    }
     // Project the exact authorized snapshot. Do not call getV2: it may reconcile
     // background processing and re-read a sale whose vehicle changed meanwhile.
     const calculated = amounts(doc)

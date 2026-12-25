@@ -44,7 +44,7 @@
 			</view>
 			<view v-if="form.appendSource" class="notice">
 				<text class="strong">补录本单 · {{ form.customerName }}</text>
-				<text>原单 {{ form.appendSource.id }}<text v-if="!form.mobileHidePriceOnReceipt">　单价 {{ form.unitPrice }} 元/kg</text></text>
+				<text>原单 {{ form.appendSource.id }}<text v-if="!form.mobileHidePriceOnReceipt">　单价 {{ form.unitPrice }} {{ bottleSale ? '元/瓶' : '元/kg' }}</text></text>
 				<view v-if="step === 2 || step === 3" class="buttons">
 					<AppButton :kind="step === 2 ? 'primary' : 'outline'" :disabled="busy || locked" @click="changeStep(2)">补出瓶</AppButton>
 					<AppButton :kind="step === 3 ? 'primary' : 'outline'" :disabled="busy || locked" @click="changeStep(3)">补回瓶</AppButton>
@@ -57,7 +57,9 @@
 					<view v-if="selectedCustomer" class="customer">
 						<text class="strong">{{ selectedCustomer.name }}</text>
 						<text v-if="selectedCustomer.contact || selectedCustomer.phone">{{ selectedCustomer.contact }} {{ selectedCustomer.phone }}</text>
-						<text v-if="flow">按 m³ 流量结算，出瓶扫灌装复秤码，不打印小票</text><text v-else>单价 {{ form.unitPrice || '未设置' }} 元/kg</text>
+						<text v-if="flow">按 m³ 流量结算，出瓶扫灌装复秤码，不打印小票</text>
+						<text v-else-if="bottleSale">按瓶出售 · 单价 {{ form.unitPrice || '未设置' }} 元/瓶（扫瓶码或手输瓶号出回瓶，小票不显示公斤）</text>
+						<text v-else>单价 {{ form.unitPrice || '未设置' }} 元/kg</text>
 					</view>
 					<text v-if="!selectedCustomer" class="customer-line">请先选择档案客户</text>
 					<text v-if="sale.termsNotice.value" class="customer-line">{{ sale.termsNotice.value }}</text>
@@ -80,45 +82,46 @@
 				</view>
 			</template>
 			<template v-else-if="step === 2 || step === 3">
-				<view class="direction-heading"><text class="strong">{{ directionLabel }}</text><text>已称 {{ completeCount }} 瓶</text></view>
+				<view class="direction-heading"><text class="strong">{{ directionLabel }}</text><text>{{ deferred || bottleSale ? `已登记 ${completeCount} 瓶` : `已称 ${completeCount} 瓶` }}</text></view>
 				<text class="customer-line">客户：{{ form.customerName }}</text>
-				<text v-if="deferred" class="notice">扫码登记回瓶，结算净重为 0 kg。回站后补称。</text>
+				<text v-if="deferred" class="notice">{{ bottleSale ? '扫瓶码或手输瓶号登记回瓶，回站后补称余气。' : '扫码登记回瓶，结算净重为 0 kg。回站后补称。' }}</text>
+				<text v-else-if="bottleSale && direction === 'out'" class="notice">扫瓶码或手输瓶号登记出瓶，无需连接吊秤。</text>
 				<text v-else-if="flow && direction === 'out'" class="notice">请扫描灌装复秤码，核对出瓶重量。</text>
 				<PdaWeighScale v-else :minimum-weight="captureMinimum" :snapshot="snapshot" :selected="Boolean(current)" :captured="Boolean(current && weighed(current))" :locked-sample="Boolean(current && weighed(current))" :gross="current?.gross" :tare="current?.tare" :positive-net="direction === 'out'" :busy="busy" :disabled="locked" @connect="connect" @disconnect="disconnect" />
 				<view class="current-bottle" aria-live="polite">
 					<text class="strong">{{ current ? `${current.bottleNo} 号瓶` : `请扫描${directionLabel}` }}</text>
-					<text v-if="current" :class="['weigh-label', weighed(current) ? 'weigh-label--ready' : 'weigh-label--pending']">{{ weighed(current) ? (deferred ? '待回站补称' : '已称好') : '还没称好' }}</text>
+					<text v-if="current" :class="['weigh-label', weighed(current) ? 'weigh-label--ready' : 'weigh-label--pending']">{{ weighed(current) ? (deferred ? '待回站补称' : bottleSale ? '已登记' : current.weightSource === 'filling_reweigh' ? '已带入复秤' : '已称好') : '还没称好' }}</text>
 					<text v-if="error" class="error" role="alert">{{ driverSaleFeedback(error) }}</text>
 					<text v-else-if="message">{{ driverSaleFeedback(message) }}</text>
-					<view v-if="current && weighed(current)" class="weights"><text>毛重 {{ current.gross }}</text><text>皮重 {{ current.tare }}</text><text>净重 {{ current.net }} kg</text></view>
-					<view v-if="current" class="buttons"><AppButton v-if="!deferred && !flow" kind="outline" :disabled="busy || locked" @click="reweigh(current)">重新称重</AppButton><AppButton kind="ghost" :disabled="busy || locked" @click="remove(current)">删除</AppButton></view>
+					<view v-if="!bottleSale && current && weighed(current)" class="weights"><text>毛重 {{ current.gross }}</text><text>皮重 {{ current.tare }}</text><text>净重 {{ current.net }} kg</text></view>
+					<view v-if="current" class="buttons"><AppButton v-if="!deferred && !flow && !bottleSale" kind="outline" :disabled="busy || locked" @click="reweigh(current)">重新称重</AppButton><AppButton kind="ghost" :disabled="busy || locked" @click="remove(current)">删除</AppButton></view>
 				</view>
-				<view class="buttons"><AppButton v-if="!deferred && !flow" kind="ghost" :disabled="busy || locked" @click="toggleManual">{{ manualOpen ? '取消手输' : '手输瓶号' }}</AppButton><AppButton v-if="rows.length" kind="outline" @click="recordsOpen = !recordsOpen">本单 {{ rows.length }} 瓶 {{ recordsOpen ? '收起' : '查看' }}</AppButton></view>
-				<view v-if="manualOpen && !deferred && !flow" class="manual-bottle">
+				<view class="buttons"><AppButton v-if="(!deferred || bottleSale) && !flow" kind="ghost" :disabled="busy || locked" @click="toggleManual">{{ manualOpen ? '取消手输' : '手输瓶号' }}</AppButton><AppButton v-if="rows.length" kind="outline" @click="recordsOpen = !recordsOpen">本单 {{ rows.length }} 瓶 {{ recordsOpen ? '收起' : '查看' }}</AppButton></view>
+				<view v-if="manualOpen && (!deferred || bottleSale) && !flow" class="manual-bottle">
 					<PdaBottleSuggestField v-model="bottleInput" focus label="瓶号" placeholder="输入钢瓶编号" :disabled="busy || locked" @select="selectManualBottle" @confirm="addManualBottle">
 						<template #action><AppButton :disabled="busy || locked || !bottleInput.trim()" @click="addManualBottle">确认瓶号</AppButton></template>
 					</PdaBottleSuggestField>
 				</view>
 				<view v-if="recordsOpen && rows.length" class="bottle-list">
 					<view v-for="row in rows" :key="row.rowId" :class="['bottle-row', row.rowId === currentId && 'bottle-row--current']">
-						<view class="row-heading"><text class="strong">{{ row.bottleNo }} 号</text><text :class="['weigh-label', weighed(row) ? 'weigh-label--ready' : 'weigh-label--pending']">{{ weighed(row) ? (deferred ? '待回站补称' : '已称好') : '还没称好' }}</text></view>
-						<view class="weights"><text>毛重 {{ row.gross || '—' }}</text><text>皮重 {{ row.tare || '—' }}</text><text>净重 {{ row.net || '—' }} kg</text></view>
-						<view class="buttons"><AppButton v-if="!deferred && !flow" kind="outline" :disabled="busy || locked" @click="reweigh(row)">重新称重</AppButton><AppButton kind="ghost" :disabled="busy || locked" @click="remove(row)">删除</AppButton></view>
+						<view class="row-heading"><text class="strong">{{ row.bottleNo }} 号</text><text :class="['weigh-label', weighed(row) ? 'weigh-label--ready' : 'weigh-label--pending']">{{ weighed(row) ? (deferred ? '待回站补称' : bottleSale ? '已登记' : row.weightSource === 'filling_reweigh' ? '已带入复秤' : '已称好') : '还没称好' }}</text></view>
+						<view v-if="!bottleSale" class="weights"><text>毛重 {{ row.gross || '—' }}</text><text>皮重 {{ row.tare || '—' }}</text><text>净重 {{ row.net || '—' }} kg</text></view>
+						<view class="buttons"><AppButton v-if="!deferred && !flow && !bottleSale" kind="outline" :disabled="busy || locked" @click="reweigh(row)">重新称重</AppButton><AppButton kind="ghost" :disabled="busy || locked" @click="remove(row)">删除</AppButton></view>
 					</view>
 				</view>
 			</template>
 			<template v-else>
-				<view v-if="form.appendSource" class="details"><text class="strong">原单明细</text><view v-for="group in originalGroups" :key="group.title"><text>{{ group.title }} {{ group.rows.length }} 瓶</text><view v-for="row in group.rows" :key="row.bottle_no"><text>{{ row.bottle_no }} 号　毛 {{ row.gross }}　皮 {{ row.tare }}　净 {{ row.net }} kg</text></view></view><text class="strong">本次新增</text></view>
-				<view class="customer"><text class="strong">{{ form.customerName }}</text><text>销售日期：{{ form.date }}</text><text>出瓶 {{ originalGroups[0].rows.length + outRows.length }} 瓶 · 回瓶 {{ originalGroups[1].rows.length + backRows.length }} 瓶</text><text v-if="form.appendSource">补录后净售 {{ combinedNet.toFixed(1) }} kg</text><text v-if="sale.termsNotice.value">{{ sale.termsNotice.value }}</text><text>结算客户：{{ selectedCustomer?.effective_settlement_customer_name || form.customerName }}</text><text v-if="!flow && !form.mobileHidePriceOnReceipt">单价 {{ form.unitPrice }} 元/kg · {{ form.appendSource ? '补录后整单气款' : '预计气款' }} {{ previewAmount }} 元</text></view>
+				<view v-if="form.appendSource" class="details"><text class="strong">原单明细</text><view v-for="group in originalGroups" :key="group.title"><text>{{ group.title }} {{ group.rows.length }} 瓶</text><view v-for="row in group.rows" :key="row.bottle_no"><text v-if="bottleSale">{{ row.bottle_no }} 号</text><text v-else>{{ row.bottle_no }} 号　毛 {{ row.gross }}　皮 {{ row.tare }}　净 {{ row.net }} kg</text></view></view><text class="strong">本次新增</text></view>
+				<view class="customer"><text class="strong">{{ form.customerName }}</text><text>销售日期：{{ form.date }}</text><text>出瓶 {{ combinedOutCount }} 瓶 · 回瓶 {{ originalGroups[1].rows.length + backRows.length }} 瓶</text><text v-if="form.appendSource && !bottleSale">补录后净售 {{ combinedNet.toFixed(1) }} kg</text><text v-if="sale.termsNotice.value">{{ sale.termsNotice.value }}</text><text>结算客户：{{ selectedCustomer?.effective_settlement_customer_name || form.customerName }}</text><text v-if="!flow && !form.mobileHidePriceOnReceipt && bottleSale">单价 {{ form.unitPrice }} 元/瓶 · 计费 {{ combinedOutCount }} 瓶 · {{ form.appendSource ? '补录后整单气款' : '预计气款' }} {{ previewAmount }} 元</text><text v-else-if="!flow && !form.mobileHidePriceOnReceipt">单价 {{ form.unitPrice }} 元/kg · {{ form.appendSource ? '补录后整单气款' : '预计气款' }} {{ previewAmount }} 元</text></view>
 				<view v-if="nonTodayDate" class="notice">
 					<text class="error">当前销售日期为 {{ form.date }}，不是今天（{{ currentDate }}），请核对日期后再保存。</text>
 					<AppButton kind="outline" :disabled="busy || locked" @click="useTodayDate">改为今天（{{ currentDate }}）</AppButton>
 				</view>
-				<text v-if="flow">本单不收款、不出票，流量在网页端结算。</text><text v-else>保存后直接打印两联：留底联、客户联，底部可签名。</text>
+				<text v-if="flow">本单不收款、不出票，流量在网页端结算。</text><text v-else-if="bottleSale">保存后直接打印两联（不体现公斤数）：留底联、客户联，底部可签名。</text><text v-else>保存后直接打印两联：留底联、客户联，底部可签名。</text>
 				<view v-for="group in previewGroups" :key="group.title" class="details">
 					<text class="strong">{{ group.title }} {{ group.rows.length }} 瓶</text>
 					<text v-if="!group.rows.length">本次没有{{ group.title }}</text>
-					<view v-for="row in group.rows" :key="row.rowId" class="preview-row"><text class="strong">{{ row.bottleNo }} 号</text><view class="weights"><text>毛重 {{ row.gross }}</text><text>皮重 {{ row.tare }}</text><text>净重 {{ row.net }} kg</text></view></view>
+					<view v-for="row in group.rows" :key="row.rowId" class="preview-row"><text class="strong">{{ row.bottleNo }} 号</text><view v-if="!bottleSale" class="weights"><text>毛重 {{ row.gross }}</text><text>皮重 {{ row.tare }}</text><text>净重 {{ row.net }} kg</text></view></view>
 				</view>
 				<AppButton kind="outline" @click="previewDetailsOpen = !previewDetailsOpen">配送信息 {{ previewDetailsOpen ? '收起' : '展开' }}</AppButton>
 				<view v-if="previewDetailsOpen" class="details">
@@ -193,6 +196,7 @@ const nonTodayDate = computed(() => !form.value.appendSource && Boolean(form.val
 function refreshCurrentDate() { currentDate.value = todayDate() }
 function useTodayDate() { refreshCurrentDate(); sale.resetDateToToday() }
 const flow = computed(() => form.value.settlementMode === 'customer_flow')
+const bottleSale = computed(() => form.value.priceUnit === 'bottle')
 const deferred = computed(() => step.value === 3 && form.value.mobileBackWeightDeferred)
 const pendingManual = computed(() => manualOpen.value && Boolean(bottleInput.value.trim()))
 function toggleManual() {
@@ -212,11 +216,12 @@ const pricingWarning = computed(() => selectedCustomer.value ? resolvePdaCustome
 const originalGroups = computed(() => [
 	{ title: '出瓶', rows: form.value.appendSource?.out || [] }, { title: '回瓶', rows: form.value.appendSource?.back || [] }
 ])
+const combinedOutCount = computed(() => originalGroups.value[0].rows.length + outRows.value.length)
 const combinedNet = computed(() => {
 	const sum = rows => rows.reduce((total, row) => total + Number(row.net || 0), 0)
 	return sum(outRows.value) + sum(originalGroups.value[0].rows) - sum(backRows.value) - sum(originalGroups.value[1].rows)
 })
-const previewAmount = computed(() => (combinedNet.value * Number(form.value.unitPrice || 0)).toFixed(2))
+const previewAmount = computed(() => ((bottleSale.value ? combinedOutCount.value : combinedNet.value) * Number(form.value.unitPrice || 0)).toFixed(2))
 const previewGroups = computed(() => [{ title: '出瓶', rows: outRows.value }, { title: '回瓶', rows: backRows.value }])
 const nextLabel = computed(() => step.value === 1 ? '下一步：出瓶' : step.value === 2 ? (rows.value.length ? '下一步：回瓶' : '没有出瓶，跳过') : rows.value.length ? '下一步：确认' : outRows.value.length ? '没有回瓶，跳过' : '请先称一只瓶')
 const mapCustomer = item => ({ key: item._id, title: item.name, subtitle: [item.contact, item.phone, item.address].filter(Boolean).join(' · '), raw: item })

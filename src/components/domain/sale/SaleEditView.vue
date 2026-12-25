@@ -53,7 +53,7 @@
 
 						<AppSection title="回瓶明细" :class="{ 'section-readonly': !canEditBusinessContent }">
 							<view v-if="deferredVersions">
-								<text>结算回瓶已锁定，回站实测请在手机销售记录中补称。{{ form.priceUnit === 'kg' ? '漏瓶请在手机端补录原单。' : '' }}</text>
+								<text>结算回瓶已锁定，回站实测请在手机销售记录中补称。{{ ['kg', 'bottle'].includes(form.priceUnit) ? '漏瓶请在手机端补录原单。' : '' }}</text>
 								<view v-for="r in backItems" :key="r.bottle_id">{{ r.bottle_no }} 号 · 皮重 {{ r.tare }} kg · 结算净重 {{ r.net }} kg</view>
 							</view>
 							<SaleBottleLinesCard v-else

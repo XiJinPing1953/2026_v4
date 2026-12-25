@@ -3,8 +3,10 @@
 const pilot = require('./vehicleCargoPilotLocal')
 const bottleCycleStore = require('./bottleCycleStoreLocal')
 const bottleCycleReplay = require('./bottleCycleReplayLocal')
-const { EVENTS: CYCLE_EVENTS, CHANNELS: CYCLE_CHANNELS } = bottleCycleStore.core
+const { EVENTS: CYCLE_EVENTS, CHANNELS: CYCLE_CHANNELS, STATES: CYCLE_STATES, STATE_LABELS: CYCLE_STATE_LABELS } = bottleCycleStore.core
 const { createHash } = require('crypto')
+const bottleNoFilter = (db, no) => (/^\d+$/.test(no) ? db.command.in([no, Number(no)]) : no)
+const returnStateKey = no => `ret_${createHash('sha256').update(`return-reweigh-state/1:${no}`).digest('hex').slice(0, 40)}`
 const HEADS = 'crm_vehicle_cargo_heads'
 const CLAIMS = 'crm_vehicle_cargo_bottles'
 const BATCHES = 'crm_vehicle_cargo_batches'
@@ -319,6 +321,61 @@ function createCargoService(db, acl) {
     }
     return replay(rejected, base.fingerprint)
   }
+  async function assertLoadableFilling(database, bottle) {
+    const no = number(bottle.bottle_no)
+    const policy = await bottleCycleStore.readPolicy(database)
+    if (bottleCycleStore.core.isTemporaryBypassBottle(policy, no)) {
+      return { fillingId: '', temporaryBypass: true }
+    }
+    const cycleHead = await bottleCycleStore.readBottleHead(database, bottle._id)
+    const retHead = await one(database, 'crm_return_reweigh_state', returnStateKey(no))
+    const cycleSupersedesReturn = cycleHead?.state === CYCLE_STATES.AT_STATION_FULL
+      && Number(cycleHead.last_event_at || 0) > Number(retHead?.updated_at || retHead?.measured_at || 0)
+    if (retHead && retHead.record_id && !retHead.consumed_filling_id && !cycleSupersedesReturn) {
+      throw problem(422, `${no} 已完成回瓶复秤但尚未做灌装复秤，禁止装车`)
+    }
+    const enforceFull = policy.mode === 'enforced' || cycleHead?.bootstrap_complete === true
+    if (!enforceFull) return { fillingId: '' }
+    if (!cycleHead || cycleHead.state !== CYCLE_STATES.AT_STATION_FULL) {
+      if (cycleHead?.state === CYCLE_STATES.ON_TRUCK_FULL) {
+        throw problem(422, `${no} 已装在 ${cycleHead.plate || '其他车辆'} 车上，不能重复装车`)
+      }
+      const label = CYCLE_STATE_LABELS[cycleHead?.state] || '未完成灌装复秤'
+      throw problem(422, `${no} 当前状态为「${label}」，未完成本轮灌装复秤，禁止装车`)
+    }
+    if (cycleHead.filling_id) {
+      const fill = await one(database, 'crm_fillings', cycleHead.filling_id)
+      if (fill && fill.consistency_status && fill.consistency_status !== 'complete') {
+        throw problem(422, `${no} 最新灌装复秤仍在处理中，请稍后再装车`)
+      }
+      return { fillingId: cycleHead.filling_id }
+    }
+    return { fillingId: '' }
+  }
+  async function loadPrecheck(user, data) {
+    bound(user, data.vehicleId)
+    const bottleId = typeof data.bottleId === 'string' ? data.bottleId.trim() : ''
+    const no = number(data.bottleNo)
+    if (!bottleId || !no) throw problem(400, '钢瓶档案不完整，请重新扫码')
+    const nums = /^\d+$/.test(no) ? [no, Number(no)] : [no]
+    const archives = (await db.collection('crm_bottles').where(db.command.or([
+      { _id: bottleId }, { bottle_no: db.command.in(nums) }
+    ])).field({ bottle_no: true, is_active: true, tare_weight: true }).limit(2).get()).data
+    if (!Array.isArray(archives) || archives.length !== 1 || archives[0]._id !== bottleId || number(archives[0].bottle_no) !== no) {
+      throw problem(422, `${no} 档案已变化、重复或不可用，请核对后重扫`)
+    }
+    const bottle = archives[0]
+    if (bottle.is_active === false || /^(?:0+$|TRUCK-|PDA-SCALE-)/.test(no)) {
+      throw problem(422, `${no} 钢瓶已停用或不可装车`)
+    }
+    const claim = await one(db, CLAIMS, bottle._id)
+    if (claim) {
+      if (claim.vehicleId !== data.vehicleId) throw problem(422, `${no} 在其他车辆上，请先由原车卸车`)
+      throw problem(422, `${no} 已在本车`)
+    }
+    const checked = await assertLoadableFilling(db, bottle)
+    return { ok: true, id: bottle._id, no, fillingId: checked.fillingId || '' }
+  }
   async function checkBottles(tx, input, aboard, trial, plate = '') {
     const rows = []
     const meta = new Map()
@@ -343,6 +400,9 @@ function createCargoService(db, acl) {
         if (!!claim !== aboard.has(row.id)) throw Error('车上清单与归属不一致')
         if (loading === !!claim) throw problem(422, row.no + (loading ? ' 已在本车' : ' 不在本车') + '，请核对本批清单')
         if (trial && claim && claim.pilotRevision !== trial.revision) throw problem(422, row.no + ' 与当前试点不符')
+        if (loading) {
+          await assertLoadableFilling(tx, bottle)
+        }
         let missedUnload = null
         if (!loading) {
           const cycleHead = await bottleCycleStore.readBottleHead(tx, row.id)
@@ -549,6 +609,7 @@ function createCargoService(db, acl) {
     try {
       if (user.is_active === false || acl.isSafetyInspector(user)) throw problem(403, '账号无权查看车辆装卸')
       if (action === 'cargoSubmit' || action === 'cargoResult') return await save(user, data, action === 'cargoResult')
+      if (action === 'cargoLoadPrecheck') return { code: 0, data: await loadPrecheck(user, data) }
       if (typeof data.vehicleId !== 'string' || !data.vehicleId) throw problem(400, '缺少车辆档案')
       const canOfficeRead = acl.hasPagePermission(user, LIST, 'view') || acl.hasPagePermission(user, DISPATCH, 'view') || acl.hasPagePermission(user, SALE_EDIT, 'create')
       if (user.role === 'pda_operator' || user.role_template === 'pda_operator' || !canOfficeRead) bound(user, data.vehicleId)

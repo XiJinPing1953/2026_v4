@@ -287,12 +287,26 @@ function summarizeCycles(cycles = [], { rankLimit = 20 } = {}) {
 	let missedUnloadScanCount = 0
 	let missedUnloadPendingCount = 0
 	let missedUnloadResolvedCount = 0
+	let bypassOutCount = 0
+	let missingFillOutCount = 0
 
 	const byPlate = new Map()
 	const byDevice = new Map()
 	const byBottle = new Map()
 	const byDay = new Map()
 	const missedUnloadByPlate = new Map()
+	const bypassOutItems = []
+
+	const BYPASS_OUT_LABELS = {
+		web_manual_sale_out: '电脑旁路出瓶',
+		web_manual_sale_out_skipped_load: '电脑出瓶(跳装车)',
+		web_manual_direct_resale_out: '电脑同车转售',
+		temporary_bypass_sale_out: '临时放行出瓶(待补复秤)',
+		temporary_bypass_truck_load: '临时放行装车',
+		sale_out_from_unexpected_state: '异常态出瓶',
+		sale_out_skipped_truck_load: '跳装车出瓶',
+		truck_load_from_unexpected_state: '未复秤装车'
+	}
 
 	for (const raw of cycles) {
 		const m = raw.metrics || computeCycleMetrics(raw)
@@ -340,6 +354,30 @@ function summarizeCycles(cycles = [], { rankLimit = 20 } = {}) {
 		const backPlate = raw.sale_back?.plate || raw.deferred_back_weigh?.plate || raw.unload?.plate || ''
 		const bottleNo = raw.bottle_no || ''
 		const dayKey = raw.report_day || raw.closed_day || raw.first_fill_day || raw.opened_day || ''
+
+		const bypassOutReasons = []
+		const hasMissingFillOut = Boolean(raw.sale_out && !(raw.fillings || []).length && raw.origin !== 'direct_resale_on_truck')
+		if (hasMissingFillOut) bypassOutReasons.push('缺本轮灌装复秤')
+		for (const item of [...(raw.bypasses || []), ...(raw.transition_anomalies || [])]) {
+			const label = BYPASS_OUT_LABELS[item?.type || item?.code]
+			if (label && !bypassOutReasons.includes(label)) bypassOutReasons.push(label)
+		}
+		if (bypassOutReasons.length) {
+			bypassOutCount += 1
+			if (hasMissingFillOut) missingFillOutCount += 1
+			bypassOutItems.push({
+				cycle_id: cycleId,
+				bottle_no: bottleNo,
+				day: raw.sale_out?.sale_date || dayKey || '',
+				plate: outPlate || raw.current_plate || '',
+				customer_name: raw.sale_out?.customer_name || raw.current_customer_name || '',
+				origin: raw.origin || '',
+				missing_fill: hasMissingFillOut,
+				reasons: bypassOutReasons,
+				reason_text: bypassOutReasons.join('、'),
+				at: Number(raw.sale_out?.at || raw.updated_at || 0)
+			})
+		}
 
 		const outPlateRank = outPlate ? getOrCreateRank(byPlate, outPlate, outPlate) : null
 		const backPlateRank = backPlate ? getOrCreateRank(byPlate, backPlate, backPlate) : null
@@ -422,7 +460,9 @@ function summarizeCycles(cycles = [], { rankLimit = 20 } = {}) {
 			anomaly_count: anomalyCount,
 			missed_unload_scan_count: missedUnloadScanCount,
 			missed_unload_pending_count: missedUnloadPendingCount,
-			missed_unload_resolved_count: missedUnloadResolvedCount
+			missed_unload_resolved_count: missedUnloadResolvedCount,
+			bypass_out_count: bypassOutCount,
+			missing_fill_out_count: missingFillOutCount
 		},
 		segments: {
 			filling: {
@@ -463,7 +503,10 @@ function summarizeCycles(cycles = [], { rankLimit = 20 } = {}) {
 				.sort((a, b) => b.day.localeCompare(a.day)),
 			missed_unload_by_plate: [...missedUnloadByPlate.values()]
 				.sort((a, b) => b.pending_count - a.pending_count || b.count - a.count || a.plate.localeCompare(b.plate))
-				.slice(0, rankLimit)
+				.slice(0, rankLimit),
+			bypass_out_items: bypassOutItems
+				.sort((a, b) => b.day.localeCompare(a.day) || b.at - a.at || String(a.bottle_no).localeCompare(String(b.bottle_no)))
+				.slice(0, 50)
 		}
 	}
 }

@@ -332,7 +332,7 @@ export function usePdaSaleForm(initialValues = {}, printing = null) {
 		const pricing = resolvePdaCustomerPricing(customer)
 		form.value.priceUnit = pricing.priceUnit || 'kg'
 		form.value.settlementMode = pricing.settlementMode || 'sale'
-		form.value.mobileBackWeightDeferred = customer?.mobile_back_weight_deferred === true
+		form.value.mobileBackWeightDeferred = form.value.priceUnit === 'bottle' || customer?.mobile_back_weight_deferred === true
 		form.value.mobileHidePriceOnReceipt = customer?.mobile_hide_price_on_receipt === true
 		form.value.unitPrice = pricing.ok ? String(pricing.unitPrice) : ''
 	}
@@ -485,10 +485,12 @@ export function usePdaSaleForm(initialValues = {}, printing = null) {
 		const customerName = doc.delivery_customer_name || doc.customer_name
 		const source = { id: doc._id, version: doc.append_info.version, revision: doc.pda_append_revision || 0,
 			out: doc.out_items || [], back: doc.back_items || [] }
-		Object.assign(form.value, { appendSource: source, priceUnit: 'kg', settlementMode: 'sale',
-			mobileBackWeightDeferred: !!doc.mobile_back_weight_deferred, mobileHidePriceOnReceipt: !!doc.mobile_hide_price_on_receipt, date: doc.date, customerName, unitPrice: String(doc.unit_price), vehicleNo: doc.car_no, vehicleId: doc.vehicle_id, delivery1: doc.delivery_man, delivery2: '' })
-		selectedCustomer.value = { _id: customerId, name: customerName, mobile_back_weight_deferred: !!doc.mobile_back_weight_deferred,
-			mobile_hide_price_on_receipt: !!doc.mobile_hide_price_on_receipt, default_price_unit: 'kg', default_unit_price: doc.unit_price, effective_settlement_customer_id: doc.customer_id }
+		const priceUnit = doc.price_unit === 'bottle' ? 'bottle' : 'kg'
+		const deferredBack = priceUnit === 'bottle' || !!doc.mobile_back_weight_deferred
+		Object.assign(form.value, { appendSource: source, priceUnit, settlementMode: 'sale',
+			mobileBackWeightDeferred: deferredBack, mobileHidePriceOnReceipt: !!doc.mobile_hide_price_on_receipt, date: doc.date, customerName, unitPrice: String(doc.unit_price), vehicleNo: doc.car_no, vehicleId: doc.vehicle_id, delivery1: doc.delivery_man, delivery2: '' })
+		selectedCustomer.value = { _id: customerId, name: customerName, mobile_back_weight_deferred: deferredBack,
+			mobile_hide_price_on_receipt: !!doc.mobile_hide_price_on_receipt, default_price_unit: priceUnit, default_unit_price: doc.unit_price, effective_settlement_customer_id: doc.customer_id }
 		form.value.customerId = customerId
 		customerKeyword.value = customerName
 		receipt.value = null
@@ -514,7 +516,7 @@ export function usePdaSaleForm(initialValues = {}, printing = null) {
 		const pricing = resolvePdaCustomerPricing(customer)
 		form.value.priceUnit = pricing.priceUnit || 'kg'
 		form.value.settlementMode = pricing.settlementMode || 'sale'
-		form.value.mobileBackWeightDeferred = customer?.mobile_back_weight_deferred === true
+		form.value.mobileBackWeightDeferred = form.value.priceUnit === 'bottle' || customer?.mobile_back_weight_deferred === true
 		form.value.mobileHidePriceOnReceipt = customer?.mobile_hide_price_on_receipt === true
 		form.value.unitPrice = pricing.ok ? String(pricing.unitPrice) : ''
 	}
@@ -769,7 +771,9 @@ export function usePdaSaleForm(initialValues = {}, printing = null) {
 			gross: '',
 			net: '',
 			grossMeasured: '',
+			tareSource: row.tareSource === 'filling_reweigh' ? 'bottle_profile' : row.tareSource,
 			weightSource: '',
+			fillingLabelToken: '',
 			weightSampledAt: null,
 			scaleSessionId: '',
 			scaleStableSeq: 0
@@ -821,7 +825,7 @@ export function usePdaSaleForm(initialValues = {}, printing = null) {
 			!!snapshot.mobileHidePriceOnReceipt !== !!form.value.mobileHidePriceOnReceipt)) {
 			return { code: 409, msg: '客户计价、回瓶或小票设置已变化，请重新核对后保存' }
 		}
-		if (!printing && Number(snapshot.unitPrice) !== pricing.unitPrice) changes.push(`客户单价由 ${snapshot.unitPrice} 变为 ${pricing.unitPrice} 元/kg`)
+		if (!printing && Number(snapshot.unitPrice) !== pricing.unitPrice) changes.push(`客户单价由 ${snapshot.unitPrice} 变为 ${pricing.unitPrice} ${pricing.priceUnit === 'bottle' ? '元/瓶' : '元/kg'}`)
 		if (!printing && selectedCustomer.value?.effective_settlement_customer_id && selectedCustomer.value.effective_settlement_customer_id !== latestCustomer.effective_settlement_customer_id) changes.push('客户结算归属已变化')
 		const bottles = []
 		for (let index = 0; index < rows.length; index++) {

@@ -75,6 +75,11 @@ export function useVehicleCargo(direction) {
       } else {
         const onVehicle = board.value.bottles.some(b => b.id === row.id)
         if (onVehicle === (direction === 'load')) throw Error(row.no + (onVehicle ? ' 已在本车' : ' 不在本车'))
+        if (direction === 'load') {
+          const check = await vehicleCargo('cargoLoadPrecheck', { vehicleId, bottleId: row.id, bottleNo: row.no }, valid)
+          if (!valid()) return
+          if (check?.code !== 0) throw Error(check?.msg || `${row.no} 未完成本轮灌装复秤，禁止装车`)
+        }
         persist({ bottles: [...draft.value.bottles, row], pilotRevision: scopeRevision, pending: null })
         message.value = '已加入 ' + row.no
       }

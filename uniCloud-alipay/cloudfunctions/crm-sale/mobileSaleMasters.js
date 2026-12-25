@@ -19,12 +19,13 @@ function createGuard({ db, resolveCustomerRefs, resolvePricing, isAdmin, checkTi
     if (!activeSaleCustomerChain(refs.chain)) changed('客户或结算客户已停用，请重新选择客户')
     const pricing = resolvePricing(refs)
     const options = require('./mobileSaleTermsLocal').options(refs)
+    const effectiveDeferred = pricing.priceUnit === 'bottle' ? true : options.mobile_back_weight_deferred
     const base = payload.base
-    if (options.mobile_back_weight_deferred && (!text(base.vehicleId) || !text(base.carNo))) changed('回站补称需先选择有效车辆')
+    if (effectiveDeferred && (!text(base.vehicleId) || !text(base.carNo))) changed('回站补称需先选择有效车辆')
     if (pricing.priceUnit !== base.priceUnit || pricing.unitPrice !== base.unitPrice ||
-        (pricing.priceUnit === 'kg' ? !(pricing.unitPrice > 0) || base.settlementMode !== 'sale'
+        (['kg', 'bottle'].includes(pricing.priceUnit) ? !(pricing.unitPrice > 0) || base.settlementMode !== 'sale'
           : pricing.priceUnit !== 'm3' || base.settlementMode !== 'customer_flow') ||
-        options.mobile_back_weight_deferred !== !!base.mobileBackWeightDeferred ||
+        effectiveDeferred !== !!base.mobileBackWeightDeferred ||
         options.mobile_hide_price_on_receipt !== !!base.mobileHidePriceOnReceipt) {
       changed('客户计价或手机销售设置已更新，请重新核对', 'MOBILE_SALE_PRICING_CHANGED')
     }
