@@ -170,7 +170,8 @@ function normalizePolicy(raw = null) {
 		bypass_legacy_anomaly_after_cutoff: enabled && mode === 'enforced' && raw?.bypass_legacy_anomaly_after_cutoff === true && Boolean(cutoffDay),
 		use_cycle_head_for_reweigh_guard: enabled && mode === 'enforced' && raw?.use_cycle_head_for_reweigh_guard === true,
 		require_filling_permit: raw?.require_filling_permit === true,
-		temporary_bypass_bottle_nos: temporaryBypassBottleNos
+		temporary_bypass_bottle_nos: temporaryBypassBottleNos,
+		is_historical_replay: raw?.is_historical_replay === true
 	}
 }
 
@@ -1469,7 +1470,10 @@ function transition(head, activeCycle, rawEvent, rawPolicy = DEFAULT_POLICY) {
 		if (currentCycle && currentState === STATES.ON_TRUCK_FULL) {
 			if (!vehicleMatches) {
 				const msg = `${event.bottle_no} 当前装在 ${head.plate || head.vehicle_id} 车上，与本单车辆 ${event.plate || event.vehicle_id} 不一致`
-				return reject(msg, 422, 'BOTTLE_CYCLE_VEHICLE_MISMATCH')
+				if (isEnforced || !policy?.is_historical_replay) {
+					return reject(msg, 422, 'BOTTLE_CYCLE_VEHICLE_MISMATCH')
+				}
+				warnings.push(msg)
 			}
 			if (isWebManual) {
 				recordBypass(currentCycle, 'web_manual_sale_out', {
@@ -1502,7 +1506,7 @@ function transition(head, activeCycle, rawEvent, rawPolicy = DEFAULT_POLICY) {
 		if (currentCycle && currentState === STATES.ON_TRUCK_EMPTY) {
 			if (!sameTruckForResale) {
 				const msg = `${event.bottle_no} 当前回收在「${head?.plate || head?.vehicle_id || '未知车辆'}」车上，不能由「${event.plate || event.vehicle_id || '未指定车辆'}」跨车直接转售`
-				if (isEnforced || vehiclesConflict(head, event)) {
+				if (isEnforced || (!policy?.is_historical_replay && vehiclesConflict(head, event))) {
 					return reject(msg, 422, 'BOTTLE_CYCLE_RESALE_VEHICLE_MISMATCH')
 				}
 				warnings.push(msg)
