@@ -47,6 +47,7 @@ function normalizeBatch(raw) {
       direction === 'sale_reversal'
         ? `冲正(${OP_LABELS[raw.reversalOfDirection] || raw.reversalOfDirection || '销售'})`
         : OP_LABELS[direction] || String(raw.direction || raw.op || '未知'),
+    ...(raw.projection ? { projection: raw.projection } : {}),
     atMs,
     atSec,
     atIso: atSec != null ? secToBjIso(atSec) : '',
@@ -68,6 +69,7 @@ function normalizeBatch(raw) {
  * - operator 含 "补录"、"补记"、"电脑端补录" 等电脑后台补账标记
  */
 function classifyBackfillBatch(batch) {
+  if (batch.projection?.estimated) return { isBackfill: false, businessDate: batch.projection.date }
   const op = String(batch?.operator || '').trim()
   const atDay = String(batch?.atIso || '').slice(0, 10)
   const saleDate = String(batch?.saleDate || '').slice(0, 10)
@@ -418,9 +420,12 @@ function buildTimelineStates(startSnapshot, rawEventsInRange, startSec, endSec) 
 
   saveState(startSec, null, [])
 
+  const projected = eventsAsc.some(e => e.projection?.estimated)
+  if (projected) eventsAsc.sort((a, b) => a.atSec - b.atSec || a.rev - b.rev)
   let prevRev = null
   for (const ev of eventsAsc) {
-    if (prevRev != null && ev.rev !== prevRev + 1) {
+    // 还原后的业务顺序与记账版本顺序不同，版本连续性已由原历史回溯校验。
+    if (!projected && prevRev != null && ev.rev !== prevRev + 1) {
       issues.push(`时段内流水 #${prevRev} -> #${ev.rev} 不连续`)
     }
     prevRev = ev.rev
@@ -586,13 +591,14 @@ function matchBottleTrips(vehicleBoards, bottleNo, options = {}) {
           entryBatchId: ev.id,
           entryReversalOfDirection: ev.reversalOfDirection || '',
           entryReversedBatchId: ev.reversedBatchId || '',
-          entrySaleId: hit.saleId || '',
+          projection: ev.projection || exitEvent?.projection,
+          entrySaleId: hit.saleId || ev.saleId || '',
           exitDirection: exitEvent ? exitEvent.direction : null,
           exitOp: exitEvent ? exitEvent.opLabel : '仍在车上',
           exitRev: exitEvent ? exitEvent.rev : null,
           exitOperator: exitEvent ? exitEvent.operator || '' : '',
           exitBatchId: exitEvent ? exitEvent.id : '',
-          exitSaleId: exitBottle?.saleId || '',
+          exitSaleId: exitBottle?.saleId || exitEvent?.saleId || '',
           open: !exitEvent,
           instantaneous: Boolean(exitEvent && ev.atSec === exitEvent.atSec)
         })
@@ -630,7 +636,7 @@ function matchBottleTrips(vehicleBoards, bottleNo, options = {}) {
           exitDirection: exitEvent.direction,
           exitOp: exitEvent.opLabel,
           exitRev: exitEvent.rev,
-          exitSaleId: exitBottle?.saleId || '',
+          exitSaleId: exitBottle?.saleId || exitEvent?.saleId || '',
           open: false,
           incomplete: true,
           instantaneous: false

@@ -986,9 +986,10 @@ export function createFleetMap({
       const gy = group.reduce((s, e) => s + e.sy, 0) / group.length
       const primary = group.find(e => e.plate === currentScene.selectedPlate) || group[0]
       const isSelected = primary.plate === currentScene.selectedPlate
-      const hasBackfill = group.some(e => e.event.isBackfill)
+      const estimated = group.some(e => e.event.projection?.estimated)
+      const hasBackfill = estimated || group.some(e => e.event.isBackfill)
       const ink = hasBackfill ? '#a45b08' : primary.color
-      const tag = group.length > 1 ? group.length + (hasBackfill ? '单·含补' : '单') : primary.shortTag
+      const tag = group.length > 1 ? group.length + (estimated ? '单·推算' : hasBackfill ? '单·含补' : '单') : primary.shortTag
       const w = 12 + tag.length * 10
       // 为车辆图标留出点击空间，用引线指向实际点位。
       const blocked = (x, y) => projected.some(m => Math.abs(x - m.sx) < w / 2 + 18 && Math.abs(y - m.sy) < 28)

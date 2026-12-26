@@ -155,8 +155,9 @@ function isEventAtStation(ev) {
 }
 
 function eventPlaceLabel(ev, { full = true } = {}) {
-  if (ev?.customerName) return ev.customerName
-  if (isEventAtStation(ev)) return full ? STATION_FENCE.name : STATION_FENCE.shortName
+  const estimated = ev?.batches?.some(b => b.projection?.estimated) ? '推算 · ' : ''
+  if (ev?.customerName) return estimated + ev.customerName
+  if (isEventAtStation(ev)) return estimated + (full ? STATION_FENCE.name : STATION_FENCE.shortName)
   return ''
 }
 
@@ -166,6 +167,11 @@ function eventLocationTag(ev) {
 }
 
 function ledgerPlace(ev) {
+  if (ev.projection) {
+    const who = ev.customerName ? ev.customerName + ' · ' : ''
+    if (!ev.projection.estimated) return who + ev.projection.date + ' 业务 · 时间及地点待核'
+    return who + '推算 · ' + ev.projection.basis + ' · 原录入 ' + ev.projection.recordedIso.slice(5).replace('T', ' ')
+  }
   if (!ev.isBackfill) return eventPlaceLabel(ev) || eventLocationTag(ev)
   const date = ev.businessDate ? ev.businessDate + ' 业务 · ' : ''
   return date + (ev.location?.reliable
@@ -214,6 +220,7 @@ function mergePointsLocal(existing, incoming) {
 }
 
 function applyCargoDeltaLocal(car, newBatches, dayStartSec) {
+  if (car.pending?.length || car.events?.some(e => e.projection) || newBatches?.some(b => classifyBackfillBatchLocal(b).isBackfill)) return { needReload: true, added: 0 }
   if (!newBatches?.length) return { needReload: false, added: 0 }
   const existingEvents = car.events || []
   const byRev = new Map(existingEvents.map((e) => [e.rev, e]))
@@ -1330,9 +1337,9 @@ function renderTimelineView(tSec, { panIfFollow = false } = {}) {
       const placeName = ledgerPlace(ev)
       eventMarkers.push({
         plate: car.plate,
-        color: ev.isBackfill ? '#a45b08' : color,
+        color: ev.isBackfill || ev.projection ? '#a45b08' : color,
         lon: ev.location.lon, lat: ev.location.lat, coordFlag: ev.location.coordFlag,
-        shortTag: ev.isBackfill ? '补' : eventShortTag(ev.opSummary),
+        shortTag: ev.projection ? '推' : ev.isBackfill ? '补' : eventShortTag(ev.opSummary),
         placeName,
         tooltip: `${ev.plate} #${ev.rev} ${ev.opSummary} ${ev.numbers.length}瓶 · ${ev.atIso.replace('T', ' ')} · ${placeName} · ${ev.numbers.join('、')}`,
         event: ev
@@ -1654,7 +1661,7 @@ function renderVehicleInspector(car, st, pos, tSec) {
     const feed = document.createElement('div')
     feed.className = 'activity-list'
     if (!rows.length) feed.textContent = '当前时段内该车暂无业务流水。'
-    if (rows.some(ev => ev.isBackfill)) {
+    if (rows.some(ev => ev.isBackfill && !ev.projection)) {
       const hint = document.createElement('div')
       hint.className = 'inline-notice'
       hint.textContent = '补录按录入时间排列。地图橙色标记仅供参考，表示录入前车位，实际作业地点待核。'
@@ -1665,21 +1672,22 @@ function renderVehicleInspector(car, st, pos, tSec) {
       const pick = state.ledgerPick
       const active = ev.atSec === tSec && (pick?.plate !== car.plate || pick.atSec !== tSec || pick.rev === ev.rev)
       btn.className = 'activity-row' + (active ? ' active' : '')
-      btn.style.setProperty('--act-dot', ev.isBackfill ? '#a45b08' : color)
+      btn.style.setProperty('--act-dot', ev.isBackfill || ev.projection ? '#a45b08' : color)
       const before = ev.beforeCounts
       const after = ev.afterCounts
       const counts = before && after && !before.unknown && !after.unknown
         ? `${before.full}重${before.empty}空 → ${after.full}重${after.empty}空` : ''
-      const label = ev.isBackfill ? ledgerPlace(ev) : [eventPlaceLabel(ev), eventLocationTag(ev)].filter(Boolean).join(' · ')
+      const label = ev.isBackfill || ev.projection ? ledgerPlace(ev) : [eventPlaceLabel(ev), eventLocationTag(ev)].filter(Boolean).join(' · ')
       btn.innerHTML = `
         <div class="activity-top">
           <span class="activity-title">#${escapeHtml(ev.rev)} ${escapeHtml(ev.opSummary)} · ${ev.numbers.length}瓶</span>
-          <span class="activity-time">${ev.isBackfill ? '录于 ' : ''}${escapeHtml(ev.atIso.slice(5).replace('T', ' '))}</span>
+          <span class="activity-time">${ev.projection?.estimated ? '推算 ' : ev.isBackfill ? '录于 ' : ''}${escapeHtml(ev.atIso.slice(5).replace('T', ' '))}</span>
         </div>
         <div class="ledger-numbers">${escapeHtml(ev.numbers.join('、'))}</div>
         <div class="activity-sub">${escapeHtml(label)}</div>
         ${counts ? '<div class="activity-sub mono-num">' + escapeHtml(counts) + '</div>' : ''}
       `
+      btn.disabled = Boolean(ev.projection && !ev.projection.estimated)
       btn.onclick = () => pickLedgerRow(ev)
       feed.appendChild(btn)
     }
@@ -1883,7 +1891,7 @@ function renderBottleView({ keepViewport = false } = {}) {
     box.innerHTML = `
       <strong>客户交付记录（离车后停止延长，不跟随车辆）</strong><br>
       客户：${escapeHtml(ld.customerName)}<br>
-      交付：${escapeHtml(ld.plate || '未知车辆')} · ${escapeHtml(ld.deliveredAtIso ? ld.deliveredAtIso.replace('T', ' ') : '超出回溯窗口')}<br>
+      交付${ld.estimated ? '（推算）' : ''}：${escapeHtml(ld.plate || '未知车辆')} · ${escapeHtml(ld.pendingDate ? ld.pendingDate + ' 时间待核' : ld.deliveredAtIso ? ld.deliveredAtIso.replace('T', ' ') : '超出回溯窗口')}<br>
       位置：<span class="mono-num">${escapeHtml(ld.locationBasis?.label || '无 GPS 定位数据')}</span>
     `
     el.appendChild(box)
@@ -1918,7 +1926,7 @@ function renderBottleView({ keepViewport = false } = {}) {
       const row = document.createElement('button')
       row.className = 'trip-row' + (idx === state.bottle.selectedTripIndex ? ' active' : '')
       const kindLabel = trip.kind === 'full' ? '重瓶' : trip.kind === 'empty' ? '空瓶' : '待核'
-      const rangeStr = `${trip.startIso ? trip.startIso.replace('T', ' ') : '未知上车'} → ${trip.open ? '仍在车上(延至最新)' : (trip.endIso || '').replace('T', ' ')}`
+      const rangeStr = trip.projection && !trip.estimated ? trip.projection.date + ' · 随车时段待核' : `${trip.startIso ? trip.startIso.replace('T', ' ') : '未知上车'} → ${trip.open ? '仍在车上(延至最新)' : (trip.endIso || '').replace('T', ' ')}`
       const custStr = [
         trip.entryCustomerName ? `回收：${trip.entryCustomerName}` : '',
         trip.exitCustomerName ? `交付：${trip.exitCustomerName}` : ''
@@ -1935,7 +1943,7 @@ function renderBottleView({ keepViewport = false } = {}) {
         </div>
         <div class="trip-row-body">
           <div>#${escapeHtml(trip.entryRev ?? '?')} ${escapeHtml(trip.entryOp)} → ${trip.exitRev ? '#' + escapeHtml(trip.exitRev) + ' ' : ''}${escapeHtml(trip.exitOp)}</div>
-          <div class="mono-num">${escapeHtml(rangeStr)}</div>
+          <div class="mono-num">${trip.estimated ? '推算 · ' : ''}${escapeHtml(rangeStr)}</div>
           ${custStr ? `<div>${escapeHtml(custStr)}</div>` : ''}
           ${trip.track?.reason ? `<div>${escapeHtml(trip.track.reason)}</div>` : ''}
         </div>

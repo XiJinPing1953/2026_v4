@@ -1,6 +1,7 @@
 'use strict'
 
 const path = require('path')
+const { projectCargo, projectedTimeline } = require('./restoreCargo')
 const crypto = require('crypto')
 const {
   ALLOWED_PLATES,
@@ -15,7 +16,6 @@ const {
   normalizeBatch,
   classifyBackfillBatch,
   reconstructSnapshotAt,
-  buildTimelineStates,
   checkCrossVehicleDuplicates,
   matchBottleTrips
 } = require('./cargoEngine')
@@ -442,6 +442,7 @@ function createCrmAdapter(options = {}) {
    * 为指定时间段 [fromSec, toSec] 预取五车完整历史车存与流水索引，供同步回放零请求本地运行。
    */
   async function prefetchReplayCargo({ fromSec, toSec, plates } = {}) {
+    const midnight = parseBjTimeToSec(secToBjIso(fromSec).slice(0,10) + 'T00:00:00')
     const meta = await getFleetMeta()
     const targetPlates = plates?.length ? plates.map(normalizePlate) : ALLOWED_PLATES
     const selected = meta.vehicles.filter((v) => targetPlates.includes(v.plate))
@@ -470,12 +471,13 @@ function createCrmAdapter(options = {}) {
           warning: v.missingLoads.length > 0
         }
 
-        // 按需分页，直到 reconstructSnapshotAt(fromSec) 返回 done===true
+        // 先取日初车存，再按还原时刻向前播放至查询起点。
+        const start = midnight
         let snapshot = null
         await loadOlderPages(entry, {
           maxPages: 45,
           stopWhen: (contiguous) => {
-            const probe = reconstructSnapshotAt(head, contiguous, fromSec, {
+            const probe = reconstructSnapshotAt(head, contiguous, start, {
               completeHistory: entry.completeHistory,
               nowSec
             })
@@ -489,12 +491,12 @@ function createCrmAdapter(options = {}) {
 
         const contiguous = sortedContiguousHistoryDesc(entry)
         if (!snapshot) {
-          snapshot = reconstructSnapshotAt(head, contiguous, fromSec, {
+          snapshot = reconstructSnapshotAt(head, contiguous, start, {
             completeHistory: entry.completeHistory,
             nowSec
           })
           if (!snapshot.done) {
-            snapshot = reconstructSnapshotAt(head, contiguous, fromSec, {
+            snapshot = reconstructSnapshotAt(head, contiguous, start, {
               completeHistory: true,
               nowSec
             })
@@ -503,7 +505,9 @@ function createCrmAdapter(options = {}) {
           }
         }
 
-        const timeline = buildTimelineStates(snapshot, contiguous, fromSec, toSec)
+        const history = await projectCargo({ plate: v.plate, history: contiguous, getSale: getSaleSummary,
+          locationStore: options.locationStore, fromSec, toSec })
+        const timeline = projectedTimeline(snapshot, history, start, fromSec, toSec)
         return {
           ...timeline,
           vehicleId: v.vehicleId,
@@ -693,7 +697,8 @@ function createCrmAdapter(options = {}) {
         return {
           plate: v.plate,
           bottles: entry.bottles,
-          history: contiguous,
+          history: await projectCargo({ plate: v.plate, history: contiguous, getSale: getSaleSummary,
+            locationStore, fromSec: cutoffSec, toSec: nowSec, bottleNo: no }),
           completeHistory: entry.completeHistory
         }
       })
@@ -756,7 +761,8 @@ function createCrmAdapter(options = {}) {
               saleDate: exitSale?.date || ''
             })
           : { isBackfill: false, reason: '' }
-        const isBackfillTrip = Boolean(entryBackfill.isBackfill && (exitBackfill.isBackfill || trip.instantaneous))
+        const isBackfillTrip = trip.projection ? !trip.projection.estimated
+          : Boolean(entryBackfill.isBackfill && (exitBackfill.isBackfill || trip.instantaneous))
 
         let track = {
           available: false,
@@ -768,7 +774,7 @@ function createCrmAdapter(options = {}) {
         }
 
         if (isBackfillTrip) {
-          track.reason = `该区间为历史/电脑补录账务（${entryBackfill.reason || exitBackfill.reason}），不关联当日 808 车辆轨迹`
+          track.reason = trip.projection ? trip.projection.date + ' 业务 · 时间及地点待核，仅保留账面记录' : `该区间为历史/电脑补录账务（${entryBackfill.reason || exitBackfill.reason}），不关联当日 808 车辆轨迹`
         } else if (trip.incomplete || trip.startSec == null) {
           track.reason = '缺少上车时间，无法截取随车轨迹'
         } else if (trip.instantaneous) {
@@ -826,6 +832,7 @@ function createCrmAdapter(options = {}) {
         return {
           ...trip,
           isBackfill: isBackfillTrip,
+          estimated: Boolean(trip.projection?.estimated),
           backfillReason: entryBackfill.reason || exitBackfill.reason || '',
           entryCustomerName: entrySale?.customerName || '',
           exitCustomerName: exitSale?.customerName || '',
@@ -883,7 +890,7 @@ function createCrmAdapter(options = {}) {
       if (truckPoint) {
         const speedPart = Number.isFinite(truckPoint.speedKmh) ? ` · ${truckPoint.speedKmh.toFixed(1)} km/h` : ''
         locationBasis = {
-          type: 'truck_808_before_sale',
+          type: lastSaleOut.estimated ? 'estimated_stop' : 'truck_808_before_sale',
           label: `${Number(truckPoint.lon).toFixed(6)}, ${Number(truckPoint.lat).toFixed(6)}（${String(truckPoint.localTime || '').replace('T', ' ')}${speedPart}）`,
           lon: truckPoint.lon,
           lat: truckPoint.lat,
@@ -918,7 +925,9 @@ function createCrmAdapter(options = {}) {
           lastSaleOut?.exitCustomerName || archive?.current_customer_name || '未知客户',
         customerId: lastSaleOut?.exitSale?.customerId || archive?.current_customer_id || '',
         plate: lastSaleOut?.plate || '',
-        deliveredAtIso: lastSaleOut?.endIso || '',
+        estimated: Boolean(lastSaleOut?.estimated),
+        pendingDate: lastSaleOut?.isBackfill ? lastSaleOut.projection?.date || lastSaleOut.endIso?.slice(0,10) : '',
+        deliveredAtIso: lastSaleOut?.isBackfill ? '' : lastSaleOut?.endIso || '',
         saleId: lastSaleOut?.exitSaleId || '',
         currentlyAtCustomer: archive?.status === 'at_customer',
         locationBasis

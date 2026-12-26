@@ -55,7 +55,7 @@ function createAppServer(options = {}) {
       dbPath: process.env.FLEET_TRACK_DB_PATH || undefined,
       sshHost: process.env.FLEET_TRACK_SSH_HOST || undefined
     })
-  const crmAdapter = options.crmAdapter || createCrmAdapter()
+  const crmAdapter = options.crmAdapter || createCrmAdapter({ locationStore })
 
   const videoLinksFile = options.videoLinksFile || process.env.FLEET_TRACK_VIDEO_LINKS_FILE || DEFAULT_VIDEO_LINKS_FILE
   let videoLinksCache = { mtimeMs: -1, map: {} }
@@ -239,6 +239,7 @@ function createAppServer(options = {}) {
           issues: cargo.issues || [],
           states: cargo.states || [],
           events: cargo.events || [],
+          pending: cargo.pending || [],
           enrichedEvents: fieldEvents,
           backfillEvents,
           trips,
@@ -429,6 +430,7 @@ function createAppServer(options = {}) {
           issues: cargo.issues || [],
           states: cargo.states || [],
           events: cargo.events || [],
+          pending: cargo.pending || [],
           enrichedEvents: fieldEvents,
           backfillEvents,
           trips,

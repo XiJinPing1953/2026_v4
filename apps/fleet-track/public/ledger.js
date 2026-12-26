@@ -10,6 +10,7 @@ export function binarySearchAtOrBefore(items, target, getT = (x) => x.t) {
 }
 
 export function classifyBackfillBatchLocal(ev) {
+  if (ev.projection?.estimated) return { isBackfill: false, businessDate: ev.projection.date }
   const op = String(ev?.operator || '').trim()
   const atDay = String(ev?.atIso || '').slice(0, 10)
   const saleDate = String(ev?.saleDate || '').slice(0, 10)
@@ -30,12 +31,15 @@ export function classifyBackfillBatchLocal(ev) {
 export function ledgerRows(car, gapSec) {
   const points = car.track?.points || []
   const groups = [...(car.enrichedEvents || []), ...(car.backfillEvents || [])]
+  for (const row of car.pending || []) {
+    groups.push({ atSec: row.atSec, atIso: row.atIso, businessDate: row.projection.date, isBackfill: true, batches: [row] })
+  }
   return groups.flatMap(group => group.batches.map(batch => {
     const info = classifyBackfillBatchLocal({ ...batch, atIso: group.atIso })
     const isBackfill = group.isBackfill || info.isBackfill
     const businessDate = info.isBackfill ? info.businessDate : group.businessDate
     let location = group.location
-    if (isBackfill) {
+    if (isBackfill && !batch.projection) {
       const fix = points[binarySearchAtOrBefore(points, group.atSec)]
       const ageSec = fix && group.atSec - fix.t
       location = fix && ageSec <= gapSec && Number.isFinite(fix.lon) && Number.isFinite(fix.lat)
@@ -46,7 +50,7 @@ export function ledgerRows(car, gapSec) {
       plate: car.plate, atSec: group.atSec, atIso: group.atIso, rev: batch.rev,
       opSummary: batch.direction === 'sale_out' ? '销售出库' : batch.opLabel,
       numbers: (batch.bottles || []).map(b => b.no ?? '待核'),
-      customerName: batch.customerName, isBackfill, businessDate, location,
+      projection: batch.projection, customerName: batch.customerName, isBackfill, businessDate, location,
       beforeCounts: group.batches.length === 1 ? group.beforeCounts : null,
       afterCounts: group.batches.length === 1 ? group.afterCounts : null
     }

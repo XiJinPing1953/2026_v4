@@ -852,3 +852,54 @@ test('业务流水按批次倒序，同秒装销分别列瓶，补录仅引用�
   assert.equal(rows[5].location, null)
   assert.equal(car.backfillEvents[2].location, null)
 })
+
+test('确认停靠区间后按出站、交接、回站还原，切片与双向瓶迹一致，证据不足待核', async () => {
+  const {projectCargo, projectedTimeline} = require('../lib/restoreCargo')
+  const {ledgerRows} = await import('../public/ledger.js')
+  const plate = '冀A24036'
+  const date = '2026-12-26'
+  const time = str => parseBjTimeToSec(date + 'T' + str)
+  const sale = {id:'s', date, carNo:plate, customerName:'测试客户', outNos:['001'], backNos:['002']}
+  const history = ['sale_back','unload','load','sale_out'].map((direction,i) => {
+    const atSec = time(i < 2 ? '14:12:30' : '14:43:26')
+    return {rev:24+i, direction, atSec, atIso:secToBjIso(atSec), operator:i ? date+'补录' : '',
+      saleId:i ? '' : 's', bottles:[{no:i < 2 ? '002' : '001', kind:i < 2 ? 'empty' : 'full'}]}
+  })
+  const points = []
+  const start = time('10:14:00'), end = time('12:56:00')
+  for (let t=start; t<=end; t+=60) points.push({t, lon:t === start || t === end ? 114.9075 : 114.76, lat:38.1257, speedKmh:0})
+  const fromSec = time('00:00:00'), toSec = time('23:59:59')
+  const opts = {plate, history, fromSec, toSec, getSale:async()=>sale, locationStore:{getHistory:async()=>({points})}}
+  const adjusted = await projectCargo(opts)
+  const swap = adjusted[0].atSec
+  assert.equal(swap,time('11:31:00'))
+  assert.equal(history[0].atSec,time('14:12:30'))
+  const snapshot = {plate,full:[],empty:[],reliable:true}
+  const car = projectedTimeline(snapshot,adjusted,fromSec,fromSec,toSec)
+  assert.equal(car.reliable,true)
+  assert.deepEqual(getStateAt(car.states,start).full,['001'])
+  assert.deepEqual(getStateAt(car.states,swap-1).full,['001'])
+  assert.deepEqual(getStateAt(car.states,swap).empty,['002'])
+  assert.deepEqual(getStateAt(car.states,end).empty,[])
+  const partial = projectedTimeline(snapshot,adjusted,fromSec,start+1,swap+1)
+  assert.deepEqual(partial.states[0].full,['001'])
+  assert.deepEqual(partial.states.at(-1).empty,['002'])
+  for (const [no,a,b] of [['001',start,swap],['002',swap,end]]) {
+    const trip = matchBottleTrips([{plate,bottles:[],history:adjusted}],no).trips[0]
+    assert.deepEqual([trip.startSec,trip.endSec],[a,b])
+    assert.ok(trip.projection.estimated)
+  }
+  const groups = partitionEnrichedEvents(enrichEventsWithContext(car,points))
+  assert.equal(groups.fieldEvents.length,3)
+  const rows = ledgerRows({...car,enrichedEvents:groups.fieldEvents},360)
+  assert.equal(rows.length,4)
+  assert.ok(rows.every(r=>r.location.reliable && r.projection.estimated))
+  const pending = await projectCargo({...opts,locationStore:null})
+  const missing = projectedTimeline(snapshot,pending,fromSec,fromSec,toSec)
+  assert.equal(missing.pending.length,4)
+  assert.ok(ledgerRows({...missing,track:{points}},360).every(r=>!r.location))
+  const mismatch = await projectCargo({...opts,getSale:async()=>({...sale,outNos:['099']})})
+  assert.deepEqual(mismatch,history)
+  const reversed = [...history,{direction:'sale_reversal',rev:28,atSec:toSec,bottles:[{no:'001'}]}]
+  assert.deepEqual(await projectCargo({...opts,history:reversed}),reversed)
+})

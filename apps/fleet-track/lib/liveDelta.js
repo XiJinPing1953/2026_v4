@@ -123,6 +123,7 @@ function enrichEventsWithContext(car, points, options = {}) {
         rev: e.rev,
         direction: e.direction,
         opLabel: e.opLabel,
+        projection: e.projection,
         operator: e.operator || '',
         saleId: e.saleId || '',
         saleDate: e.saleDate || '',
