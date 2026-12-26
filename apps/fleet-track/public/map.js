@@ -227,7 +227,7 @@ function pickTrajectoryCandidates({ tracks, clickX, clickY, mapPoint, hitRadiusP
           tIso: secToBjIso(estT),
           distPx: dist,
           estimated: true,
-          basis: `由 ${a.p.localTime.slice(11)} → ${b.p.localTime.slice(11)}（间隔 ${span}s）线性推算`,
+          basis: `由 ${a.p.localTime.slice(11)} → ${b.p.localTime.slice(11)}（间隔 ${span}s）线性插值`,
           lon: Number((a.p.lon + (b.p.lon - a.p.lon) * u).toFixed(6)),
           lat: Number((a.p.lat + (b.p.lat - a.p.lat) * u).toFixed(6))
         })
@@ -989,7 +989,7 @@ export function createFleetMap({
       const estimated = group.some(e => e.event.projection?.estimated)
       const hasBackfill = estimated || group.some(e => e.event.isBackfill)
       const ink = hasBackfill ? '#a45b08' : primary.color
-      const tag = group.length > 1 ? group.length + (estimated ? '单·推算' : hasBackfill ? '单·含补' : '单') : primary.shortTag
+      const tag = group.length > 1 ? group.length + (hasBackfill && !estimated ? '单·含补' : '单') : primary.shortTag
       const w = 12 + tag.length * 10
       // 为车辆图标留出点击空间，用引线指向实际点位。
       const blocked = (x, y) => projected.some(m => Math.abs(x - m.sx) < w / 2 + 18 && Math.abs(y - m.sy) < 28)

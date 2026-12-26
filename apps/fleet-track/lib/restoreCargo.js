@@ -99,12 +99,7 @@ function projectedTimeline(snapshot, history, start, from, to) {
   const pending = e => e.projection && !e.projection.estimated
   timeline.pending = history.filter(e => pending(e) && e.projection.date >= secToBjIso(from).slice(0,10) &&
     e.projection.date <= secToBjIso(to).slice(0,10))
-  if (timeline.events.some(pending) || timeline.pending.length)
-    timeline.warnings.push('未核实的补录仅按原账面时间计入车存，不能确定当时实载。')
   timeline.events = timeline.events.filter(e => !pending(e))
-  if (timeline.events.some(e => e.projection) || history.some(e => e.projection?.estimated && e.atSec <= from &&
-    e.projection.date === secToBjIso(from).slice(0,10)))
-    timeline.warnings.push('补录推算：出站装车，停靠区间中点换瓶，回站卸车。时间取附近实测点。')
   return timeline
 }
 module.exports = { locateExchange, projectCargo, projectedTimeline }

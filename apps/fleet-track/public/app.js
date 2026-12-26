@@ -97,7 +97,7 @@ function locateAtTime(points, tSec) {
         modeCode: 'interpolated',
         ageSec: age,
         spanSec: span,
-        basis: `由 ${a.localTime.slice(11)} → ${b.localTime.slice(11)}（间隔 ${span}s）线性推算`,
+        basis: `由 ${a.localTime.slice(11)} → ${b.localTime.slice(11)}（间隔 ${span}s）线性插值`,
         index: idx
       }
     }
@@ -155,9 +155,8 @@ function isEventAtStation(ev) {
 }
 
 function eventPlaceLabel(ev, { full = true } = {}) {
-  const estimated = ev?.batches?.some(b => b.projection?.estimated) ? '推算 · ' : ''
-  if (ev?.customerName) return estimated + ev.customerName
-  if (isEventAtStation(ev)) return estimated + (full ? STATION_FENCE.name : STATION_FENCE.shortName)
+  if (ev?.customerName) return ev.customerName
+  if (isEventAtStation(ev)) return full ? STATION_FENCE.name : STATION_FENCE.shortName
   return ''
 }
 
@@ -170,7 +169,7 @@ function ledgerPlace(ev) {
   if (ev.projection) {
     const who = ev.customerName ? ev.customerName + ' · ' : ''
     if (!ev.projection.estimated) return who + ev.projection.date + ' 业务 · 时间及地点待核'
-    return who + '推算 · ' + ev.projection.basis + ' · 原录入 ' + ev.projection.recordedIso.slice(5).replace('T', ' ')
+    return who + ev.projection.basis + ' · 原录入 ' + ev.projection.recordedIso.slice(5).replace('T', ' ')
   }
   if (!ev.isBackfill) return eventPlaceLabel(ev) || eventLocationTag(ev)
   const date = ev.businessDate ? ev.businessDate + ' 业务 · ' : ''
@@ -1339,7 +1338,7 @@ function renderTimelineView(tSec, { panIfFollow = false } = {}) {
         plate: car.plate,
         color: ev.isBackfill || ev.projection ? '#a45b08' : color,
         lon: ev.location.lon, lat: ev.location.lat, coordFlag: ev.location.coordFlag,
-        shortTag: ev.projection ? '推' : ev.isBackfill ? '补' : eventShortTag(ev.opSummary),
+        shortTag: ev.isBackfill ? '补' : eventShortTag(ev.opSummary),
         placeName,
         tooltip: `${ev.plate} #${ev.rev} ${ev.opSummary} ${ev.numbers.length}瓶 · ${ev.atIso.replace('T', ' ')} · ${placeName} · ${ev.numbers.join('、')}`,
         event: ev
@@ -1681,7 +1680,7 @@ function renderVehicleInspector(car, st, pos, tSec) {
       btn.innerHTML = `
         <div class="activity-top">
           <span class="activity-title">#${escapeHtml(ev.rev)} ${escapeHtml(ev.opSummary)} · ${ev.numbers.length}瓶</span>
-          <span class="activity-time">${ev.projection?.estimated ? '推算 ' : ev.isBackfill ? '录于 ' : ''}${escapeHtml(ev.atIso.slice(5).replace('T', ' '))}</span>
+          <span class="activity-time">${ev.isBackfill ? '录于 ' : ''}${escapeHtml(ev.atIso.slice(5).replace('T', ' '))}</span>
         </div>
         <div class="ledger-numbers">${escapeHtml(ev.numbers.join('、'))}</div>
         <div class="activity-sub">${escapeHtml(label)}</div>
@@ -1891,7 +1890,7 @@ function renderBottleView({ keepViewport = false } = {}) {
     box.innerHTML = `
       <strong>客户交付记录（离车后停止延长，不跟随车辆）</strong><br>
       客户：${escapeHtml(ld.customerName)}<br>
-      交付${ld.estimated ? '（推算）' : ''}：${escapeHtml(ld.plate || '未知车辆')} · ${escapeHtml(ld.pendingDate ? ld.pendingDate + ' 时间待核' : ld.deliveredAtIso ? ld.deliveredAtIso.replace('T', ' ') : '超出回溯窗口')}<br>
+      交付：${escapeHtml(ld.plate || '未知车辆')} · ${escapeHtml(ld.pendingDate ? ld.pendingDate + ' 时间待核' : ld.deliveredAtIso ? ld.deliveredAtIso.replace('T', ' ') : '超出回溯窗口')}<br>
       位置：<span class="mono-num">${escapeHtml(ld.locationBasis?.label || '无 GPS 定位数据')}</span>
     `
     el.appendChild(box)
@@ -1943,7 +1942,7 @@ function renderBottleView({ keepViewport = false } = {}) {
         </div>
         <div class="trip-row-body">
           <div>#${escapeHtml(trip.entryRev ?? '?')} ${escapeHtml(trip.entryOp)} → ${trip.exitRev ? '#' + escapeHtml(trip.exitRev) + ' ' : ''}${escapeHtml(trip.exitOp)}</div>
-          <div class="mono-num">${trip.estimated ? '推算 · ' : ''}${escapeHtml(rangeStr)}</div>
+          <div class="mono-num">${escapeHtml(rangeStr)}</div>
           ${custStr ? `<div>${escapeHtml(custStr)}</div>` : ''}
           ${trip.track?.reason ? `<div>${escapeHtml(trip.track.reason)}</div>` : ''}
         </div>
@@ -2009,8 +2008,8 @@ function renderBottleView({ keepViewport = false } = {}) {
         coordFlag: lastPt.coordFlag,
         selectable: false,
         label: activeTrip.open
-          ? `仍在车(随车推算) · ${lastPt.localTime.slice(11)}`
-          : `离车(${activeTrip.exitOp}推算) · ${lastPt.localTime.slice(11)}`
+          ? `仍在车 · ${lastPt.localTime.slice(11)}`
+          : `离车(${activeTrip.exitOp}) · ${lastPt.localTime.slice(11)}`
       })
     } else if (activeTrip.track.priorAnchor) {
       const a = activeTrip.track.priorAnchor
@@ -2022,7 +2021,7 @@ function renderBottleView({ keepViewport = false } = {}) {
         lat: a.lat,
         coordFlag: a.coordFlag,
         selectable: false,
-        label: `上车参考点(随车推算) · ${a.localTime.slice(11)}`
+        label: `上车参考点 · ${a.localTime.slice(11)}`
       })
     }
   }
