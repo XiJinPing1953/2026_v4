@@ -1,3 +1,4 @@
+import { binarySearchAtOrBefore, classifyBackfillBatchLocal, ledgerRows } from '/ledger.js'
 import { createFleetMap, haversineMeters } from '/map.js'
 
 const BJ_OFFSET_SEC = 8 * 3600
@@ -72,17 +73,6 @@ function parseBjIsoToSec(str) {
   const ms = Date.parse(`${withSec.slice(0, 19)}+08:00`)
   return Number.isFinite(ms) ? Math.floor(ms / 1000) : null
 }
-function binarySearchAtOrBefore(items, target, getT = (x) => x.t) {
-  let low = 0
-  let high = items.length
-  while (low < high) {
-    const mid = (low + high) >>> 1
-    if (getT(items[mid]) <= target) low = mid + 1
-    else high = mid
-  }
-  return low - 1
-}
-
 function locateAtTime(points, tSec) {
   if (!Array.isArray(points) || !points.length || tSec == null) return null
   const idx = binarySearchAtOrBefore(points, tSec, (p) => p.t)
@@ -175,9 +165,32 @@ function eventLocationTag(ev) {
   return isEventAtStation(ev) ? '站内定位' : '有定位'
 }
 
+function ledgerPlace(ev) {
+  if (!ev.isBackfill) return eventPlaceLabel(ev) || eventLocationTag(ev)
+  const date = ev.businessDate ? ev.businessDate + ' 业务 · ' : ''
+  return date + (ev.location?.reliable
+    ? '补录参考 · 录入前 GPS ' + secToBjIso(ev.location.fixSec).slice(11)
+    : '补录 · 无近期定位')
+}
+
+function pickLedgerRow(ev) {
+  state.selectedPlate = ev.plate
+  state.pickBasisNote = null
+  state.ledgerPick = ev
+  const trip = state.selectedTripByPlate[ev.plate]
+  const car = activeSession().bundle.cars.find(c => c.plate === ev.plate)
+  if (!car?.trips?.some(t => t.index === trip && ev.atSec >= t.startSec && ev.atSec <= t.endSec)) {
+    delete state.selectedTripByPlate[ev.plate]
+  }
+  switchSubtab('events')
+  if (state.mode === 'live') enterLiveScrub(ev.atSec)
+  else seekActive(ev.atSec)
+  $('vehicleDetail').querySelector('.activity-row.active')?.scrollIntoView({ block: 'nearest' })
+}
+
 function eventShortTag(opSummary) {
   if (!opSummary) return '单'
-  if (opSummary.includes('销售出瓶')) return '销'
+  if (opSummary.includes('销售出')) return '销'
   if (opSummary.includes('装车')) return '装'
   if (opSummary.includes('卸车')) return '卸'
   if (opSummary.includes('销售回瓶')) return '回'
@@ -394,23 +407,6 @@ function splitVehicleTripsLocal(points, dayStartSec, events = []) {
   return trips
 }
 
-function classifyBackfillBatchLocal(ev) {
-  const op = String(ev?.operator || '').trim()
-  const atDay = String(ev?.atIso || '').slice(0, 10)
-  const saleDate = String(ev?.saleDate || '').slice(0, 10)
-  if (saleDate && atDay && /^\d{4}-\d{2}-\d{2}$/.test(saleDate) && saleDate < atDay) {
-    return { isBackfill: true, businessDate: saleDate, reason: `补录 ${saleDate} 业务单据` }
-  }
-  const dateInOp = (op.match(/(\d{4}-\d{2}-\d{2})/) || [])[1] || ''
-  if (dateInOp && atDay && dateInOp < atDay) {
-    return { isBackfill: true, businessDate: dateInOp, reason: op }
-  }
-  if (/补录|补记|电脑端/.test(op)) {
-    return { isBackfill: true, businessDate: dateInOp || saleDate || '', reason: op }
-  }
-  return { isBackfill: false, businessDate: saleDate || atDay, reason: '' }
-}
-
 function rebuildEnrichedEventsLocal(car) {
   const states = car.states || []
   const points = car.track?.points || []
@@ -617,13 +613,7 @@ const map = createFleetMap({
     if (state.mode === 'live') enterLiveScrub(candidate.tSec)
     else if (state.mode === 'replay') seekActive(candidate.tSec)
   },
-  onPickEvent: (ev) => {
-    if (!ev) return
-    state.selectedPlate = ev.plate
-    state.pickBasisNote = null
-    if (state.mode === 'live') enterLiveScrub(ev.atSec)
-    else if (state.mode === 'replay') seekActive(ev.atSec)
-  },
+  onPickEvent: pickLedgerRow,
   getBadgeAtTime: (plate, tSec) => {
     const sess = activeSession()
     const car = sess.bundle?.cars?.find((c) => c.plate === plate)
@@ -1334,24 +1324,17 @@ function renderTimelineView(tSec, { panIfFollow = false } = {}) {
       }
     }
 
-    for (const ev of car.enrichedEvents || []) {
-      if (!ev.location?.reliable) continue
-      if (ev.atSec > clamped) continue
+    for (const ev of ledgerRows(car, GAP_SEC)) {
+      if (!ev.location?.reliable || ev.atSec > clamped) continue
       if (focusedTrip && (ev.atSec < focusedTrip.startSec || ev.atSec > focusedTrip.endSec)) continue
-      const diffStr =
-        ev.beforeCounts && ev.afterCounts
-          ? `${ev.beforeCounts.full}重${ev.beforeCounts.empty}空 → ${ev.afterCounts.full}重${ev.afterCounts.empty}空`
-          : ''
-      const placeFull = eventPlaceLabel(ev, { full: true })
+      const placeName = ledgerPlace(ev)
       eventMarkers.push({
         plate: car.plate,
-        color,
-        lon: ev.location.lon,
-        lat: ev.location.lat,
-        coordFlag: ev.location.coordFlag,
-        shortTag: eventShortTag(ev.opSummary),
-        placeName: placeFull,
-        tooltip: `${ev.atIso.slice(11)} ${car.plate} #${ev.revs.join('/')} ${ev.opSummary}${placeFull ? ` · ${placeFull}` : ''}${diffStr ? `（${diffStr}）` : ''}`,
+        color: ev.isBackfill ? '#a45b08' : color,
+        lon: ev.location.lon, lat: ev.location.lat, coordFlag: ev.location.coordFlag,
+        shortTag: ev.isBackfill ? '补' : eventShortTag(ev.opSummary),
+        placeName,
+        tooltip: `${ev.plate} #${ev.rev} ${ev.opSummary} ${ev.numbers.length}瓶 · ${ev.atIso.replace('T', ' ')} · ${placeName} · ${ev.numbers.join('、')}`,
         event: ev
       })
     }
@@ -1597,7 +1580,8 @@ function renderVehicleInspector(car, st, pos, tSec) {
   // 更新子页签计数徽标
   const totalBottles = st ? st.full.length + st.empty.length + (st.unknown?.length || 0) : '?'
   $('subtabCargoCount').textContent = String(totalBottles)
-  $('subtabEventsCount').textContent = String((car.enrichedEvents || []).length)
+  const rows = ledgerRows(car, GAP_SEC)
+  $('subtabEventsCount').textContent = String(rows.length)
 
   // 2. 顶部必要的单据/估算提示（两个子页签上方均可见，确保点击轨迹或事件立刻有反馈）
   if (state.pickBasisNote && state.pickBasisNote.plate === car.plate && state.pickBasisNote.tSec === tSec) {
@@ -1667,75 +1651,39 @@ function renderVehicleInspector(car, st, pos, tSec) {
       appendBottleChipsSection(bodyHost, '重空待核瓶', st.unknown, 'unknown')
     }
   } else {
-    const carEvents = car.enrichedEvents || []
-    const backfillEvents = car.backfillEvents || []
-    if (!carEvents.length) {
-      const p = document.createElement('p')
-      p.className = 'empty-hint'
-      p.textContent = '当前时段内该车暂无现场装车、销售、回瓶或卸车流水。'
-      bodyHost.appendChild(p)
-    } else {
-      const feed = document.createElement('div')
-      feed.className = 'activity-list'
-      for (const ev of [...carEvents].reverse()) {
-        const btn = document.createElement('button')
-        btn.className = 'activity-row' + (ev.atSec === tSec ? ' active' : '')
-        btn.style.setProperty('--act-dot', color)
-        const diffText =
-          ev.beforeCounts && ev.afterCounts
-            ? `${ev.beforeCounts.full}重${ev.beforeCounts.empty}空 → ${ev.afterCounts.full}重${ev.afterCounts.empty}空`
-            : ''
-        const placeName = eventPlaceLabel(ev, { full: true })
-        const locTag = eventLocationTag(ev)
-        btn.innerHTML = `
-          <div class="activity-top">
-            <span class="activity-title">${escapeHtml(ev.opSummary)} <span class="mono-num" style="color:var(--ink-muted);font-weight:500">#${escapeHtml(ev.revs.join('/'))}</span></span>
-            <span class="activity-time">${escapeHtml(ev.atIso.slice(11))}</span>
-          </div>
-          <div class="activity-sub">
-            <span title="${escapeHtml(placeName)}">${escapeHtml(placeName || diffText)}</span>
-            <span class="mono-num" style="flex-shrink:0">${escapeHtml(locTag)}</span>
-          </div>
-          ${placeName && diffText ? `<div class="activity-sub"><span class="mono-num">${escapeHtml(diffText)}</span></div>` : ''}
-        `
-        btn.onclick = () => {
-          state.pickBasisNote = null
-          if (state.mode === 'live') enterLiveScrub(ev.atSec)
-          else seekActive(ev.atSec)
-        }
-        feed.appendChild(btn)
-      }
-      bodyHost.appendChild(feed)
+    const feed = document.createElement('div')
+    feed.className = 'activity-list'
+    if (!rows.length) feed.textContent = '当前时段内该车暂无业务流水。'
+    if (rows.some(ev => ev.isBackfill)) {
+      const hint = document.createElement('div')
+      hint.className = 'inline-notice'
+      hint.textContent = '补录按录入时间排列。地图橙色标记仅供参考，表示录入前车位，实际作业地点待核。'
+      feed.appendChild(hint)
     }
-
-    if (backfillEvents.length) {
-      const details = document.createElement('details')
-      details.className = 'backfill-disclosure'
-      const summary = document.createElement('summary')
-      summary.textContent = `已自动过滤 ${backfillEvents.length} 笔历史/电脑补录（未混入今日行车与地图）`
-      details.appendChild(summary)
-      const list = document.createElement('div')
-      list.className = 'backfill-list'
-      for (const ev of [...backfillEvents].reverse()) {
-        const row = document.createElement('div')
-        row.className = 'backfill-item'
-        const diffText =
-          ev.beforeCounts && ev.afterCounts
-            ? `${ev.beforeCounts.full}重${ev.beforeCounts.empty}空 → ${ev.afterCounts.full}重${ev.afterCounts.empty}空`
-            : ''
-        row.innerHTML = `
-          <div class="backfill-top">
-            <span>${escapeHtml(ev.opSummary)} <span class="mono-num">#${escapeHtml(ev.revs.join('/'))}</span></span>
-            <span class="mono-num">录于 ${escapeHtml(ev.atIso.slice(11))}</span>
-          </div>
-          <div class="backfill-meta">${escapeHtml(ev.backfillReason || '历史/电脑补录')}${ev.customerName ? ` · ${escapeHtml(ev.customerName)}` : ''}</div>
-          ${diffText ? `<div class="backfill-meta mono-num">账务变化：${escapeHtml(diffText)}</div>` : ''}
-        `
-        list.appendChild(row)
-      }
-      details.appendChild(list)
-      bodyHost.appendChild(details)
+    for (const ev of rows) {
+      const btn = document.createElement('button')
+      const pick = state.ledgerPick
+      const active = ev.atSec === tSec && (pick?.plate !== car.plate || pick.atSec !== tSec || pick.rev === ev.rev)
+      btn.className = 'activity-row' + (active ? ' active' : '')
+      btn.style.setProperty('--act-dot', ev.isBackfill ? '#a45b08' : color)
+      const before = ev.beforeCounts
+      const after = ev.afterCounts
+      const counts = before && after && !before.unknown && !after.unknown
+        ? `${before.full}重${before.empty}空 → ${after.full}重${after.empty}空` : ''
+      const label = ev.isBackfill ? ledgerPlace(ev) : [eventPlaceLabel(ev), eventLocationTag(ev)].filter(Boolean).join(' · ')
+      btn.innerHTML = `
+        <div class="activity-top">
+          <span class="activity-title">#${escapeHtml(ev.rev)} ${escapeHtml(ev.opSummary)} · ${ev.numbers.length}瓶</span>
+          <span class="activity-time">${ev.isBackfill ? '录于 ' : ''}${escapeHtml(ev.atIso.slice(5).replace('T', ' '))}</span>
+        </div>
+        <div class="ledger-numbers">${escapeHtml(ev.numbers.join('、'))}</div>
+        <div class="activity-sub">${escapeHtml(label)}</div>
+        ${counts ? '<div class="activity-sub mono-num">' + escapeHtml(counts) + '</div>' : ''}
+      `
+      btn.onclick = () => pickLedgerRow(ev)
+      feed.appendChild(btn)
     }
+    bodyHost.appendChild(feed)
   }
 }
 

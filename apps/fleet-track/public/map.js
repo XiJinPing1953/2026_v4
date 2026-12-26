@@ -959,6 +959,13 @@ export function createFleetMap({
     }
 
     // 7. 沿线业务事件节点（聚合同坐标/极近的多笔事件，点击可查看时间、单号、客户、增减瓶号和前后数量）
+    const projected = (currentScene.markers || []).map((m) => {
+      const pt = mapPoint(m.lon, m.lat, m.coordFlag)
+      if (!sampleConv) sampleConv = pt.conv
+      return { ...m, sx: pt.x, sy: pt.y, conv: pt.conv }
+    })
+
+    const placedBoxes = []
     const evProjected = (currentScene.eventMarkers || []).map((em) => {
       const pt = mapPoint(em.lon, em.lat, em.coordFlag)
       return { ...em, sx: pt.x, sy: pt.y }
@@ -977,34 +984,33 @@ export function createFleetMap({
       }
       const gx = group.reduce((s, e) => s + e.sx, 0) / group.length
       const gy = group.reduce((s, e) => s + e.sy, 0) / group.length
-      const primary = group.find((e) => e.plate === currentScene.selectedPlate) || group[0]
-      const isSelected = group.some((e) => e.plate === currentScene.selectedPlate)
+      const primary = group.find(e => e.plate === currentScene.selectedPlate) || group[0]
+      const isSelected = primary.plate === currentScene.selectedPlate
+      const hasBackfill = group.some(e => e.event.isBackfill)
+      const ink = hasBackfill ? '#a45b08' : primary.color
+      const tag = group.length > 1 ? group.length + (hasBackfill ? '单·含补' : '单') : primary.shortTag
+      const w = 12 + tag.length * 10
+      // 为车辆图标留出点击空间，用引线指向实际点位。
+      const blocked = (x, y) => projected.some(m => Math.abs(x - m.sx) < w / 2 + 18 && Math.abs(y - m.sy) < 28)
+        || placedBoxes.some(b => Math.abs(x - b.x) < (w + b.w) / 2 + 2 && Math.abs(y - b.y) < 22)
+      const dy = [0, 32, -32, 56, -56, 80, -80].find(d => gy + d > 10 && gy + d < height - 10 && !blocked(gx, gy + d)) || 0
+      if (dy) createSvg('line', { x1: gx, y1: gy, x2: gx, y2: gy + dy, stroke: ink, 'pointer-events': 'none' }, eventLayer)
+      placedBoxes.push({ x: gx, y: gy + dy, w, h: 20 })
       const eg = createSvg('g', {
-        transform: `translate(${gx.toFixed(1)} ${gy.toFixed(1)})`,
+        transform: `translate(${gx.toFixed(1)} ${(gy + dy).toFixed(1)})`,
         style: 'cursor:pointer',
         opacity: isSelected ? 1 : 0.92
       }, eventLayer)
-      createSvg('title', {}, eg).textContent = group.map((e) => e.tooltip).join('\n')
+      createSvg('title', {}, eg).textContent = group.map(e => e.tooltip).join('\n')
       createSvg('rect', {
-        x: -9,
-        y: -9,
-        width: 18,
-        height: 18,
-        rx: 5,
-        fill: '#ffffff',
-        stroke: primary.color || '#182230',
-        'stroke-width': isSelected ? 2 : 1.4,
-        filter: 'url(#tagShadow)'
+        x: -w / 2, y: -10, width: w, height: 20, rx: 5,
+        fill: hasBackfill ? '#fff7e6' : '#fff', stroke: ink,
+        'stroke-width': isSelected ? 2 : 1.4, filter: 'url(#tagShadow)'
       }, eg)
-      const et = createSvg('text', {
-        x: 0,
-        y: 3.5,
-        'text-anchor': 'middle',
-        fill: primary.color || '#182230',
-        'font-size': group.length > 1 ? 9.5 : 10,
-        'font-weight': 700
-      }, eg)
-      et.textContent = group.length > 1 ? `${group.length}单` : primary.shortTag
+      createSvg('text', {
+        x: 0, y: 3.5, 'text-anchor': 'middle', fill: ink,
+        'font-size': 10, 'font-weight': 700
+      }, eg).textContent = tag
 
       eg.addEventListener('click', (ev) => {
         ev.stopPropagation()
@@ -1019,9 +1025,9 @@ export function createFleetMap({
           `该位置有 ${group.length} 笔业务事件`,
           group.map((item) => ({
             color: item.color,
-            primary: `${item.plate} · ${item.event.atIso.slice(11)} ${item.event.opSummary}`,
-            sub: item.placeName || item.event.customerName || `单号 #${item.event.revs.join(', #')}`,
-            badge: item.event.afterCounts ? `${item.event.afterCounts.full}重 ${item.event.afterCounts.empty}空` : '',
+            primary: `${item.plate} #${item.event.rev} ${item.event.opSummary}`,
+            sub: `${item.event.atIso.slice(5).replace('T', ' ')} · ${item.placeName} · ${item.event.numbers.join('、')}`,
+            badge: `${item.event.numbers.length}瓶`,
             active: item.plate === currentScene.selectedPlate,
             onPick: () => onPickEvent && onPickEvent(item.event)
           }))
@@ -1030,12 +1036,6 @@ export function createFleetMap({
     }
 
     // 8. 车辆最新/当前位置节点与智能聚簇
-    const projected = (currentScene.markers || []).map((m) => {
-      const pt = mapPoint(m.lon, m.lat, m.coordFlag)
-      if (!sampleConv) sampleConv = pt.conv
-      return { ...m, sx: pt.x, sy: pt.y, conv: pt.conv }
-    })
-
     const { groups, pins } = clusterMarkers(projected, 28)
 
     groups.sort((a, b) => {
@@ -1044,7 +1044,6 @@ export function createFleetMap({
       return aHas - bHas
     })
 
-    const placedBoxes = []
     function placeLabelBox(anchorX, anchorY, boxW, boxH) {
       const preferRight = anchorX + boxW + 20 < width
       const dx = preferRight ? 15 : -boxW - 15

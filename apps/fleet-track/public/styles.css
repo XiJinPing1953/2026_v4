@@ -1679,46 +1679,8 @@ input[type="text"]:hover {
 
 .empty-hint { color: var(--ink-muted); font-size: 12px; margin: 0; }
 
-.backfill-disclosure {
-  margin-top: 12px;
-  border: 1px dashed var(--border-default);
-  border-radius: var(--radius-md);
-  background: var(--surface-shell);
-  padding: 7px 10px;
-  font-size: 11.5px;
-  color: var(--ink-muted);
-}
-.backfill-disclosure summary {
-  cursor: pointer;
-  font-weight: 500;
-  color: var(--ink-secondary);
-  user-select: none;
-}
-.backfill-list {
-  margin-top: 8px;
-  padding-top: 6px;
-  border-top: 1px solid var(--border-subtle);
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-}
-.backfill-item {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-}
-.backfill-top {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  font-weight: 600;
-  color: var(--ink-secondary);
-}
-.backfill-meta {
-  font-size: 11px;
-  color: var(--ink-muted);
-}
+.activity-top { flex-wrap: wrap; }
+.ledger-numbers { margin: 4px 0; line-height: 1.5; font-size: 12px; overflow-wrap: anywhere; }
 .empty-block { padding: 16px 4px; }
 .empty-title { margin: 0 0 6px; font-size: 13px; font-weight: 600; color: var(--ink-primary); }
 .empty-desc { margin: 0; font-size: 12px; line-height: 1.55; color: var(--ink-muted); }

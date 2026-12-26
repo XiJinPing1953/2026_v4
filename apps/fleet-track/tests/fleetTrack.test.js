@@ -827,3 +827,28 @@ test('出站回站自动趟次切分：区分第1趟已回站、第2趟在途，
   ]
   assert.equal(splitVehicleTrips(parkedFar).length, 0)
 })
+
+test('业务流水按批次倒序，同秒装销分别列瓶，补录仅引用录入前的 GPS', async () => {
+  const { ledgerRows } = await import('../public/ledger.js')
+  const group = (atSec, revs, isBackfill = true) => ({
+    atSec, atIso: '2026-12-26T14:43:26', isBackfill, businessDate: '2026-12-25',
+    batches: revs.map((rev, i) => ({ rev, direction: i ? 'sale_out' : 'load', bottles: [{ no: '012' }] })),
+    location: isBackfill ? null : { reliable: true, lon: 115 }, beforeCounts: { full: 0 }
+  })
+  const car = {
+    plate: '测试车', track: { points: [{ t: 100, lon: 114, lat: 38, coordFlag: 0 }, { t: 500, lon: 116, lat: 39 }] },
+    enrichedEvents: [group(300, [24], false)],
+    backfillEvents: [group(90, [21, 22]), group(120, [23]), group(400, [25]), group(480, [26, 27])]
+  }
+  const rows = ledgerRows(car, 360)
+  assert.deepEqual(rows.map(r => r.rev), [27, 26, 25, 24, 23, 22, 21])
+  assert.equal(rows[0].location, null)
+  assert.equal(rows[0].beforeCounts, null)
+  assert.deepEqual(rows[0].numbers, ['012'])
+  assert.equal(rows[2].location.ageSec, 300)
+  assert.equal(rows[2].location.lon, 114)
+  assert.equal(rows[3].location.lon, 115)
+  assert.equal(rows[5].businessDate, '2026-12-25')
+  assert.equal(rows[5].location, null)
+  assert.equal(car.backfillEvents[2].location, null)
+})
