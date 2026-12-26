@@ -564,7 +564,7 @@ function createAppServer(options = {}) {
       const ext = path.extname(fullPath).toLowerCase()
       res.writeHead(200, {
         'Content-Type': MIME_TYPES[ext] || 'application/octet-stream',
-        'Cache-Control': 'no-cache',
+        'Cache-Control': 'no-store',
         'X-Content-Type-Options': 'nosniff'
       })
       if (req.method === 'HEAD') return res.end()

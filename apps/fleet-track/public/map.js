@@ -2,6 +2,8 @@
 // 功能：WGS84<->GCJ-02 单次防双重纠偏、今日轨迹与方向箭头、未来路段弱化、
 // 起点标注、沿线业务事件标注、点击任意轨迹线段精确拾取时刻（支持多车重叠/重复经过/停留区间）
 
+import { summarizeMapCluster } from '/ledger.js'
+
 const PI = Math.PI
 const A = 6378245.0
 const EE = 0.00669342162296594323
@@ -989,7 +991,9 @@ export function createFleetMap({
       const estimated = group.some(e => e.event.projection?.estimated)
       const hasBackfill = estimated || group.some(e => e.event.isBackfill)
       const ink = hasBackfill ? '#a45b08' : primary.color
-      const tag = group.length > 1 ? group.length + (hasBackfill && !estimated ? '单·含补' : '单') : primary.shortTag
+      const { tag, title: popoverTitle } = summarizeMapCluster(
+        group.length === 1 ? [primary] : group
+      )
       const w = 12 + tag.length * 10
       // 为车辆图标留出点击空间，用引线指向实际点位。
       const blocked = (x, y) => projected.some(m => Math.abs(x - m.sx) < w / 2 + 18 && Math.abs(y - m.sy) < 28)
@@ -1023,7 +1027,7 @@ export function createFleetMap({
         showPickerPopover(
           gx,
           gy,
-          `该位置有 ${group.length} 笔业务事件`,
+          popoverTitle,
           group.map((item) => ({
             color: item.color,
             primary: `${item.plate} #${item.event.refs || item.event.rev} ${item.event.opSummary}`,

@@ -194,8 +194,8 @@ function pickLedgerRow(ev) {
 }
 
 function eventShortTag(opSummary) {
-  if (!opSummary) return '单'
-  if (opSummary.includes('销售出')) return '销'
+  if (!opSummary) return '记'
+  if (opSummary.includes('销售单') || opSummary.includes('销售出')) return '销'
   if (opSummary.includes('装车')) return '装'
   if (opSummary.includes('卸车')) return '卸'
   if (opSummary.includes('销售回瓶')) return '回'
@@ -364,7 +364,16 @@ function splitVehicleTripsLocal(points, dayStartSec, events = []) {
     const startSec = slice[0].t
     const endSec = slice[slice.length - 1].t
     const tripEvents = (events || []).filter((ev) => ev && !ev.isBackfill && ev.atSec >= startSec && ev.atSec <= endSec)
-    const saleCount = tripEvents.filter((ev) => String(ev.opSummary || '').includes('销售')).length
+    const saleKeys = new Set()
+    for (const ev of tripEvents) {
+      const batches = Array.isArray(ev.batches) && ev.batches.length ? ev.batches : [ev]
+      for (const b of batches) {
+        const isSale = ['sale_out', 'sale_back'].includes(b.direction) || String(b.opLabel || b.opSummary || '').includes('销售')
+        if (!isSale || b.direction === 'sale_reversal') continue
+        saleKeys.add(b.saleId ? `sale:${b.saleId}` : `ev:${ev.atSec}:${b.rev || ''}`)
+      }
+    }
+    const saleCount = saleKeys.size
     trips.push({
       index: trips.length + 1,
       label: `第${trips.length + 1}趟`,
@@ -1330,15 +1339,23 @@ function renderTimelineView(tSec, { panIfFollow = false } = {}) {
       }
     }
 
-    for (const ev of mapRows(ledgerRows(car, GAP_SEC),clamped)) {
+    for (const ev of mapRows(ledgerRows(car, GAP_SEC), clamped)) {
       if (!ev.location?.reliable || ev.atSec > clamped) continue
       if (focusedTrip && (ev.atSec < focusedTrip.startSec || ev.atSec > focusedTrip.endSec)) continue
       const placeName = ledgerPlace(ev)
+      const kind = ev.detail || ev.direction === 'sale_out' || ev.direction === 'sale_back'
+        ? 'sale'
+        : ev.direction === 'load'
+          ? 'load'
+          : ev.direction === 'unload'
+            ? 'unload'
+            : 'other'
       eventMarkers.push({
         plate: car.plate,
+        kind,
         color: ev.isBackfill || ev.projection ? '#a45b08' : color,
         lon: ev.location.lon, lat: ev.location.lat, coordFlag: ev.location.coordFlag,
-        shortTag: ev.detail ? '配' : ev.isBackfill ? '补' : eventShortTag(ev.opSummary),
+        shortTag: ev.isBackfill ? '补' : ev.detail ? '销' : eventShortTag(ev.opSummary),
         placeName,
         tooltip: `${ev.plate} #${ev.refs || ev.rev} ${ev.opSummary} ${ev.summary || ev.numbers.length+'瓶'} · ${ev.atIso.replace('T', ' ')} · ${placeName} · ${ev.detail || ev.numbers.join('、')}`,
         event: ev
@@ -1682,9 +1699,16 @@ function renderVehicleInspector(car, st, pos, tSec) {
     if (atEv.delta.removedEmpty.length) deltaLines.push(`<span class="delta-minus">-卸下空瓶(${atEv.delta.removedEmpty.length})</span>：${escapeHtml(atEv.delta.removedEmpty.join('、'))}`)
 
     const atPlace = eventPlaceLabel(atEv, { full: true })
+    const singleSaleIds = [...new Set((atEv.batches || []).map((b) => b.saleId).filter(Boolean))]
+    const isSingleSalePair =
+      singleSaleIds.length === 1 &&
+      (atEv.batches || []).length === 2 &&
+      (atEv.batches || []).some((b) => b.direction === 'sale_out') &&
+      (atEv.batches || []).some((b) => b.direction === 'sale_back')
+    const atTitle = isSingleSalePair ? '销售单（出瓶+回瓶）' : atEv.opSummary
     card.innerHTML = `
       <div class="event-detail-head">
-        <span class="event-detail-title">${escapeHtml(atEv.opSummary)}${atPlace ? ` · ${escapeHtml(atPlace)}` : ''}</span>
+        <span class="event-detail-title">${escapeHtml(atTitle)}${atPlace ? ` · ${escapeHtml(atPlace)}` : ''}</span>
         <span class="section-qty">#${escapeHtml(atEv.revs.join(' / #'))}</span>
       </div>
       ${diffHtml ? `<div class="event-count-diff">本秒车存变化：${escapeHtml(diffHtml)}</div>` : ''}
@@ -1720,7 +1744,8 @@ function renderVehicleInspector(car, st, pos, tSec) {
     for (const ev of rows) {
       const btn = document.createElement('button')
       const pick = state.ledgerPick
-      const active = ev.atSec === tSec && (pick?.plate !== car.plate || pick.atSec !== tSec || pick.rev === ev.rev)
+      const samePickedSale = Boolean(pick?.detail && pick?.saleId && ev.saleId && pick.plate === car.plate && ev.saleId === pick.saleId)
+      const active = samePickedSale || (ev.atSec === tSec && (pick?.plate !== car.plate || pick.atSec !== tSec || pick.rev === ev.rev))
       btn.className = 'activity-row' + (active ? ' active' : '')
       btn.style.setProperty('--act-dot', ev.isBackfill || ev.projection ? '#a45b08' : color)
       const before = ev.beforeCounts

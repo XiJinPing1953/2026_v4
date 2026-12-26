@@ -234,9 +234,18 @@ function splitVehicleTrips(points, options = {}) {
     const tripEvents = events.filter(
       (ev) => ev && !ev.isBackfill && ev.atSec >= startSec && ev.atSec <= endSec
     )
-    const saleCount = tripEvents.filter((ev) =>
-      String(ev.opSummary || '').includes('销售')
-    ).length
+    const saleKeys = new Set()
+    for (const ev of tripEvents) {
+      const batches = Array.isArray(ev.batches) && ev.batches.length ? ev.batches : [ev]
+      for (const b of batches) {
+        const isSale =
+          ['sale_out', 'sale_back'].includes(b.direction) ||
+          String(b.opLabel || b.opSummary || '').includes('销售')
+        if (!isSale || b.direction === 'sale_reversal') continue
+        saleKeys.add(b.saleId ? `sale:${b.saleId}` : `ev:${ev.atSec}:${b.rev || ''}`)
+      }
+    }
+    const saleCount = saleKeys.size
     trips.push({
       index: trips.length + 1,
       label: `第${trips.length + 1}趟`,

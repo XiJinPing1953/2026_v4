@@ -20,7 +20,7 @@ function linkSales(car,sales) {
   for (const back of car.events) {
     if (back.direction !== 'sale_back' || !field(back) || ids(back).length!==1) continue
     const sale = sales.get(ids(back)[0])
-    if (!sale || sale.id !== ids(back)[0] || sale.source !== 'mobile-sale-v1' ||
+    if (!sale || sale.id !== ids(back)[0] ||
         normalizePlate(sale.carNo)!==car.plate || sale.date!==back.atIso.slice(0,10) ||
         !same(back,sale.backNos) || !sale.outNos.length) continue
     const matches = car.events.filter(e=>e.direction==='sale_out' && field(e) &&
@@ -43,7 +43,7 @@ function linkSales(car,sales) {
 const distance = (a,b)=>haversineMeters(a.lon,a.lat,b.lon,b.lat)
 function fieldStop(pair,points) {
   const {sale,back,out}=pair
-  if (!sale.customerId || !sale.customerName || !sale.createdAt ||
+  if (sale.source !== 'mobile-sale-v1' || !sale.customerId || !sale.customerName || !sale.createdAt ||
       Math.abs(sale.createdAt/1000-back.atSec)>120) return null
   const start=Math.min(back.atSec,out.atSec), end=Math.max(back.atSec,out.atSec)
   const i=points.findLastIndex(p=>p.t<=start), j=points.findIndex(p=>p.t>=end)

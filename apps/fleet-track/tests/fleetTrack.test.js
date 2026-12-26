@@ -1012,3 +1012,93 @@ test('配送单匹配、停车核验、跨车复用、多地址及隔离待核�
   events.push({direction:'sale_reversal',saleId:'a',bottles:[],rev:486})
   assert.equal(run(sale).length,0)
 })
+
+test('地图聚合角标与弹窗文案消除 2单 歧义，非移动端销售单配对但隔离学习样本', async () => {
+  const { linkSales, assess } = require('../lib/fieldSales')
+  const { mapRows, summarizeMapCluster } = await import('../public/ledger.js')
+  const date = '2026-12-26'
+  const at = parseBjTimeToSec(date + 'T09:17:40')
+  const plate = ALLOWED_PLATES[1]
+
+  // 1. 非 mobile-sale-v1 的常规销售单也能配对出/回瓶用于地图合并，但不进入现场配送学习档案
+  const pcSale = {
+    id: 'sale-pc-1',
+    customerId: 'c1',
+    customerName: '付佳皮厂',
+    carNo: plate,
+    source: 'manual-v4',
+    date,
+    createdAt: at * 1000,
+    outNos: ['375', '7'],
+    backNos: ['262', '95']
+  }
+  const car = {
+    plate,
+    events: [
+      { direction: 'sale_out', rev: 486, atSec: at, atIso: secToBjIso(at), saleId: '', bottles: [{ no: '375' }, { no: '7' }] },
+      { direction: 'sale_back', rev: 487, atSec: at, atIso: secToBjIso(at), saleId: 'sale-pc-1', bottles: [{ no: '262' }, { no: '95' }] }
+    ],
+    states: []
+  }
+  const pairs = linkSales(car, new Map([['sale-pc-1', pcSale]]))
+  assert.equal(pairs.length, 1)
+  assert.equal(car.events[0].customerName, '付佳皮厂')
+  assert.equal(car.events[0].saleId, 'sale-pc-1')
+  const pts = [-60, -10, 20, 50].map((d) => ({ t: at + d, lon: 114.96, lat: 38.12, speedKmh: 0, coordFlag: 0 }))
+  assert.ok(assess(pairs, pts)[0].reason)
+
+  // 2. mapRows 对同单出+回始终合为 1 条销售单，且 opSummary 为 销售单
+  const merged = mapRows([
+    { plate, atSec: at, atIso: secToBjIso(at), rev: 486, saleId: 'sale-pc-1', direction: 'sale_out', numbers: ['375', '7'], location: { reliable: true, lon: 114.96, lat: 38.12, coordFlag: 0 } },
+    { plate, atSec: at, atIso: secToBjIso(at), rev: 487, saleId: 'sale-pc-1', direction: 'sale_back', customerName: '付佳皮厂', numbers: ['262', '95'], location: { reliable: true, lon: 114.96, lat: 38.12, coordFlag: 0 } }
+  ], at)
+  assert.equal(merged.length, 1)
+  assert.equal(merged[0].opSummary, '销售单')
+  assert.equal(merged[0].customerName, '付佳皮厂')
+  assert.equal(merged[0].summary, '出2 回2')
+  assert.equal(merged[0].detail, '出瓶 375、7 · 回瓶 262、95')
+
+  // 3. 聚合角标与弹窗文案按真实业务类型区分，不再泛称 N单 / N笔业务事件
+  assert.deepEqual(
+    summarizeMapCluster([{ shortTag: '销', kind: 'sale', event: merged[0] }]),
+    { tag: '销', title: '' }
+  )
+  assert.deepEqual(
+    summarizeMapCluster([
+      { kind: 'sale', event: { opSummary: '销售单', detail: '出瓶 1 · 回瓶 2' } },
+      { kind: 'sale', event: { opSummary: '销售单', detail: '出瓶 3 · 回瓶 4' } }
+    ]),
+    { tag: '2销', title: '该位置有 2 张销售单' }
+  )
+  assert.deepEqual(
+    summarizeMapCluster([
+      { kind: 'unload', event: { direction: 'unload' } },
+      { kind: 'load', event: { direction: 'load' } }
+    ]),
+    { tag: '2装卸', title: '该位置有 2 次装卸作业' }
+  )
+  assert.deepEqual(
+    summarizeMapCluster([
+      { kind: 'sale', event: { opSummary: '销售单', detail: '出瓶 1 · 回瓶 2' } },
+      { kind: 'load', event: { direction: 'load' } }
+    ]),
+    { tag: '2项', title: '该位置有 2 项记录（1 张销售单、1 次作业）' }
+  )
+
+  // 4. 趟次 saleCount 对跨秒同单（如 13:14:41 出 + 13:14:42 回）按 saleId 去重计 1 销
+  const dayStart = parseBjTimeToSec(date + 'T00:00:00')
+  const tripPts = [
+    { t: dayStart + 30000, lon: 114.9075, lat: 38.1257, localTime: secToBjIso(dayStart + 30000) },
+    { t: dayStart + 31000, lon: 114.96, lat: 38.1257, localTime: secToBjIso(dayStart + 31000) },
+    { t: dayStart + 32000, lon: 114.9075, lat: 38.1257, localTime: secToBjIso(dayStart + 32000) }
+  ]
+  const trips = splitVehicleTrips(tripPts, {
+    dayStartSec: dayStart,
+    events: [
+      { atSec: dayStart + 31000, opSummary: '销售出瓶', batches: [{ direction: 'sale_out', saleId: 's-1', rev: 502 }] },
+      { atSec: dayStart + 31001, opSummary: '销售回瓶', batches: [{ direction: 'sale_back', saleId: 's-1', rev: 503 }] }
+    ]
+  })
+  assert.equal(trips.length, 1)
+  assert.equal(trips[0].saleCount, 1)
+})
