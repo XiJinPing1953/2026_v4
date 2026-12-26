@@ -350,6 +350,8 @@ function createLocationStore(options = {}) {
   const sshHost = options.sshHost || DEFAULT_ECS_HOST
   const timeoutMs = options.timeoutMs || 10000
   const cacheTtlMs = options.cacheTtlMs ?? 4000
+  const includeServiceStatus =
+    options.includeServiceStatus ?? (mode === 'ssh-ro' || process.env.FLEET_TRACK_READ_SYSTEMD === '1')
 
   let statusCache = { at: 0, data: null }
   let latestCache = { at: 0, data: null }
@@ -365,7 +367,7 @@ function createLocationStore(options = {}) {
     const run = (async () => {
       const raw = await runPythonQuery(
         { mode, dbPath, sshHost, timeoutMs },
-        { op: 'status', include_service_status: mode === 'ssh-ro' }
+        { op: 'status', include_service_status: includeServiceStatus }
       )
       const nowSec = parseBjTimeToSec(raw.now_bj) || nowBjSec()
       const totalRows = raw.db.total_rows || 0
@@ -451,7 +453,7 @@ function createLocationStore(options = {}) {
     const run = (async () => {
       const raw = await runPythonQuery(
         { mode, dbPath, sshHost, timeoutMs },
-        { op: 'latest', plates: validPlates, include_service_status: mode === 'ssh-ro' }
+        { op: 'latest', plates: validPlates, include_service_status: includeServiceStatus }
       )
       const nowSec = nowBjSec()
       const vehicles = validPlates.map((plate) => {
@@ -568,7 +570,7 @@ function createLocationStore(options = {}) {
           day_start_iso: dayStartIso,
           day_end_iso: dayEndIso,
           since_map: sinceMap,
-          include_service_status: mode === 'ssh-ro'
+          include_service_status: includeServiceStatus
         }
       )
       const nowSec = parseBjTimeToSec(raw.now_bj) || nowBjSec()

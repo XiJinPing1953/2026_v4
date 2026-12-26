@@ -1,6 +1,7 @@
 'use strict'
 
 const path = require('path')
+const crypto = require('crypto')
 const {
   ALLOWED_PLATES,
   ALLOWED_PLATE_SET,
@@ -22,11 +23,97 @@ const { clipTrackForBottleTrip } = require('./trackEngine')
 
 const DEFAULT_SPACE_ID = 'env-00jxuffegf2n'
 
+/**
+ * 生产环境（ECS 等无 HBuilderX 机器）通过环境变量直连支付宝 uniCloud 只读客户端
+ */
+async function connectFromEnv({ spaceId = DEFAULT_SPACE_ID } = {}) {
+  const accessKey = String(process.env.UNICLOUD_ACCESS_KEY || '').trim()
+  const secretKey = String(process.env.UNICLOUD_SECRET_KEY || '').trim()
+  const spaceAppId = String(process.env.UNICLOUD_SPACE_APP_ID || '').trim()
+  const endpoint = String(process.env.UNICLOUD_ENDPOINT || `https://${spaceId}.api-hz.cloudbasefunction.cn`).trim()
+  const username = String(process.env.CRM_USERNAME || '').trim()
+  const password = String(process.env.CRM_PASSWORD || '').trim()
+
+  if (!accessKey || !secretKey || !spaceAppId || !username || !password) {
+    throw new Error('缺少 UNICLOUD_* 或 CRM_USERNAME/CRM_PASSWORD 环境变量')
+  }
+
+  const sha256Hex = (s) => crypto.createHash('sha256').update(String(s)).digest('hex')
+  const hmacHex = (s, k) => crypto.createHmac('sha256', k).update(String(s)).digest('hex')
+  const reqId = () => `ft_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`
+
+  async function invoke(functionName, body) {
+    const timestamp = String(Date.now())
+    const requestId = crypto.randomUUID()
+    const headers = {
+      'x-from-app-id': spaceAppId,
+      'x-from-env-id': spaceId,
+      'x-to-env-id': spaceId,
+      'x-from-instance-id': timestamp,
+      'x-from-function-name': functionName,
+      'x-to-function-name': functionName,
+      'x-client-timestamp': timestamp,
+      'x-alipay-source': 'client',
+      'x-request-id': requestId,
+      'x-alipay-callid': requestId,
+      'x-trace-id': requestId
+    }
+    const signed = [
+      'x-client-timestamp',
+      'x-from-app-id',
+      'x-from-env-id',
+      'x-from-function-name',
+      'x-from-instance-id',
+      'x-to-function-name',
+      'x-to-env-id'
+    ].sort()
+    const bodyText = JSON.stringify(body || {})
+    const canonical = `POST\n/functions/invokeFunction\n\n${signed.map((k) => `${k}:${headers[k] || ''}\n`).join('')}\n${signed.join(';')}\n${sha256Hex(bodyText)}\n`
+    const signature = hmacHex(`HMAC-SHA256\n${timestamp}\n${sha256Hex(canonical)}\n`, secretKey)
+    const res = await fetch(`${endpoint.replace(/\/+$/, '')}/functions/invokeFunction`, {
+      method: 'POST',
+      headers: {
+        ...headers,
+        Authorization: `HMAC-SHA256 Credential=${accessKey}, SignedHeaders=${signed.join(';')}, Signature=${signature}`,
+        'content-type': 'application/json'
+      },
+      body: bodyText
+    })
+    const raw = await res.text()
+    if (!res.ok) throw new Error(`HTTP ${res.status}: ${raw.slice(0, 300)}`)
+    return raw ? JSON.parse(raw) : {}
+  }
+
+  const login = await invoke('crm-auth', {
+    action: 'login',
+    data: { username, password },
+    request_id: reqId()
+  })
+  if (!login || login.code !== 0) {
+    throw new Error(`CRM 登录失败: ${JSON.stringify(login).slice(0, 200)}`)
+  }
+  const token = login.token || login.user?.token || login.data?.token || login.data?.user?.token || ''
+
+  return {
+    async call(name, action, data, { allowFail = false } = {}) {
+      const res = await invoke(name, { action, token, data, request_id: reqId() })
+      if (!res || res.code !== 0) {
+        if (allowFail) return res
+        throw new Error(`${name}.${action} 失败: ${JSON.stringify(res).slice(0, 300)}`)
+      }
+      return res
+    }
+  }
+}
+
 function createCrmAdapter(options = {}) {
-  const spaceId = options.spaceId || DEFAULT_SPACE_ID
+  const spaceId = options.spaceId || process.env.UNICLOUD_SPACE_ID || DEFAULT_SPACE_ID
   const connectFn =
     options.connect ||
     (() => {
+      if (process.env.UNICLOUD_ACCESS_KEY && process.env.UNICLOUD_SECRET_KEY && process.env.UNICLOUD_SPACE_APP_ID) {
+        return connectFromEnv({ spaceId })
+      }
       const clientPath = path.resolve(__dirname, '../../../scripts/lib/crmCloudClient.cjs')
       return require(clientPath).connect({ spaceId })
     })

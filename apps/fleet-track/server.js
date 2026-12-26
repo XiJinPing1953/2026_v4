@@ -44,7 +44,7 @@ function sendJson(res, statusCode, payload) {
 }
 
 function createAppServer(options = {}) {
-  const host = options.host || '127.0.0.1'
+  const host = options.host || process.env.FLEET_TRACK_HOST || '127.0.0.1'
   const port = options.port ?? Number(process.env.FLEET_TRACK_PORT || 18765)
   const authToken = options.authToken ?? (process.env.FLEET_TRACK_TOKEN || '')
   const maxConcurrent = options.maxConcurrent || 12
