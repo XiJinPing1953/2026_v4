@@ -965,7 +965,10 @@ test('确认接口只接受同源、已登录、重新核实的候选，持久�
   assert.equal(await post({lon:1}),400)
   assert.equal(await post({key:'0'.repeat(64)}),409)
   assert.ok(!fs.existsSync(profileFile))
-  assert.equal(await post(),200)
+  assert.equal(await post({exchangeSec:day+10}),400)
+  const exchangeSec = day + 38021
+  assert.equal(await post({exchangeSec}),200)
+  assert.equal((await load()).enrichedEvents[1].atSec,exchangeSec)
   assert.equal(await post(),409)
   assert.equal(JSON.parse(fs.readFileSync(profileFile)).length,1)
   assert.equal((await load()).enrichedEvents.length,3)

@@ -75,10 +75,15 @@ function createProfiles(file) {
       return {key:key(entry),trip:stop.trip,from:secToBjIso(stop.from),to:secToBjIso(stop.to),
         lon:entry.lon,lat:entry.lat,coordFlag:entry.coordFlag}
     },
-    save(sale,plate,stop,choice) {
+    save(sale,plate,stop,choice,exchangeSec) {
       const entry = record(sale,plate,stop)
       if (!file || !sale.customerId || !sale.id || choice !== key(entry) || entries.some(e=>e.order === entry.order))
         throw Object.assign(Error('候选已更新，请重新载入'), {statusCode:409})
+      if (exchangeSec !== undefined) {
+        if (!Number.isSafeInteger(exchangeSec) || exchangeSec < stop.from || exchangeSec > stop.to)
+          throw Object.assign(Error('交接时间超出停靠区间'), {statusCode:400})
+        entry.exchangeSec = exchangeSec
+      }
       const updated = [...entries,{...entry,confirmedAt:new Date().toISOString()}]
       const temp = path.join(path.dirname(file),'.delivery-'+crypto.randomUUID())
       try {

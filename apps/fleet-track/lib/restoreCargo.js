@@ -114,6 +114,11 @@ async function projectCargo({ plate, history, getSale, locationStore, fromSec, t
       if (fixes && valid(fixes) && fixes.sale_out.coordFlag === s.coordFlag &&
           haversineMeters(fixes.sale_out.lon,fixes.sale_out.lat,s.lon,s.lat) <= 120)
         chosen = {...fixes,from:s.from,to:s.to,fix:fixes.sale_out}
+      // 仅此笔单据使用核实秒，保留原始 GPS 时间和其他订单的停靠匹配规则。
+      if (chosen && s.exchangeSec !== undefined) {
+        chosen = Number.isSafeInteger(s.exchangeSec) && s.exchangeSec >= s.from && s.exchangeSec <= s.to
+          ? {...chosen, exchangeSec:s.exchangeSec} : null
+      }
       source = '已确认'
     } else {
       const matches = hasFix ? choices.filter(s=>{
@@ -127,7 +132,7 @@ async function projectCargo({ plate, history, getSale, locationStore, fromSec, t
         offers = choices.map(s=>profiles.offer(sale,plate,s))
         if (review) for (let i=0;i<offers.length;i++) {
           if (offers[i].key===review.key && sale.date===review.date)
-            review.commit = () => profiles.save(sale,plate,choices[i],review.key)
+            review.commit = () => profiles.save(sale,plate,choices[i],review.key,review.exchangeSec)
         }
       }
     }
@@ -137,12 +142,13 @@ async function projectCargo({ plate, history, getSale, locationStore, fromSec, t
     for (const row of events) {
       const saleRow = row.direction.startsWith('sale_')
       const fix = chosen && (saleRow ? chosen.fix : chosen[row.direction])
+      const effectiveSec = saleRow && chosen?.exchangeSec !== undefined ? chosen.exchangeSec : fix?.t
       const projection = {recordedIso:row.atIso,date:sale.date,estimated:Boolean(fix),
         basis:!fix || saleRow ? basis : row.direction==='load' ? '出站' : '回站',
         ...(row===firstSale && !bottleNo && offers.length ? {offers} : {})}
       changes.set(row.rev,{...row,projection,saleDate:sale.date,
         ...(saleRow ? {saleId:sale.id,customerName:sale.customerName} : {}),
-        ...(fix ? {atSec:fix.t,atIso:secToBjIso(fix.t),atMs:fix.t*1000} : {})})
+        ...(fix ? {atSec:effectiveSec,atIso:secToBjIso(effectiveSec),atMs:effectiveSec*1000} : {})})
     }
   }
   return history.map(e=>changes.get(e.rev)||e)

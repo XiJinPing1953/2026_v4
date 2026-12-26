@@ -120,13 +120,14 @@ function createAppServer(options = {}) {
       let body
       try { body = JSON.parse(raw) } catch {}
       if (!ALLOWED_PLATE_SET.has(body?.plate) || !/^\d{4}-\d{2}-\d{2}$/.test(body.date) ||
-          !/^[a-f0-9]{64}$/.test(body.key) || Object.keys(body).length !== 3)
+          !/^[a-f0-9]{64}$/.test(body.key) || Object.keys(body).some(k=>!['plate','date','key','exchangeSec'].includes(k)) ||
+          ('exchangeSec' in body && !Number.isSafeInteger(body.exchangeSec)))
         return sendJson(res,400,{code:400,msg:'请重新选择停靠点'})
       const fromSec = parseBjTimeToSec(body.date + 'T00:00:00')
       if (!fromSec || secToBjIso(fromSec).slice(0,10) !== body.date || fromSec > nowBjSec())
         return sendJson(res,400,{code:400,msg:'业务日期无效'})
       // 不接受客户端传入坐标或客户。重新读单和 GPS，只有仍可选的候选才能保存。
-      const review = {key:body.key,date:body.date}
+      const review = {key:body.key,date:body.date,exchangeSec:body.exchangeSec}
       const result = await crmAdapter.prefetchReplayCargo({fromSec,toSec:fromSec+86399,plates:[body.plate],review})
       if (!review.commit || !result.cars[0]?.reliable)
         return sendJson(res,409,{code:409,msg:'数据已变动或车存待核，请重新查询'})
