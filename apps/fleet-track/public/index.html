@@ -1,0 +1,309 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>无极县新拓能源开发有限公司 · 车队与气瓶轨迹</title>
+  <link rel="stylesheet" href="/styles.css">
+</head>
+<body>
+  <div id="app" class="app-shell">
+    <!-- 46px 极简全局顶栏 -->
+    <header class="topbar">
+      <div class="topbar-left">
+        <div class="brand" title="无极县新拓能源开发有限公司 · 车队与气瓶轨迹">
+          <svg class="brand-mark" viewBox="0 0 20 20" width="17" height="17" aria-hidden="true">
+            <rect x="2" y="2" width="16" height="16" rx="4" fill="none" stroke="currentColor" stroke-width="1.7"/>
+            <path d="M5.8 13.4L9 7.6L12 11.1L14.4 8.1" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/>
+            <circle cx="14.4" cy="8.1" r="1.4" fill="currentColor"/>
+          </svg>
+          <span class="brand-name brand-name-full">无极县新拓能源开发有限公司</span>
+          <span class="brand-name brand-name-short">新拓能源</span>
+          <span class="brand-divider" aria-hidden="true">/</span>
+          <span class="brand-product">车队与气瓶轨迹</span>
+        </div>
+      </div>
+
+      <nav class="mode-tabs" role="tablist" aria-label="工作模式">
+        <button class="tab-btn active" data-mode="live" role="tab" aria-selected="true">今日 · 实时</button>
+        <button class="tab-btn" data-mode="replay" role="tab" aria-selected="false">历史时段</button>
+        <button class="tab-btn" data-mode="bottle" role="tab" aria-selected="false">瓶号反查</button>
+      </nav>
+
+      <div class="topbar-right">
+        <div class="protocol-cluster" id="statusPills">
+          <span class="proto-badge proto-loading" id="pill808">
+            <span class="proto-dot"></span>
+            <span class="proto-text">808 检测中</span>
+          </span>
+          <span class="proto-badge proto-muted" id="pill809" title="809 密码待华兰修正，暂缓联调，不影响 808 定位采集">
+            <span class="proto-dot"></span>
+            <span class="proto-text">809 暂缓</span>
+          </span>
+        </div>
+        <span class="topbar-sep" aria-hidden="true"></span>
+        <a
+          class="btn btn-quiet btn-sm"
+          id="videoLink"
+          href="http://4g.sjzhlkj.cn:9999/"
+          target="_blank"
+          rel="noopener noreferrer"
+          title="仅打开华兰视频平台主页，不携带任何账号凭据"
+        >
+          <span>华兰视频</span>
+          <svg viewBox="0 0 16 16" width="12.5" height="12.5" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M6 3.5h6.5V10"/>
+            <path d="M12.5 3.5L5 11"/>
+          </svg>
+        </a>
+      </div>
+    </header>
+
+    <!-- 主工作区：左侧全高地图舞台（含悬浮时间轴坞）+ 右侧通高 388px 精密检视器 -->
+    <main class="workspace">
+      <section class="map-stage" id="mapStage" aria-label="地图工作台">
+        <div class="map-tiles layer-amap-road" id="mapTiles"></div>
+        <svg class="map-svg" id="mapSvg" aria-label="五车地图画布"></svg>
+
+        <!-- 左上悬浮区：今日实时下彻底清空路网，仅历史时段/瓶号反查/临时告警时出现 -->
+        <div class="map-floating-top">
+          <!-- 历史时段选择器（仅历史时段模式显示） -->
+          <div class="float-island float-island-wrap hidden" id="replayControls">
+            <div class="range-inputs">
+              <input type="datetime-local" id="replayFrom" step="1" aria-label="开始时间">
+              <span class="range-arrow" aria-hidden="true">→</span>
+              <input type="datetime-local" id="replayTo" step="1" aria-label="结束时间">
+              <button class="btn btn-sm btn-primary" id="btnLoadReplay">加载</button>
+            </div>
+            <span class="island-sep" aria-hidden="true"></span>
+            <div class="preset-group">
+              <button class="btn btn-sm btn-quiet" id="btnPreset90m">近 90 分钟</button>
+              <button class="btn btn-sm btn-quiet" id="btnPresetCoverage">今日全段</button>
+              <button class="btn btn-sm btn-quiet" id="btnPresetYesterday">昨日全天</button>
+              <button class="btn btn-sm btn-quiet hidden" id="btnPreset1224">12-24 回归</button>
+            </div>
+          </div>
+
+          <!-- 瓶号反查搜索岛（仅瓶号反查模式显示） -->
+          <form class="float-island hidden" id="bottleControls">
+            <div class="search-wrap">
+              <svg class="search-icon" viewBox="0 0 16 16" width="13.5" height="13.5" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <circle cx="7.2" cy="7.2" r="4.6"/>
+                <path d="M10.7 10.7L13.8 13.8"/>
+              </svg>
+              <input type="text" id="bottleInput" placeholder="输入瓶号，如 55、127、409" autocomplete="off" required maxlength="64">
+            </div>
+            <select id="bottleDays" class="select-sm" aria-label="回溯天数">
+              <option value="7">近 7 天</option>
+              <option value="14" selected>近 14 天</option>
+              <option value="30">近 30 天</option>
+            </select>
+            <button type="submit" class="btn btn-sm btn-primary" id="btnTraceBottle">查随车轨迹</button>
+          </form>
+
+          <!-- 浮动轻提示条 -->
+          <div class="float-alert hidden" id="alertBanner" role="status">
+            <span class="float-alert-text" id="alertBannerText"></span>
+            <button type="button" class="float-alert-close" id="btnCloseAlert" aria-label="收起提示">
+              <svg viewBox="0 0 16 16" width="12.5" height="12.5" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true">
+                <path d="M4.5 4.5l7 7M11.5 4.5l-7 7"/>
+              </svg>
+            </button>
+          </div>
+        </div>
+
+        <!-- 右上悬浮：精简底图切换与缩放视野微操 -->
+        <div class="map-floating-right">
+          <div class="layer-control">
+            <svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M8 2.2L2 5.4l6 3.2 6-3.2L8 2.2z"/>
+              <path d="M2 8.4l6 3.2 6-3.2"/>
+              <path d="M2 11.4l6 3.2 6-3.2"/>
+            </svg>
+            <select class="layer-select" id="mapLayerSelect" aria-label="底图切换">
+              <option value="amap_road" selected>高德路网 · GCJ-02</option>
+              <option value="amap_sat">高德卫星 · GCJ-02</option>
+              <option value="osm">OSM · WGS84</option>
+              <option value="grid">离线网格 · WGS84</option>
+            </select>
+          </div>
+
+          <div class="map-tool-stack" role="group" aria-label="地图缩放与视野">
+            <button class="icon-tool-btn" id="btnZoomIn" title="放大">
+              <svg viewBox="0 0 16 16" width="13.5" height="13.5" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><path d="M8 3.5v9M3.5 8h9"/></svg>
+            </button>
+            <button class="icon-tool-btn" id="btnZoomOut" title="缩小">
+              <svg viewBox="0 0 16 16" width="13.5" height="13.5" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><path d="M3.5 8h9"/></svg>
+            </button>
+            <span class="tool-divider"></span>
+            <button class="icon-tool-btn" id="btnFitAll" title="全车视野">
+              <svg viewBox="0 0 16 16" width="13.5" height="13.5" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M2.5 5.5v-3h3M10.5 2.5h3v3M13.5 10.5v3h-3M5.5 13.5h-3v-3"/></svg>
+            </button>
+            <button class="icon-tool-btn" id="btnCenterSelected" title="聚焦选中车辆">
+              <svg viewBox="0 0 16 16" width="13.5" height="13.5" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><circle cx="8" cy="8" r="3.5"/><path d="M8 1.8v2M8 12.2v2M1.8 8h2M12.2 8h2"/></svg>
+            </button>
+          </div>
+        </div>
+
+        <!-- 地图无空间定位空态浮层 -->
+        <div class="map-empty-overlay hidden" id="mapEmptyOverlay" role="status">
+          <div class="map-empty-card">
+            <div class="map-empty-title" id="mapEmptyTitle">当前无可绘制的空间定位点</div>
+            <div class="map-empty-desc" id="mapEmptyDesc">请查看右侧时间线与 CRM 业务依据。</div>
+          </div>
+        </div>
+
+        <!-- 多车聚簇 / 轨迹经过时刻选择器 -->
+        <div class="overlap-picker hidden" id="overlapPicker" role="dialog" aria-label="选择车辆或经过时刻"></div>
+
+        <!-- 地图底部一体式悬浮控制台与统一时间轴坞（全屏唯一主时钟 + 唯一回到实时入口） -->
+        <div class="map-bottom-dock">
+          <div class="map-footnote-row">
+            <div class="map-footnote">
+              <span id="mapCoordInfo">高德路网 (GCJ-02)</span>
+              <span class="foot-sep">·</span>
+              <span>双向右侧分道 · 选趟次可单看 · 虚线＝定位中断(&gt;6m)</span>
+              <span class="foot-sep">·</span>
+              <span class="mono-num" id="mapZoomBadge">Z12</span>
+            </div>
+          </div>
+
+          <div class="timeline-dock" id="timelineBar">
+            <div class="dock-top">
+              <!-- 左：实时/回看单一权威状态 + 唯一主时钟 + 唯一“回到实时” -->
+              <div class="dock-status-group">
+                <div class="dock-clock-pill" id="dockClockPill">
+                  <span class="live-pulse" id="livePulse"></span>
+                  <span class="live-state-label" id="liveStateLabel">实时</span>
+                  <time class="dock-clock" id="timelineCurrentClock">--</time>
+                </div>
+                <button class="btn btn-sm btn-live-return hidden" id="btnBackToLive" title="补齐后台新增数据并回到最新实时时刻">
+                  回到实时
+                </button>
+              </div>
+
+              <!-- 中：紧凑播放、倍速、步进、事件跳转 -->
+              <div class="dock-transport">
+                <button class="btn btn-sm btn-primary btn-play" id="btnPlayPause" title="播放 / 暂停（快捷键：空格）">
+                  <svg id="playIcon" viewBox="0 0 16 16" width="12" height="12" fill="currentColor" aria-hidden="true"><path d="M4.2 3.1L12.6 8l-8.4 4.9V3.1z"/></svg>
+                  <span id="playLabel">播放</span>
+                </button>
+
+                <select id="replaySpeed" class="select-sm mono-num speed-select" aria-label="回放倍速" title="回放倍速">
+                  <option value="1">1×</option>
+                  <option value="10">10×</option>
+                  <option value="30">30×</option>
+                  <option value="60" selected>60×</option>
+                  <option value="300">300×</option>
+                  <option value="900">900×</option>
+                </select>
+
+                <div class="segmented-steps" role="group" aria-label="时间步进">
+                  <button class="step-btn" id="btnPrevEvent" title="上一笔装卸/销售单">上一单</button>
+                  <button class="step-btn mono-num" id="btnMinus1s" title="后退 1 秒（快捷键：←）">−1s</button>
+                  <button class="step-btn mono-num" id="btnPlus1s" title="前进 1 秒（快捷键：→）">+1s</button>
+                  <button class="step-btn" id="btnNextEvent" title="下一笔装卸/销售单">下一单</button>
+                </div>
+
+                <select id="eventJumpSelect" class="select-sm event-jump" aria-label="按装卸或销售事件跳转">
+                  <option value="">事件跳转…</option>
+                </select>
+              </div>
+
+              <!-- 右：实时同步与地图跟随快捷开关 -->
+              <div class="dock-actions">
+                <button class="icon-inline-btn" id="btnLiveRefresh" title="立即执行增量刷新">
+                  <svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <path d="M13.2 8a5.2 5.2 0 1 1-1.3-3.4"/>
+                    <path d="M13.2 2.8v2.6h-2.6"/>
+                  </svg>
+                </button>
+                <label class="toggle-pill" id="wrapAutoRefresh" title="每 15 秒增量刷新定位与车存">
+                  <input type="checkbox" id="chkAutoRefresh" checked>
+                  <span class="toggle-pill-dot"></span>
+                  <span>15s</span>
+                </label>
+                <label class="toggle-pill" title="地图居中跟随选中车辆">
+                  <input type="checkbox" id="chkFollowCar">
+                  <span class="toggle-pill-dot"></span>
+                  <span>跟随</span>
+                </label>
+              </div>
+            </div>
+
+            <!-- 精密自定义轨道 + 事件刻度 -->
+            <div class="dock-track-row">
+              <span class="rail-time" id="railStartTime">--</span>
+              <div class="rail-stage">
+                <div class="rail-bg">
+                  <div class="rail-fill" id="timelineRailFill"></div>
+                </div>
+                <div class="rail-events" id="timelineEventTicks" aria-hidden="true"></div>
+                <input type="range" id="timelineRail" min="0" max="100" step="1" value="0" aria-label="统一北京时间轴">
+              </div>
+              <span class="rail-time" id="railEndTime">--</span>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- 右侧通高 388px 精密检视面板（不再被底栏截断！） -->
+      <aside class="side-panel" id="sidePanel">
+        <!-- 今日实时 & 历史时段共用 -->
+        <div id="fleetPanel" class="panel-stack">
+          <div class="panel-header">
+            <div class="panel-header-left">
+              <h2 id="fleetPanelTitle">五车状态</h2>
+              <span class="panel-count" id="fleetOnlineBadge">5 辆</span>
+            </div>
+            <span class="mono-time-muted" id="cargoAsOfLabel">车存 --</span>
+          </div>
+
+          <!-- 5 辆车固定紧凑列表 -->
+          <div class="fleet-list" id="vehicleCards" role="listbox" aria-label="五辆白名单车辆"></div>
+
+          <!-- 选中车固定抬头 + 精炼遥测条 + Underline 子页签（气瓶清单 / 今日流水） -->
+          <div class="inspector-shell" id="inspectorShell">
+            <div class="inspector-sticky" id="vehicleHeaderArea"></div>
+
+            <div class="inspector-tabs" role="tablist" aria-label="车辆详情视图">
+              <button class="subtab-btn active" data-subtab="cargo" role="tab" aria-selected="true">
+                <span>车上气瓶</span>
+                <span class="subtab-badge" id="subtabCargoCount">0</span>
+              </button>
+              <button class="subtab-btn" data-subtab="events" role="tab" aria-selected="false">
+                <span>业务流水</span>
+                <span class="subtab-badge" id="subtabEventsCount">0</span>
+              </button>
+            </div>
+
+            <div class="inspector-scroll" id="vehicleDetail">
+              <p class="empty-hint">选择车辆或点击地图上任意路线，查看该时刻的重空瓶清单与业务流水。</p>
+            </div>
+          </div>
+        </div>
+
+        <!-- 瓶号随车反查面板 -->
+        <div id="bottlePanel" class="panel-stack hidden">
+          <div class="panel-header">
+            <div class="panel-header-left">
+              <h2>气瓶随车溯源</h2>
+              <span class="panel-count" id="bottleQueryBadge">待查询</span>
+            </div>
+            <span class="mono-time-muted">气瓶无独立 GPS</span>
+          </div>
+
+          <div class="inspector-scroll" id="bottleResult">
+            <div class="empty-block">
+              <p class="empty-title">输入瓶号追踪历次随车轨迹</p>
+              <p class="empty-desc">支持直接点击任意车辆清单中的瓶号快速跳转。地图仅高亮随车区间（车辆其他路段淡灰显示），离车后立即停止延长，绝不把离车后的车辆位置当作瓶子位置。</p>
+            </div>
+          </div>
+        </div>
+      </aside>
+    </main>
+  </div>
+
+  <script type="module" src="/app.js"></script>
+</body>
+</html>
