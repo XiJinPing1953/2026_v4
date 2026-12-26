@@ -20,6 +20,7 @@ const { enrichEventsWithContext, partitionEnrichedEvents } = require('./lib/live
 const { createLocationStore, validatePlateList, validateTimeRange } = require('./lib/locationStore')
 const { createCrmAdapter } = require('./lib/crmAdapter')
 
+const {createProfiles} = require('./lib/deliveryProfiles')
 const PUBLIC_DIR = path.join(__dirname, 'public')
 const DEFAULT_VIDEO_LINKS_FILE = path.join(__dirname, '.local', 'video-links.json')
 const MIME_TYPES = {
@@ -55,7 +56,9 @@ function createAppServer(options = {}) {
       dbPath: process.env.FLEET_TRACK_DB_PATH || undefined,
       sshHost: process.env.FLEET_TRACK_SSH_HOST || undefined
     })
-  const crmAdapter = options.crmAdapter || createCrmAdapter({ locationStore })
+  const profiles = createProfiles(options.profileFile || process.env.FLEET_PROFILE_FILE)
+  const origin = options.profileOrigin || 'https://track.xintuonengyuan.com'
+  const crmAdapter = options.crmAdapter || createCrmAdapter({ locationStore, profiles, connect: options.connect })
 
   const videoLinksFile = options.videoLinksFile || process.env.FLEET_TRACK_VIDEO_LINKS_FILE || DEFAULT_VIDEO_LINKS_FILE
   let videoLinksCache = { mtimeMs: -1, map: {} }
@@ -103,8 +106,35 @@ function createAppServer(options = {}) {
   }
 
   async function handleApi(req, res, urlObj) {
+    if (req.method === 'POST' && urlObj.pathname === '/api/delivery/confirm' && profiles.enabled && authToken) {
+      if (!checkAuth(req)) return sendJson(res,401,{code:401,msg:'未授权'})
+      if (req.headers.origin !== origin || req.headers['x-fleet-review'] !== '1' ||
+          req.headers['content-type'] !== 'application/json')
+        return sendJson(res,403,{code:403,msg:'请在轨迹站内确认'})
+      let raw = ''
+      req.setEncoding('utf8')
+      for await (const chunk of req) {
+        raw += chunk
+        if (raw.length > 1024) return sendJson(res,413,{code:413,msg:'请求过长'})
+      }
+      let body
+      try { body = JSON.parse(raw) } catch {}
+      if (!ALLOWED_PLATE_SET.has(body?.plate) || !/^\d{4}-\d{2}-\d{2}$/.test(body.date) ||
+          !/^[a-f0-9]{64}$/.test(body.key) || Object.keys(body).length !== 3)
+        return sendJson(res,400,{code:400,msg:'请重新选择停靠点'})
+      const fromSec = parseBjTimeToSec(body.date + 'T00:00:00')
+      if (!fromSec || secToBjIso(fromSec).slice(0,10) !== body.date || fromSec > nowBjSec())
+        return sendJson(res,400,{code:400,msg:'业务日期无效'})
+      // 不接受客户端传入坐标或客户。重新读单和 GPS，只有仍可选的候选才能保存。
+      const review = {key:body.key,date:body.date}
+      const result = await crmAdapter.prefetchReplayCargo({fromSec,toSec:fromSec+86399,plates:[body.plate],review})
+      if (!review.commit || !result.cars[0]?.reliable)
+        return sendJson(res,409,{code:409,msg:'数据已变动或车存待核，请重新查询'})
+      review.commit()
+      return sendJson(res,200,{code:0,data:{saved:true}})
+    }
     if (req.method !== 'GET') {
-      return sendJson(res, 405, { code: 405, msg: '本服务严格只读，仅允许 GET 请求' })
+      return sendJson(res, 405, { code: 405, msg: '此接口仅允许 GET 请求' })
     }
     if (!checkAuth(req)) {
       return sendJson(res, 401, { code: 401, msg: '未授权访问' })

@@ -345,10 +345,10 @@ function createCrmAdapter(options = {}) {
     return withPlateLock(entry.plate, () => loadOlderPagesUnlocked(entry, opts))
   }
 
-  async function getSaleSummary(saleId) {
+  async function getSaleSummary(saleId, refresh = false) {
     const id = String(saleId || '').trim()
     if (!id) return null
-    if (saleCache.has(id)) return saleCache.get(id)
+    if (!refresh && Date.now() - saleCache.get(id)?.at < 300000) return saleCache.get(id).value
     const res = await crmCall('crm-sale', 'getV2', { id }, { allowFail: true })
     if (!res || res.code !== 0) return null
     const s = res.data?.record || res.data?.detail || res.data || null
@@ -366,7 +366,7 @@ function createCrmAdapter(options = {}) {
       outNos: (s.out_items || []).map((x) => normalizeBottleNo(x.bottle_no)).filter(Boolean),
       backNos: (s.back_items || []).map((x) => normalizeBottleNo(x.bottle_no)).filter(Boolean)
     }
-    saleCache.set(id, summary)
+    saleCache.set(id, {at:Date.now(),value:summary})
     return summary
   }
 
@@ -441,7 +441,7 @@ function createCrmAdapter(options = {}) {
   /**
    * 为指定时间段 [fromSec, toSec] 预取五车完整历史车存与流水索引，供同步回放零请求本地运行。
    */
-  async function prefetchReplayCargo({ fromSec, toSec, plates } = {}) {
+  async function prefetchReplayCargo({ fromSec, toSec, plates, review } = {}) {
     const midnight = parseBjTimeToSec(secToBjIso(fromSec).slice(0,10) + 'T00:00:00')
     const meta = await getFleetMeta()
     const targetPlates = plates?.length ? plates.map(normalizePlate) : ALLOWED_PLATES
@@ -462,7 +462,7 @@ function createCrmAdapter(options = {}) {
             issues: ['CRM 未找到该车辆档案']
           }
         }
-        const entry = await syncVehicleHead(v.plate, v.vehicleId, { forceRefresh: false })
+        const entry = await syncVehicleHead(v.plate, v.vehicleId, { forceRefresh: Boolean(review) })
         const head = {
           plate: v.plate,
           revision: entry.revision,
@@ -505,8 +505,8 @@ function createCrmAdapter(options = {}) {
           }
         }
 
-        const history = await projectCargo({ plate: v.plate, history: contiguous, getSale: getSaleSummary,
-          locationStore: options.locationStore, fromSec, toSec })
+        const history = await projectCargo({ plate: v.plate, history: contiguous, getSale: id => getSaleSummary(id, Boolean(review)),
+          profiles: options.profiles, review, locationStore: options.locationStore, fromSec, toSec })
         const timeline = projectedTimeline(snapshot, history, start, fromSec, toSec)
         return {
           ...timeline,
@@ -698,7 +698,7 @@ function createCrmAdapter(options = {}) {
           plate: v.plate,
           bottles: entry.bottles,
           history: await projectCargo({ plate: v.plate, history: contiguous, getSale: getSaleSummary,
-            locationStore, fromSec: cutoffSec, toSec: nowSec, bottleNo: no }),
+            profiles: options.profiles, locationStore, fromSec: cutoffSec, toSec: nowSec, bottleNo: no }),
           completeHistory: entry.completeHistory
         }
       })

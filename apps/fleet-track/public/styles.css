@@ -1761,3 +1761,9 @@ input[type="text"]:hover {
   .side-panel { border-left: 0; border-top: 1px solid var(--border-default); }
   .inspector-shell { min-height: 360px; }
 }
+
+.delivery-choices { padding: 10px; background: var(--surface-shell); font-size: 12px; border-radius: var(--radius-sm); }
+.delivery-choices > div { display:flex; gap:6px; margin-top:7px; }
+.delivery-choices button { background: var(--surface-primary); border:1px solid var(--border-default); border-radius:6px; padding:6px; color:var(--ink-primary); font:inherit; cursor:pointer; }
+.delivery-choices button:first-child { flex:1; text-align:left; white-space:pre-line; line-height:1.55; }
+.delivery-choices button:last-child { color:white; background:#12645c; }

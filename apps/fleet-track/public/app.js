@@ -168,7 +168,7 @@ function eventLocationTag(ev) {
 function ledgerPlace(ev) {
   if (ev.projection) {
     const who = ev.customerName ? ev.customerName + ' · ' : ''
-    if (!ev.projection.estimated) return who + ev.projection.date + ' 业务 · 时间及地点待核'
+    if (!ev.projection.estimated) return who + ev.projection.date + ' · ' + ev.projection.basis
     return who + ev.projection.basis + ' · 原录入 ' + ev.projection.recordedIso.slice(5).replace('T', ' ')
   }
   if (!ev.isBackfill) return eventPlaceLabel(ev) || eventLocationTag(ev)
@@ -1442,6 +1442,56 @@ function renderTimelineView(tSec, { panIfFollow = false } = {}) {
   renderVehicleInspector(activeCar, selectedState, selectedPos, clamped)
 }
 
+function appendStopChoices(feed,ev) {
+  const section = document.createElement('section')
+  section.className = 'delivery-choices'
+  const title = document.createElement('strong')
+  title.textContent = (ev.customerName || '本单') + ' · 确认配送位置'
+  section.append(title)
+  for (const choice of ev.projection.offers) {
+    const row = document.createElement('div')
+    const time = '第' + choice.trip + '趟 · ' + choice.from.slice(11) + '–' + choice.to.slice(11)
+    const preview = document.createElement('button')
+    preview.textContent = time + '\n' + choice.lon.toFixed(5) + ', ' + choice.lat.toFixed(5)
+    preview.title = '在地图查看'
+    preview.onclick = () => {
+      const t = parseBjIsoToSec(choice.from)
+      const session = activeSession()
+      if (t < session.bundle.fromSec || t > session.bundle.toSec) {
+        setBanner('请查询该业务日全天，再查看此停靠点。','info')
+        return
+      }
+      delete state.selectedTripByPlate[ev.plate]
+      if (state.mode === 'live') enterLiveScrub(t)
+      else seekActive(t)
+      map.fitPoints([choice],100)
+    }
+    const confirm = document.createElement('button')
+    confirm.textContent = '确认此处'
+    confirm.onclick = async () => {
+      if (!window.confirm([ev.plate + ' · ' + ev.projection.date + ' · ' + ev.customerName,time,
+        preview.textContent.split('\n')[1], '保存此位置供五辆车共同匹配？仅更新轨迹档案。'].join('\n'))) return
+      confirm.disabled = true
+      try {
+        const headers = {'Content-Type':'application/json','X-Fleet-Review':'1'}
+        const token = getSavedToken()
+        if (token) headers['X-Fleet-Token'] = token
+        const res = await fetch('/api/delivery/confirm',{method:'POST',headers,
+          body:JSON.stringify({plate:ev.plate,date:ev.projection.date,key:choice.key})})
+        const data = await res.json()
+        if (!res.ok || !data.data?.saved) throw Error(data.msg || '未能保存档案')
+        state.bottle.data = null
+        if (state.mode === 'live') await loadLiveDayBundle({fresh:true})
+        else if (state.mode === 'replay') await loadReplayBundle()
+        setBanner('配送位置已保存，五车共享。','info')
+      } catch (err) { confirm.disabled = false; setBanner(err.message,'error') }
+    }
+    row.append(preview,confirm)
+    section.append(row)
+  }
+  feed.append(section)
+}
+
 function renderVehicleInspector(car, st, pos, tSec) {
   const headHost = $('vehicleHeaderArea')
   const bodyHost = $('vehicleDetail')
@@ -1587,7 +1637,8 @@ function renderVehicleInspector(car, st, pos, tSec) {
   const totalBottles = st ? st.full.length + st.empty.length + (st.unknown?.length || 0) : '?'
   $('subtabCargoCount').textContent = String(totalBottles)
   const rows = ledgerRows(car, GAP_SEC)
-  $('subtabEventsCount').textContent = String(rows.length)
+  const reviews = rows.filter(ev => ev.projection?.offers?.length).length
+  $('subtabEventsCount').textContent = reviews ? rows.length + ' · ' + reviews + '待确认' : String(rows.length)
 
   // 2. 顶部必要的单据/估算提示（两个子页签上方均可见，确保点击轨迹或事件立刻有反馈）
   if (state.pickBasisNote && state.pickBasisNote.plate === car.plate && state.pickBasisNote.tSec === tSec) {
@@ -1689,6 +1740,7 @@ function renderVehicleInspector(car, st, pos, tSec) {
       btn.disabled = Boolean(ev.projection && !ev.projection.estimated)
       btn.onclick = () => pickLedgerRow(ev)
       feed.appendChild(btn)
+      if (ev.projection?.offers?.length) appendStopChoices(feed,ev)
     }
     bodyHost.appendChild(feed)
   }

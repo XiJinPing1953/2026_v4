@@ -859,7 +859,7 @@ test('确认停靠区间后按出站、交接、回站还原，切片与双向�
   const plate = '冀A24036'
   const date = '2026-12-26'
   const time = str => parseBjTimeToSec(date + 'T' + str)
-  const sale = {id:'s', date, carNo:plate, customerName:'测试客户', outNos:['001'], backNos:['002']}
+  const sale = {id:'s', customerId:'customer-a', date, carNo:plate, customerName:'测试客户', outNos:['001'], backNos:['002']}
   const history = ['sale_back','unload','load','sale_out'].map((direction,i) => {
     const atSec = time(i < 2 ? '14:12:30' : '14:43:26')
     return {rev:24+i, direction, atSec, atIso:secToBjIso(atSec), operator:i ? date+'补录' : '',
@@ -869,7 +869,33 @@ test('确认停靠区间后按出站、交接、回站还原，切片与双向�
   const start = time('10:14:00'), end = time('12:56:00')
   for (let t=start; t<=end; t+=60) points.push({t, lon:t === start || t === end ? 114.9075 : 114.76, lat:38.1257, speedKmh:0})
   const fromSec = time('00:00:00'), toSec = time('23:59:59')
-  const opts = {plate, history, fromSec, toSec, getSale:async()=>sale, locationStore:{getHistory:async()=>({points})}}
+  const {createProfiles,deliveryStops} = require('../lib/deliveryProfiles')
+  const folder = fs.mkdtempSync(path.join(os.tmpdir(),'fleet-stops-'))
+  const file = path.join(folder,'delivery.json')
+  const profiles = createProfiles(file)
+  const opts = {plate, profiles, history, fromSec, toSec, getSale:async()=>sale, locationStore:{getHistory:async()=>({points})}}
+  const first = await projectCargo(opts)
+  assert.equal(first[0].projection.offers.length,1)
+  const stop = {...deliveryStops(points)[0],from:time('11:08:00'),to:time('11:55:00')}
+  profiles.save(sale,plate,stop,profiles.offer(sale,plate,stop).key)
+  assert.equal(fs.statSync(file).mode & 0o777,0o600)
+  const reopened = createProfiles(file)
+  for (const other of ALLOWED_PLATES) {
+    const second = {...sale,id:'new-sale',carNo:other}
+    const batches = history.map((e,i)=>({...e,rev:80+i,saleId:i?'':'new-sale'}))
+    const sample = {...opts,plate:other,history:batches,profiles:reopened,getSale:async()=>second}
+    const result = await projectCargo(sample)
+    assert.ok(result.every(e=>e.projection.estimated))
+    assert.match(result[0].projection.basis,/配送档案/)
+    const another = await projectCargo({...sample,getSale:async()=>({...second,customerId:'customer-b'})})
+    assert.equal(another[0].projection.estimated,false)
+    const twice = [...points,...points.map(p=>({...p,t:p.t+3*3600}))]
+    const late = batches.map(e=>({...e,atSec:e.atSec+3*3600,atIso:secToBjIso(e.atSec+3*3600)}))
+    const ambiguous = await projectCargo({...sample,history:late,locationStore:{getHistory:async()=>({points:twice})}})
+    assert.equal(ambiguous[0].projection.offers.length,2)
+    assert.equal(ambiguous[0].projection.estimated,false)
+  }
+  fs.rmSync(folder,{recursive:true,force:true})
   const adjusted = await projectCargo(opts)
   const swap = adjusted[0].atSec
   assert.equal(swap,time('11:31:00'))
@@ -902,4 +928,45 @@ test('确认停靠区间后按出站、交接、回站还原，切片与双向�
   assert.deepEqual(mismatch,history)
   const reversed = [...history,{direction:'sale_reversal',rev:28,atSec:toSec,bottles:[{no:'001'}]}]
   assert.deepEqual(await projectCargo({...opts,history:reversed}),reversed)
+})
+
+test('确认接口只接受同源、已登录、重新核实的候选，持久化后重复提交失效', async t => {
+  const folder = fs.mkdtempSync(path.join(os.tmpdir(),'fleet-review-'))
+  t.after(()=>fs.rmSync(folder,{recursive:true,force:true}))
+  const profileFile = path.join(folder,'profile.json')
+  const date = '2026-12-26', plate = ALLOWED_PLATES[0], day = parseBjTimeToSec(date+'T00:00:00')
+  const points = Array.from({length:61},(_,i)=>({t:day+36000+i*60,lon:i===0||i===60?114.9075:114.76,lat:38.1257,speedKmh:0,coordFlag:0}))
+  const history = ['sale_back','load','sale_out','unload'].map((direction,i)=>({
+    revision:i+1,direction,at:(day+50000+(i===3?1:0))*1000,operator:i?date+'补记':'',
+    bottles:[{no:i===1||i===2?'01':'02',kind:i===1||i===2?'full':'empty',saleId:i?'':'sale'}]
+  }))
+  const connect = async()=>({call:async(name,action)=>{
+    const data = ({
+      fleetBoardV1:{rows:[{plate,vehicleId:'car'}]},listV1:[{plate_no:plate,_id:'car'}],
+      cargoBoard:{revision:4,bottles:[],history,more:false},
+      getV2:{_id:'sale',date,customer_id:'c',car_no:plate,out_items:[{bottle_no:'01'}],back_items:[{bottle_no:'02'}]}
+    })[action]
+    assert.ok(data)
+    return {code:0,data}
+  }})
+  const locationStore = {getHistory:async()=>({points}),getRange:async()=>({byPlate:{[plate]:{points}}}),getStatus:async()=>({})}
+  const authToken = require('node:crypto').randomUUID()
+  const app=createAppServer({port:0,host:'127.0.0.1',authToken,profileFile,connect,locationStore})
+  const {port}=await app.listen()
+  t.after(()=>app.close())
+  const base='http://127.0.0.1:'+port+'/api/'
+  const headers={'X-Fleet-Token':authToken,'X-Fleet-Review':'1',Origin:'https://track.xintuonengyuan.com','Content-Type':'application/json'}
+  const load=async()=> (await (await fetch(base+'live/day-bundle?date='+date+'&plates='+encodeURIComponent(plate),{headers})).json()).data.cars[0]
+  const car=await load()
+  const key=car.pending.find(e=>e.projection.offers).projection.offers[0].key
+  const post=async(extra={},h={})=>(await fetch(base+'delivery/confirm',{method:'POST',headers:{...headers,...h},body:JSON.stringify({date,plate,key,...extra})})).status
+  assert.equal(await post({},{'X-Fleet-Token':''}),401)
+  assert.equal(await post({},{Origin:'https://example.invalid'}),403)
+  assert.equal(await post({lon:1}),400)
+  assert.equal(await post({key:'0'.repeat(64)}),409)
+  assert.ok(!fs.existsSync(profileFile))
+  assert.equal(await post(),200)
+  assert.equal(await post(),409)
+  assert.equal(JSON.parse(fs.readFileSync(profileFile)).length,1)
+  assert.equal((await load()).enrichedEvents.length,3)
 })
