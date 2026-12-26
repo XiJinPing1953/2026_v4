@@ -1,7 +1,7 @@
 # 当前状态
 更新至 2026-12-26。工程契约见[RULES](docs/RULES.md)，按需选择[领域](state/INDEX.md)。本页只维护当前任务、生产版本和继续条件。
 ## 当前任务
-- 12 月 26 日，独立[车队与气瓶轨迹](state/handoffs/2026-12-26-fleet-track.md)已合入 main（`dd5b317`），测试 11/11、真实只读联调 4/4，ECS 文件及机内回读通过。独立 HTTPS 登录及 Safari 公网抽测通过，旧入口已撤销，后台改用独立只读账号，本机预览已停，手机真机现场待验。
+- 12 月 26 日，独立[车队与气瓶轨迹](state/handoffs/2026-12-26-fleet-track.md)按流水拆单及补录参考点已合入 main（`1cf86e7`），测试 12/12、Safari 公网地图选单和车存联动通过，ECS 文件及机内回读通过。独立 HTTPS 登录及 Safari 公网抽测通过，旧入口已撤销，后台改用独立只读账号，本机预览已停，手机真机现场待验。
 - 12 月 22 日下午，已处理冷启动嵌套数组漏查销售单导致的 28 只已回瓶误判为「在站重瓶(待装车)」拦截：经用户确认将 28 瓶（昨日回瓶 18 瓶 + 浩诺 10 大瓶）通过 `cycleAdminResetV1` 复位为 `at_station_unloaded` 并逐瓶回读通过（`at_station_full` 45→17）；`cycleAdminOps.js` 与 `bottleCycleReplay.js` 已改走 `crm_sale_bottle_refs` 主键范围索引，58 项闭环测试通过，4 个云函数（103/103 文件）发布及 SHA-256 回读、线上只读回放通过，待现场 PDA 回瓶复秤实测。[复位与根治交接](state/handoffs/2026-12-22-bootstrap-sale-refs-fix.md)。
 - 12 月 22 日，钢瓶物理闭环 M0–M4 已正式发布至生产空间 `env-00jxuffegf2n` 并全量切流 `enforced`（`cutoff_day: 2026-12-22`，拆除新周期旧流转业务约束）。发布源码 `5d9c367`，H5 **`1797871402773-c1fbcf5f`**（双域各 247/247 回读通过），10 个云函数（186/186 文件 SHA-256 回读一致），9 份 Schema 与 4 组关键索引初始化完成（`crm_sale_records` 两项可选加速索引待控制台增量补建）；存量扫描 1,089 瓶、0 冲突建成 615 只活跃瓶头表，只读抽检通过，待 12-22 首日现场实盘闭环观察。[生产发布与回退](state/handoffs/2026-12-22-bottle-closure-m0-m4-release.md) · [隔离云验收](state/handoffs/2026-12-21-bottle-closure-m0-m4-cloud-acceptance.md)。
 - 12 月 20 日，正式车辆和灌装函数已补齐延期回瓶、手工卸空及同车转售规则，40 个文件回读一致。[独立清单、验收与既有销售测试问题](state/handoffs/2026-12-20-vehicle-filling-release.md)。
