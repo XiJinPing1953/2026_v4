@@ -1,4 +1,4 @@
-import { binarySearchAtOrBefore, classifyBackfillBatchLocal, ledgerRows } from '/ledger.js'
+import { binarySearchAtOrBefore, classifyBackfillBatchLocal, ledgerRows, mapRows } from '/ledger.js'
 import { createFleetMap, haversineMeters } from '/map.js'
 
 const BJ_OFFSET_SEC = 8 * 3600
@@ -219,7 +219,7 @@ function mergePointsLocal(existing, incoming) {
 }
 
 function applyCargoDeltaLocal(car, newBatches, dayStartSec) {
-  if (car.pending?.length || car.events?.some(e => e.projection) || newBatches?.some(b => classifyBackfillBatchLocal(b).isBackfill)) return { needReload: true, added: 0 }
+  if (newBatches?.some(b=>b.direction.startsWith('sale_')) || car.pending?.length || car.events?.some(e => e.projection) || newBatches?.some(b => classifyBackfillBatchLocal(b).isBackfill)) return { needReload: true, added: 0 }
   if (!newBatches?.length) return { needReload: false, added: 0 }
   const existingEvents = car.events || []
   const byRev = new Map(existingEvents.map((e) => [e.rev, e]))
@@ -1330,7 +1330,7 @@ function renderTimelineView(tSec, { panIfFollow = false } = {}) {
       }
     }
 
-    for (const ev of ledgerRows(car, GAP_SEC)) {
+    for (const ev of mapRows(ledgerRows(car, GAP_SEC),clamped)) {
       if (!ev.location?.reliable || ev.atSec > clamped) continue
       if (focusedTrip && (ev.atSec < focusedTrip.startSec || ev.atSec > focusedTrip.endSec)) continue
       const placeName = ledgerPlace(ev)
@@ -1338,9 +1338,9 @@ function renderTimelineView(tSec, { panIfFollow = false } = {}) {
         plate: car.plate,
         color: ev.isBackfill || ev.projection ? '#a45b08' : color,
         lon: ev.location.lon, lat: ev.location.lat, coordFlag: ev.location.coordFlag,
-        shortTag: ev.isBackfill ? '补' : eventShortTag(ev.opSummary),
+        shortTag: ev.detail ? '配' : ev.isBackfill ? '补' : eventShortTag(ev.opSummary),
         placeName,
-        tooltip: `${ev.plate} #${ev.rev} ${ev.opSummary} ${ev.numbers.length}瓶 · ${ev.atIso.replace('T', ' ')} · ${placeName} · ${ev.numbers.join('、')}`,
+        tooltip: `${ev.plate} #${ev.refs || ev.rev} ${ev.opSummary} ${ev.summary || ev.numbers.length+'瓶'} · ${ev.atIso.replace('T', ' ')} · ${placeName} · ${ev.detail || ev.numbers.join('、')}`,
         event: ev
       })
     }
@@ -1727,7 +1727,7 @@ function renderVehicleInspector(car, st, pos, tSec) {
       const after = ev.afterCounts
       const counts = before && after && !before.unknown && !after.unknown
         ? `${before.full}重${before.empty}空 → ${after.full}重${after.empty}空` : ''
-      const label = ev.isBackfill || ev.projection ? ledgerPlace(ev) : [eventPlaceLabel(ev), eventLocationTag(ev)].filter(Boolean).join(' · ')
+      const label = ev.isBackfill || ev.projection ? ledgerPlace(ev) : [eventPlaceLabel(ev), ev.fieldNote || eventLocationTag(ev)].filter(Boolean).join(' · ')
       btn.innerHTML = `
         <div class="activity-top">
           <span class="activity-title">#${escapeHtml(ev.rev)} ${escapeHtml(ev.opSummary)} · ${ev.numbers.length}瓶</span>

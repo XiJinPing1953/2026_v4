@@ -50,9 +50,33 @@ export function ledgerRows(car, gapSec) {
       plate: car.plate, atSec: group.atSec, atIso: group.atIso, rev: batch.rev,
       opSummary: batch.direction === 'sale_out' ? '销售出库' : batch.opLabel,
       numbers: (batch.bottles || []).map(b => b.no ?? '待核'),
+      saleId:batch.saleId, direction:batch.direction, pairedSale:batch.pairedSale, fieldNote:batch.fieldNote,
       projection: batch.projection, customerName: batch.customerName, isBackfill, businessDate, location,
       beforeCounts: group.batches.length === 1 ? group.beforeCounts : null,
       afterCounts: group.batches.length === 1 ? group.afterCounts : null
     }
   })).sort((a, b) => b.atSec - a.atSec || b.rev - a.rev)
+}
+
+// 仅在地图合并，同单原始流水和秒级库存仍分别保留。
+export function mapRows(rows,until) {
+  const groups = new Map(), result = []
+  for(const row of rows) {
+    if(row.atSec>until) continue
+    if(!row.saleId || !(row.pairedSale || row.projection?.estimated) || !['sale_out','sale_back'].includes(row.direction)) {
+      result.push(row)
+      continue
+    }
+    if(!groups.has(row.saleId)) groups.set(row.saleId,[])
+    groups.get(row.saleId).push(row)
+  }
+  for(const list of groups.values()) {
+    const out=list.find(e=>e.direction==='sale_out'), back=list.find(e=>e.direction==='sale_back')
+    if(!out || !back || list.length!==2) {result.push(...list);continue}
+    const lead=out.atSec>back.atSec ? out : back
+    result.push({...lead,location:lead.location?.reliable ? lead.location : (out.location?.reliable ? out.location : back.location),
+      refs:out.rev+' / #'+back.rev,opSummary:'配送', summary:'出'+out.numbers.length+' 回'+back.numbers.length,
+      detail:'出瓶 '+out.numbers.join('、')+' · 回瓶 '+back.numbers.join('、')})
+  }
+  return result.sort((a,b)=>b.atSec-a.atSec)
 }

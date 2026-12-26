@@ -1026,9 +1026,9 @@ export function createFleetMap({
           `该位置有 ${group.length} 笔业务事件`,
           group.map((item) => ({
             color: item.color,
-            primary: `${item.plate} #${item.event.rev} ${item.event.opSummary}`,
-            sub: `${item.event.atIso.slice(5).replace('T', ' ')} · ${item.placeName} · ${item.event.numbers.join('、')}`,
-            badge: `${item.event.numbers.length}瓶`,
+            primary: `${item.plate} #${item.event.refs || item.event.rev} ${item.event.opSummary}`,
+            sub: `${item.event.atIso.slice(5).replace('T', ' ')} · ${item.placeName} · ${item.event.detail || item.event.numbers.join('、')}`,
+            badge: item.event.summary || `${item.event.numbers.length}瓶`,
             active: item.plate === currentScene.selectedPlate,
             onPick: () => onPickEvent && onPickEvent(item.event)
           }))

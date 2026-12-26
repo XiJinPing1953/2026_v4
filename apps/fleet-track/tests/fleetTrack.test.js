@@ -973,3 +973,42 @@ test('确认接口只接受同源、已登录、重新核实的候选，持久�
   assert.equal(JSON.parse(fs.readFileSync(profileFile)).length,1)
   assert.equal((await load()).enrichedEvents.length,3)
 })
+
+test('配送单匹配、停车核验、跨车复用、多地址及隔离待核记录',async t=>{
+  const {linkSales,assess}=require('../lib/fieldSales')
+  const {createProfiles}=require('../lib/deliveryProfiles')
+  const {mapRows,ledgerRows}=await import('../public/ledger.js')
+  const date='2026-12-26', at=parseBjTimeToSec(date+'T10:00:00'),plate=ALLOWED_PLATES[1]
+  const sale={id:'a',customerId:'c',customerName:'测试客户',carNo:plate,source:'mobile-sale-v1',date,createdAt:at*1000,outNos:['67','355'],backNos:['345','34']}
+  const events=[sale.outNos,sale.backNos].map((ns,i)=>({direction:i?'sale_back':'sale_out',rev:484+i,atSec:at+i,atIso:secToBjIso(at+i),saleId:i?'a':'',bottles:ns.map(no=>({no}))}))
+  const car={plate,events,states:[]}
+  const run=s=>linkSales(car,new Map([['a',s]]))
+  assert.equal(run({...sale,outNos:['67']}).length,0)
+  assert.equal(run({...sale,carNo:ALLOWED_PLATES[0]}).length,0)
+  const pairs=run(sale)
+  assert.equal(pairs.length,1)
+  const pts=[-60,-10,20,50].map(d=>({t:at+d,lon:114.96,lat:38.12,speedKmh:0,coordFlag:0}))
+  const rows=ledgerRows({...car,enrichedEvents:enrichEventsWithContext(car,pts)},360)
+  assert.equal(rows.length,2)
+  assert.equal(mapRows(rows,at)[0].rev,484)
+  assert.equal(mapRows(rows,at+1).length,1)
+  assert.equal(mapRows(rows,at+1)[0].detail,'出瓶 67、355 · 回瓶 345、34')
+  const observed=assess(pairs,pts)
+  assert.equal(observed[0].reason,'')
+  assert.ok(assess(pairs,[])[0].reason)
+  assert.ok(assess(pairs,pts.map(p=>({...p,speedKmh:40})))[0].reason)
+  assert.ok(assess([...pairs,{...pairs[0],sale:{...sale,customerId:'another'}}],pts).every(e=>e.reason))
+  const dir=fs.mkdtempSync(path.join(os.tmpdir(),'field-test-'))
+  t.after(()=>fs.rmSync(dir,{recursive:true,force:true}))
+  const file=path.join(dir,'profile')
+  const profiles=createProfiles(file)
+  const more={...observed[0],sale:{...sale,id:'b'},stop:{...observed[0].stop,fix:{...pts[0],lon:115}}}
+  for(let n=0;n<2;n++) profiles.replaceDay(date,[...observed,more])
+  assert.equal(JSON.parse(fs.readFileSync(file+'.field')).length,2)
+  const lookup=()=>createProfiles(file).lookup({...sale,id:'new'},ALLOWED_PLATES[0],[observed[0].stop,more.stop]).matches.length
+  assert.equal(lookup(),2)
+  profiles.replaceDay(date,[...assess(pairs,[])])
+  assert.equal(lookup(),0)
+  events.push({direction:'sale_reversal',saleId:'a',bottles:[],rev:486})
+  assert.equal(run(sale).length,0)
+})

@@ -53,6 +53,7 @@ function normalizeBatch(raw) {
     atIso: atSec != null ? secToBjIso(atSec) : '',
     operator: String(raw.operator || ''),
     saleId: String(raw.saleId || ''),
+    pairedSale: Boolean(raw.pairedSale), fieldNote: raw.fieldNote || '',
     customerName: String(raw.customerName || ''),
     saleDate: String(raw.saleDate || ''),
     saleSource: String(raw.saleSource || ''),

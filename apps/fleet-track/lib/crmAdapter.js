@@ -1,6 +1,7 @@
 'use strict'
 
 const path = require('path')
+const {linkSales} = require('./fieldSales')
 const { projectCargo, projectedTimeline } = require('./restoreCargo')
 const crypto = require('crypto')
 const {
@@ -441,7 +442,7 @@ function createCrmAdapter(options = {}) {
   /**
    * 为指定时间段 [fromSec, toSec] 预取五车完整历史车存与流水索引，供同步回放零请求本地运行。
    */
-  async function prefetchReplayCargo({ fromSec, toSec, plates, review } = {}) {
+  async function prefetchReplayCargo({ fromSec, toSec, plates, review, fieldScan = false } = {}) {
     const midnight = parseBjTimeToSec(secToBjIso(fromSec).slice(0,10) + 'T00:00:00')
     const meta = await getFleetMeta()
     const targetPlates = plates?.length ? plates.map(normalizePlate) : ALLOWED_PLATES
@@ -531,7 +532,8 @@ function createCrmAdapter(options = {}) {
         }
       }
     }
-    const saleMap = await enrichSaleMap(saleIds, 40)
+    const saleMap = await enrichSaleMap(saleIds, 150)
+    if(fieldScan && saleIds.some(id=>!saleMap.has(id))) throw Error("销售详情未取全")
     for (const car of results) {
       for (const ev of car.events) {
         if (!SALE_DIRS.has(ev.direction)) continue
@@ -546,6 +548,14 @@ function createCrmAdapter(options = {}) {
       }
     }
 
+    for (const car of results) {
+      const pairs=linkSales(car,saleMap)
+      if(fieldScan) car.fieldPairs=pairs
+      for(const {back,out,sale} of pairs) {
+        const status=options.profiles?.fieldStatus(car.plate,sale.date,back.rev)
+        if(status) back.fieldNote=out.fieldNote=status.reason ? '位置待核 · '+status.reason : '位置已归档'
+      }
+    }
     const crossConflicts = checkCrossVehicleDuplicates(results, fromSec, toSec)
     return {
       fromSec,

@@ -60,6 +60,7 @@ function createAppServer(options = {}) {
   const origin = options.profileOrigin || 'https://track.xintuonengyuan.com'
   const crmAdapter = options.crmAdapter || createCrmAdapter({ locationStore, profiles, connect: options.connect })
 
+  if (profiles.enabled && require.main === module) require('./lib/fieldSales').startCollector(crmAdapter,locationStore,profiles)
   const videoLinksFile = options.videoLinksFile || process.env.FLEET_TRACK_VIDEO_LINKS_FILE || DEFAULT_VIDEO_LINKS_FILE
   let videoLinksCache = { mtimeMs: -1, map: {} }
 

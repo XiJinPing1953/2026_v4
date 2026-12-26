@@ -48,6 +48,8 @@ function identities(sale, plate) {
 }
 
 function createProfiles(file) {
+  const autoFile = file && file+'.field'
+  let observed = autoFile && fs.existsSync(autoFile) ? JSON.parse(fs.readFileSync(autoFile,'utf8')) : []
   let entries = []
   if (file && fs.existsSync(file)) {
     entries = JSON.parse(fs.readFileSync(file, 'utf8'))
@@ -62,11 +64,29 @@ function createProfiles(file) {
   return {
     get enabled() { return Boolean(file) },
     get version() { return entries.length },
+    replaceDay(date,observations) {
+      if (!file) return
+      const next=observed.filter(e=>e.date!==date)
+      for (const {sale,back,out,plate,stop,reason} of observations) {
+        next.push({...identities(sale,plate),plate,date,revs:[out.rev,back.rev],reason,
+          ...(!reason ? {lon:stop.fix.lon,lat:stop.fix.lat,coordFlag:stop.fix.coordFlag,from:stop.from,to:stop.to} : {})})
+      }
+      if(JSON.stringify(next)===JSON.stringify(observed)) return
+      const temp=autoFile+'.'+crypto.randomUUID()
+      try {
+        fs.writeFileSync(temp,JSON.stringify(next),{flag:'wx',mode:0o600,flush:true})
+        fs.renameSync(temp,autoFile)
+        observed=next
+      } finally { fs.rmSync(temp,{force:true}) }
+    },
+    fieldStatus(plate,date,rev) {
+      return observed.find(e=>e.plate===plate && e.date===date && e.revs.includes(rev))
+    },
     lookup(sale, plate, stops) {
       const {customer,order} = identities(sale,plate)
       const exact = entries.find(e => e.order === order)
       if (exact) return {exact}
-      const known = entries.filter(e => e.customer === customer)
+      const known = entries.concat(observed.filter(e=>!e.reason && e.order!==order)).filter(e=>e.customer===customer)
       const matches = stops.filter(s => known.some(e => e.coordFlag === s.fix.coordFlag && distance(s.fix,e) <= 120))
       return {matches, known: known.length > 0}
     },
